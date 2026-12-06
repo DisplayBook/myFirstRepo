@@ -22,13 +22,15 @@
 //   Secret:    ANTHROPIC_API_KEY
 //   KV:        USAGE (needed for reminders; also the AI daily limit)
 //   Trigger:   cron "*/5 * * * *" (for reminders)
-//   Variables: ACCESS, DAILY_LIMIT (optional; defaults below)
+//   Secret:    GOOGLE_MAPS_API_KEY (optional), for place search with Google Maps (/v1/places)
+//   Variables: ACCESS, DAILY_LIMIT, PLACES_DAILY_LIMIT (optional; defaults below)
 
 const DEFAULTS = {
   FIREBASE_PROJECT_ID: 'my-travel-planner-57cef',
   ALLOWED_ORIGIN: 'https://displaybook.github.io',
   ACCESS: 'everyone',
   DAILY_LIMIT: '40',
+  PLACES_DAILY_LIMIT: '300',
 };
 const ALLOWED_MODELS = ['claude-opus-5-5'];
 const MAX_TOKENS = 16000;
@@ -293,6 +295,55 @@ async function sendDue(env, { now = Date.now(), fetchImpl = (...a) => fetch(...a
   return { sent };
 }
 
+// ---------- place search (Google Places API, Text Search) ----------
+
+const PLACES_URL = 'https://places.googleapis.com/v1/places:searchText';
+const PLACES_FIELDS = 'places.id,places.displayName,places.formattedAddress,places.location';
+
+/** Search Google for places: { q, near?: {lat, lon}, lang? } → { places: [{ name, address, lat, lon, gid }] }. */
+async function handlePlaces(body, { env, uid, cfg, cors, fetchImpl }) {
+  if (!env.GOOGLE_MAPS_API_KEY) return errorResponse(501, 'api_error', 'Google place search isn\'t set up on the server (add the GOOGLE_MAPS_API_KEY secret)', cors);
+  const q = String(body?.q || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (q.length < 2) return jsonResponse({ places: [] }, cors);
+  const limit = Number(cfg.PLACES_DAILY_LIMIT) || 0;
+  if (env.USAGE && limit > 0) {
+    const k = `g:${uid}:${new Date().toISOString().slice(0, 10)}`;
+    const used = Number(await env.USAGE.get(k)) || 0;
+    if (used >= limit) return errorResponse(429, 'rate_limit_error', `this phone has used today's ${limit} place searches. It resets at midnight (UTC).`, cors);
+    await env.USAGE.put(k, String(used + 1), { expirationTtl: 2 * 86400 });
+  }
+  const req = { textQuery: q, maxResultCount: 6 };
+  const lang = String(body.lang || '').match(/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/)?.[0];
+  if (lang) req.languageCode = lang;
+  const lat = Number(body.near?.lat), lon = Number(body.near?.lon);
+  if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+    req.locationBias = { circle: { center: { latitude: lat, longitude: lon }, radius: 50000 } };
+  }
+  let res;
+  try {
+    res = await fetchImpl(PLACES_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GOOGLE_MAPS_API_KEY, 'x-goog-fieldmask': PLACES_FIELDS },
+      body: JSON.stringify(req),
+    });
+  } catch (e) {
+    return errorResponse(502, 'api_error', `Google place search failed (${e.message})`, cors);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const why = String(data.error?.message || res.status).slice(0, 200);
+    return errorResponse(res.status === 429 ? 429 : 502, 'api_error', `Google place search failed: ${why}`, cors);
+  }
+  const places = (Array.isArray(data.places) ? data.places : []).map((p) => ({
+    name: String(p.displayName?.text || '').slice(0, 150),
+    address: String(p.formattedAddress || '').slice(0, 250),
+    lat: Number(p.location?.latitude),
+    lon: Number(p.location?.longitude),
+    gid: String(p.id || '').slice(0, 300),
+  })).filter((p) => (p.name || p.address) && Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  return jsonResponse({ places }, cors);
+}
+
 // ---------- handler ----------
 
 /**
@@ -326,8 +377,9 @@ function makeHandler(opts = {}) {
       if (!env.USAGE) return errorResponse(500, 'api_error', 'reminders need the USAGE KV binding on the server', cors);
       if (request.method === 'GET' && url.pathname === '/push/key') return jsonResponse({ key: (await vapidKeys(env.USAGE)).publicKey }, cors);
     }
-    if (request.method !== 'POST' || !(isPush || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
-    if (!isPush && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
+    const isPlaces = url.pathname === '/v1/places';
+    if (request.method !== 'POST' || !(isPush || isPlaces || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
+    if (!isPush && !isPlaces && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
 
     // 1. Who is asking?
     const auth = request.headers.get('authorization') || '';
@@ -339,8 +391,8 @@ function makeHandler(opts = {}) {
 
     // 2. Are they on this trip?
     const tripId = request.headers.get('x-trip-id') || '';
-    if (!TRIP_ID.test(tripId)) return errorResponse(403, 'permission_error', isPush ? 'reminders work on shared trips only' : 'AI features work on shared trips only', cors);
-    const access = cfg.ACCESS === 'admins' && !isPush ? 'admins' : 'everyone';
+    if (!TRIP_ID.test(tripId)) return errorResponse(403, 'permission_error', isPush ? 'reminders work on shared trips only' : isPlaces ? 'Google place search works on shared trips only' : 'AI features work on shared trips only', cors);
+    const access = cfg.ACCESS === 'admins' && !isPush && !isPlaces ? 'admins' : 'everyone';
     const mk = `${uid}:${tripId}:${access}`;
     if (!(members.get(mk) > Date.now())) {
       const path = access === 'admins' ? `trips/${tripId}/admins/${uid}` : `trips/${tripId}`;
@@ -361,6 +413,12 @@ function makeHandler(opts = {}) {
       try { body = JSON.parse(raw); } catch { body = null; }
       if (!body || typeof body !== 'object') return errorResponse(400, 'invalid_request_error', 'request body must be JSON', cors);
       return handlePush(url.pathname, body, { kv: env.USAGE, tripId, cors, subject: cfg.PUSH_CONTACT || `${cfg.ALLOWED_ORIGIN}/`, fetchImpl });
+    }
+
+    if (isPlaces) {
+      let body = null;
+      try { body = JSON.parse((await request.text()).slice(0, 5000)); } catch { /* bad JSON */ }
+      return handlePlaces(body, { env, uid, cfg, cors, fetchImpl });
     }
 
     // 3. Is it a request the app makes?

@@ -7,7 +7,7 @@ import {
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
-import { searchPlaces, driveRoute, cachedRoute, currentPosition, routeRoads } from './geo.js';
+import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, currentPosition, routeRoads } from './geo.js';
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage } from './files.js';
 import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
@@ -62,7 +62,7 @@ function directionsUrl(from, to, { mode = from ? 'driving' : '' } = {}) {
   if (useApple()) {
     return `https://maps.apple.com/?${from ? `saddr=${encodeURIComponent(placeQuery(from))}&` : ''}daddr=${dest}${mode === 'driving' ? '&dirflg=d' : ''}`;
   }
-  return `https://www.google.com/maps/dir/?api=1${from ? `&origin=${encodeURIComponent(placeQuery(from))}` : ''}&destination=${dest}${mode ? `&travelmode=${mode}` : ''}`;
+  return `https://www.google.com/maps/dir/?api=1${from ? `&origin=${encodeURIComponent(placeQuery(from))}${from.gid ? `&origin_place_id=${encodeURIComponent(from.gid)}` : ''}` : ''}&destination=${dest}${to?.gid ? `&destination_place_id=${encodeURIComponent(to.gid)}` : ''}${mode ? `&travelmode=${mode}` : ''}`;
 }
 
 // ---------- toast ----------
@@ -159,6 +159,28 @@ function queueReminderSync(delay = 4000) {
       await notify.syncSchedule(await remAuth(), list, remindersHash(list));
     } catch { /* tried again on the next change */ }
   }, delay);
+}
+
+// ---------- place search with Google Maps ----------
+// Shared trips search with Google through the trip server (it holds the key);
+// device-only trips, or a server without Google set up, use OpenStreetMap.
+
+setPlaceProvider(async (q, { near }) => {
+  if (!(aiProxyUrl && S.trip?.kind === 'cloud')) throw Object.assign(new Error('not a shared trip'), { status: 0 });
+  const res = await fetch(`${aiProxyUrl}/v1/places`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${await store.idToken()}`, 'x-trip-id': S.trip.id },
+    body: JSON.stringify({ q, near, lang: navigator.language || 'en' }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(String(data.error?.message || `Place search failed (${res.status})`).replace(/^Trip AI: /, '')), { status: res.status });
+  return Array.isArray(data.places) ? data.places : [];
+});
+
+/** Where searches should look first: tonight's or last night's hotel on the day being viewed, else any trip place. */
+function searchNear() {
+  const ag = dayAgenda(S.items, S.viewDay || localDate(), bufferPct());
+  return [ag.tonight?.place, ag.lastNight?.place, ...ag.events.map((e) => e.place)].find(hasCoords) || knownPlaces(S.items)[0] || null;
 }
 
 /** Run a write. Local writes are awaited; cloud writes are optimistic (they also work offline). */
@@ -852,9 +874,9 @@ async function placeToPlan(x, { day, onSaved } = {}) {
   const label = x.address ? `${x.name}, ${x.address}` : x.name;
   let place = { name: label.slice(0, 200) };
   try {
-    const [hit] = await searchPlaces(label);
-    const hit2 = hit || (x.address ? (await searchPlaces(x.address))[0] : null);
-    if (hit2) place = { name: `${x.name}, ${x.address || hit2.name}`.slice(0, 200), lat: hit2.lat, lon: hit2.lon };
+    const [hit] = await searchPlaces(label, { near: searchNear() });
+    const hit2 = hit || (x.address ? (await searchPlaces(x.address, { near: searchNear() }))[0] : null);
+    if (hit2) place = { ...placeToSave(hit2), name: (hit2.title && hit2.sub ? hit2.name : `${x.name}, ${x.address || hit2.name}`).slice(0, 200) };
   } catch { /* keep the name only */ }
   const d = day || S.viewDay || defaultDay(tripSpan(S.meta, S.items), localDate());
   const type = ['restaurant', 'cafe', 'bar'].includes(x.category) ? 'restaurant' : 'activity';
@@ -1928,7 +1950,7 @@ function mountPlace(el, { label, value, required, onChange }) {
     q = $('input', el)?.value.trim() || q;
     if (q.length < 2) { err = 'Type a place, address or airport'; draw(); return; }
     busy = true; err = ''; results = null; draw();
-    try { results = await searchPlaces(q); if (!results.length) err = 'No matches. Try adding the town or country.'; } catch (e) { err = navigator.onLine ? e.message : 'You\'re offline. You can still save the name without a map location.'; results = []; }
+    try { results = await searchPlaces(q, { near: searchNear() }); if (!results.length) err = 'No matches. Try adding the town or country.'; } catch (e) { err = navigator.onLine ? e.message : 'You\'re offline. You can still save the name without a map location.'; results = []; }
     busy = false; draw();
     $('.place-results button', el)?.focus();
   };
@@ -1944,8 +1966,9 @@ function mountPlace(el, { label, value, required, onChange }) {
           <button type="button" class="chip" data-a="here">📍 My location</button></div>
         ${busy ? '<p class="muted small" role="status">Searching…</p>' : ''}
         ${err ? `<p class="error small" role="status">${esc(err)}</p>` : ''}
-        ${results ? `<ul class="place-results">${results.map((r, i) => `<li><button type="button" data-a="pick" data-i="${i}">${esc(r.name)}</button></li>`).join('')}
-          ${q ? `<li><button type="button" data-a="raw" class="muted">Use “${esc(q)}” without a map location</button></li>` : ''}</ul>` : ''}`);
+        ${results ? `<ul class="place-results">${results.map((r, i) => `<li><button type="button" data-a="pick" data-i="${i}">${r.title ? `<strong>${esc(r.title)}</strong>${r.sub ? `<small class="muted">${esc(r.sub)}</small>` : ''}` : esc(r.name)}</button></li>`).join('')}
+          ${q ? `<li><button type="button" data-a="raw" class="muted">Use “${esc(q)}” without a map location</button></li>` : ''}</ul>
+          ${results.length ? `<p class="muted small place-source">${results.source === 'google' ? 'Results from Google Maps' : 'Results from OpenStreetMap'}</p>` : ''}` : ''}`);
     const input = $('input', el);
     if (input) {
       input.oninput = () => { q = input.value; };
@@ -1958,7 +1981,7 @@ function mountPlace(el, { label, value, required, onChange }) {
     const a = b.dataset.a;
     if (a === 'clear') { q = val?.name && !hasCoords(val) ? val.name : ''; val = null; results = null; draw(); onChange(null); $('input', el)?.focus(); }
     else if (a === 'search') doSearch();
-    else if (a === 'pick') set(results[+b.dataset.i]);
+    else if (a === 'pick') set(placeToSave(results[+b.dataset.i]));
     else if (a === 'known') set(known[+b.dataset.i]);
     else if (a === 'raw') set({ name: q });
     else if (a === 'here') {
@@ -2176,7 +2199,7 @@ function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], on
           for (const q of [...new Set(tries)]) {
             try {
               const [hit] = await searchPlaces(q);
-              if (hit) { found[k] = { name, lat: hit.lat, lon: hit.lon }; break; }
+              if (hit) { found[k] = { name, lat: hit.lat, lon: hit.lon, ...(hit.gid ? { gid: hit.gid } : {}) }; break; }
             } catch { break; }
           }
         }
@@ -2422,7 +2445,7 @@ function openScan() {
         for (const k of placesToLocate(d)) {
           try {
             const [hit] = await searchPlaces(d[k].search || d[k].name);
-            if (hit) d[k] = { name: d[k].name, lat: hit.lat, lon: hit.lon };
+            if (hit) d[k] = { name: d[k].name, lat: hit.lat, lon: hit.lon, ...(hit.gid ? { gid: hit.gid } : {}) };
           } catch { /* keep the name without a map location */ }
           if (d[k]) delete d[k].search;
         }

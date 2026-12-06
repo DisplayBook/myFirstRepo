@@ -209,6 +209,19 @@ The AI features normally need an Anthropic key on each phone. Instead, a small f
 
 Also set a monthly spending limit in the Anthropic Console (Settings → Limits). Phones with their own key keep using it; device-only trips need a key on the phone.
 
+## Place search with Google Maps (optional)
+
+By default, searching for a place uses OpenStreetMap (free, no setup). With a Google Maps key on the trip server, shared trips search with Google instead: better for restaurants, attractions and hotels, and Directions open the exact Google place. The key stays on the server (the same Cloudflare Worker as the shared AI key); phones never see it. If Google isn't set up or fails, search falls back to OpenStreetMap.
+
+1. Open <https://console.cloud.google.com> and pick your Firebase project (it's also a Google Cloud project), or create a new one.
+2. **Billing**: link a billing account. Google Maps Platform has a free monthly allowance; set a **budget alert** (Billing → Budgets & alerts) so you hear about any charges.
+3. **APIs & Services → Library**: search for **Places API (New)** and click **Enable**.
+4. **APIs & Services → Credentials → Create credentials → API key**. Edit the new key: under **API restrictions** choose **Restrict key** and tick only **Places API (New)**. Save, and copy the key.
+5. Optional cap: **APIs & Services → Places API (New) → Quotas**, lower the requests per day (e.g. 500).
+6. Cloudflare: worker **Settings → Variables and Secrets → Add**: type **Secret**, name `GOOGLE_MAPS_API_KEY`, the key as the value. Paste the latest `workers/trip-ai/worker.js` (**Edit code**) and **Deploy**.
+
+Optional variable `PLACES_DAILY_LIMIT` (searches per phone per day, default 300). Searches on device-only trips always use OpenStreetMap.
+
 ## Reminders (push notifications)
 
 Phones on a shared trip can get notifications: time to leave (from the drive time), 3 hours before a flight, online check-in, hotel check-out, car return and parking, payments due, packing, to-dos due, and a morning summary. Each phone picks its own in **Trip → Reminders**.

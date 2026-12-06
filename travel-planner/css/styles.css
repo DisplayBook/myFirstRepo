@@ -573,3 +573,6 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .now-line::before, .now-line::after { content: ''; flex: 1; height: 2px; background: var(--bad); }
 .now-line::before { flex: 0 0 14px; }
 @media (prefers-reduced-motion: reduce) { .now-dot { animation: none; } }
+.place-results button { display: grid; gap: 2px; text-align: left; }
+.place-results button small { font-weight: 400; }
+.place-source { margin: 4px 2px 0; }
