@@ -1,6 +1,8 @@
-// Place search (OpenStreetMap Nominatim) and driving routes (OSRM).
-// Both are free public services with fair-use limits, so requests are queued,
-// spaced out and cached on the device.
+// Place search and driving routes (OSRM).
+// Place search uses Google Maps through the trip's server when the app sets
+// that up (shared trips; see setPlaceProvider), else OpenStreetMap Nominatim.
+// The free services have fair-use limits, so requests are queued, spaced out
+// and cached on the device.
 
 import { hasCoords } from './logic.js';
 
@@ -27,20 +29,57 @@ function makeQueue(gapMs) {
 const searchQueue = makeQueue(1100); // Nominatim policy: max 1 request per second
 const routeQueue = makeQueue(250);
 
-/** Search for places by name or address. Returns [{name, lat, lon}]. */
-export async function searchPlaces(q) {
+// Google Maps search (set by the app for shared trips): async (q, {near}) → [{name, address, lat, lon, gid}].
+let provider = null;
+let providerOffUntil = 0;
+export function setPlaceProvider(fn) { provider = fn; providerOffUntil = 0; }
+
+/** A Google result as a place: "Name, full address" (name first, as elsewhere). */
+export function googlePlace(r) {
+  const name = String(r.name || '').trim();
+  const address = String(r.address || '').trim();
+  const full = !name ? address : !address || address.toLowerCase().startsWith(name.toLowerCase()) ? (address || name) : `${name}, ${address}`;
+  return { name: full.slice(0, 200), lat: +(+r.lat).toFixed(6), lon: +(+r.lon).toFixed(6), ...(r.gid ? { gid: String(r.gid) } : {}), title: name || address.split(',')[0], sub: name ? address : '' };
+}
+
+/**
+ * Search for places by name or address. Returns [{name, lat, lon, gid?, title?, sub?}]
+ * with `source` set to 'google' or 'osm'. `near` ({lat, lon}) favours results
+ * around there (Google only).
+ */
+export async function searchPlaces(q, { near = null } = {}) {
   q = String(q || '').trim();
   if (q.length < 2) return [];
+  if (provider && Date.now() > providerOffUntil) {
+    try {
+      const out = (await provider(q, { near: hasCoords(near) ? { lat: +near.lat, lon: +near.lon } : null })).map(googlePlace);
+      out.source = 'google';
+      return out;
+    } catch (e) {
+      // Not set up on the server: use OpenStreetMap for a while. Other errors: just this search.
+      if (e.status === 501 || e.status === 404 || e.status === 403) providerOffUntil = Date.now() + 10 * 60000;
+    }
+  }
+  return searchOsm(q);
+}
+
+/** OpenStreetMap search (no key, 1 request per second). */
+async function searchOsm(q) {
   const url = `${NOMINATIM}?format=jsonv2&limit=6&addressdetails=0&q=${encodeURIComponent(q)}`;
   const res = await searchQueue(() => fetch(url, { headers: { Accept: 'application/json' } }));
   if (!res.ok) throw new Error(`Place search failed (${res.status})`);
   const data = await res.json();
-  return data.map((r) => {
+  const out = data.map((r) => {
     const parts = String(r.display_name || '').split(',').map((s) => s.trim()).filter(Boolean);
     const name = r.name && parts[0] !== r.name ? [r.name, ...parts.slice(0, 3)].join(', ') : parts.slice(0, 4).join(', ');
     return { name: name || q, lat: +(+r.lat).toFixed(6), lon: +(+r.lon).toFixed(6) };
   });
+  out.source = 'osm';
+  return out;
 }
+
+/** The part of a search result to keep on a booking. */
+export const placeToSave = (r) => (r ? { name: r.name, ...(hasCoords(r) ? { lat: r.lat, lon: r.lon } : {}), ...(r.gid ? { gid: r.gid } : {}) } : r);
 
 function loadCache() {
   try { return JSON.parse(localStorage.getItem(ROUTE_CACHE_KEY)) || {}; } catch { return {}; }

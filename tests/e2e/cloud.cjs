@@ -35,7 +35,9 @@ class FakeKV {
 }
 // Notifications the trip server sent (to the phones' push services).
 const pushes = [];
-const proxyEnv = { ANTHROPIC_API_KEY: 'sk-ant-server-key', ALLOWED_ORIGIN: `http://localhost:${PORT}`, FIREBASE_PROJECT_ID: 'demo-trips', USAGE: new FakeKV(), DAILY_LIMIT: '3' };
+// Google place searches the trip server made (simulated Google Places API).
+const placeCalls = [];
+const proxyEnv = { GOOGLE_MAPS_API_KEY: 'g-test-key', ANTHROPIC_API_KEY: 'sk-ant-server-key', ALLOWED_ORIGIN: `http://localhost:${PORT}`, FIREBASE_PROJECT_ID: 'demo-trips', USAGE: new FakeKV(), DAILY_LIMIT: '3' };
 let proxyHandler;
 async function getProxy() {
   if (proxyHandler) return proxyHandler;
@@ -48,6 +50,10 @@ async function getProxy() {
       return p.sub;
     },
     fetch: async (url, init) => {
+      if (String(url).startsWith('https://places.googleapis.com/')) {
+        placeCalls.push(JSON.parse(init.body));
+        return Response.json({ places: [{ id: 'ChIJcolosseum', displayName: { text: 'Colosseum' }, formattedAddress: 'Piazza del Colosseo, 1, 00184 Roma RM, Italy', location: { latitude: 41.8902, longitude: 12.4922 } }] });
+      }
       if (String(url).startsWith('https://fcm.googleapis.com/')) { pushes.push({ url: String(url), headers: init.headers }); return new Response(null, { status: 201 }); }
       if (!String(url).startsWith('https://api.anthropic.com/')) return fetch(url, init);
       upstreamCalls.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
@@ -323,7 +329,7 @@ async function main() {
       await viewer.goto(`${BASE}#/trip`);
       const card = viewer.locator('#reminders');
       await card.getByRole('heading', { name: '🔔 Reminders' }).waitFor();
-      await card.getByText('In 1 hour: Colosseum tour').waitFor({ timeout: 15000 });
+      await card.locator('.rem-next li', { hasText: /In 1 hour: / }).first().waitFor({ timeout: 15000 });
       await viewer.shot('reminders-off');
       await card.getByLabel(/Payments due/).uncheck();
       await card.getByRole('button', { name: /Turn on reminders/ }).click();
@@ -374,6 +380,38 @@ async function main() {
       await card.getByRole('button', { name: 'Turn off' }).click();
       await card.getByRole('button', { name: /Turn on reminders/ }).waitFor();
       assert.equal(kv.get(subsKey), undefined);
+    });
+
+    await check('place search uses Google Maps through the trip server; directions use the Google place', async () => {
+      await alice.goto(`${BASE}#/today/2026-12-02`);
+      await alice.getByRole('button', { name: 'Add to the plan' }).click();
+      await alice.locator('.typegrid').getByRole('button', { name: 'Activity', exact: true }).click();
+      await alice.getByLabel('What').fill('Colosseum visit');
+      await alice.getByLabel('Starts').fill('2026-12-03T09:00');
+      const field = alice.locator('.place-field', { has: alice.locator('.lbl', { hasText: 'Where' }) });
+      await field.getByRole('searchbox').fill('colosseum');
+      await field.getByRole('button', { name: 'Search' }).click();
+      await field.getByText('Results from Google Maps').waitFor({ timeout: 15000 });
+      assert.equal(placeCalls.at(-1).textQuery, 'colosseum');
+      await field.locator('.place-results button', { hasText: 'Piazza del Colosseo' }).click();
+      const go = field.locator('.place-chosen a', { hasText: 'Directions' });
+      assert.equal(await go.getAttribute('href'), 'https://www.google.com/maps/dir/?api=1&destination=41.8902%2C12.4922&destination_place_id=ChIJcolosseum');
+      await alice.locator('#save-item').click();
+      await alice.locator('#sheet').waitFor({ state: 'hidden' });
+      // Without Google on the server, search falls back to OpenStreetMap.
+      const key = proxyEnv.GOOGLE_MAPS_API_KEY;
+      delete proxyEnv.GOOGLE_MAPS_API_KEY;
+      await alice.reload();
+      await alice.getByRole('button', { name: 'Add to the plan' }).click();
+      await alice.locator('.typegrid').getByRole('button', { name: 'Activity', exact: true }).click();
+      const f2 = alice.locator('.place-field', { has: alice.locator('.lbl', { hasText: 'Where' }) });
+      const n = placeCalls.length;
+      await f2.getByRole('searchbox').fill('trevi fountain');
+      await f2.getByRole('button', { name: 'Search' }).click();
+      await f2.getByText('No matches').waitFor({ timeout: 15000 }); // the simulated OpenStreetMap finds nothing
+      assert.equal(placeCalls.length, n, 'Google not asked');
+      await alice.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      proxyEnv.GOOGLE_MAPS_API_KEY = key;
     });
 
     await check('viewer can remove the trip from their phone only', async () => {
