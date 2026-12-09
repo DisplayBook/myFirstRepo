@@ -3,7 +3,7 @@ import {
   TYPES, TYPE_GROUPS, shapeOf, uid, isTripId, datePart, timePart, addDays, daysBetween, dateRange, localDate, localDateTime,
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, driveMinutes, itemEnd, validateItem,
-  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, legStatus, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext,
+  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -13,7 +13,7 @@ import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage } from './files.js';
 import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
 import { extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, dayBrief, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
 import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expandItems, templateItems, progress as packProgress, groupByCategory, resolveWho, packingTripContext } from './packing.js';
-import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash, leavePlan } from './reminders.js';
+import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
 import * as notify from './notify.js';
 import { buildTripContext, CHAT_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, isSavedIdea } from './chat.js';
 import { sortTodos, todoProgress, dueInfo, hasTodo } from './todos.js';
@@ -418,48 +418,8 @@ function eventRow(ev, { live = false, state = '' } = {}) {
     ${goBox}${liveBox}</li>`;
 }
 
-function legRow(leg, i) {
-  return `<li class="leg" data-leg="${i}">
-    <span class="leg-icon" aria-hidden="true">🚗</span>
-    <span class="leg-text"><span class="leg-main">Working out drive time…</span>
-      <span class="leg-sub">${esc(shortName(leg.from) || 'here')} → ${esc(shortName(leg.to) || 'there')}</span></span>
-    <a class="leg-go" href="${esc(directionsUrl(leg.from, leg.to))}" target="_blank" rel="noopener">Directions</a>
-  </li>`;
-}
-
-function paintLeg(el, leg, r) {
-  if (!el || !el.isConnected) return;
-  const main = $('.leg-main', el);
-  if (!r || r.error) {
-    main.textContent = `No road route found (${dist(haversineKm(leg.from, leg.to))} away)`;
-    el.dataset.status = 'none';
-    return;
-  }
-  const m = Math.round(r.durationMin * (1 + bufferPct() / 100));
-  const st = legStatus(leg.availableMin, m);
-  el.dataset.status = st;
-  let text = `About ${fmtDuration(m)} drive · ${dist(r.distanceKm)}`;
-  if (leg.availableMin != null) {
-    const free = fmtDuration(Math.max(0, leg.availableMin));
-    text += st === 'late' ? ` — only ${free} free, you'd be late`
-      : st === 'tight' ? ` — tight, ${free} free` : ` · ${free} free`;
-  }
-  main.textContent = text;
-}
-
-function fillLegs(legs, root) {
-  legs.forEach((leg, i) => {
-    const el = $(`[data-leg="${i}"]`, root);
-    const c = cachedRoute(leg.from, leg.to);
-    if (c) { paintLeg(el, leg, c); return; }
-    driveRoute(leg.from, leg.to).then((r) => paintLeg(el, leg, r)).catch(() => {
-      if (el?.isConnected) $('.leg-main', el).textContent = `${dist(haversineKm(leg.from, leg.to))} away · drive time needs a connection`;
-    });
-  });
-}
-
-/** Today's "Now" panel: what's on now (with time left), and what's next (with when to leave). */
-function nowPanel(nn, now, today, ag, legs) {
+/** Today's "Now" panel: what's on now (with time left), and what's next. */
+function nowPanel(nn, now, today, ag) {
   const time = (at) => `${datePart(at) !== today ? `${fmtDate(datePart(at))} ` : ''}${t12(timePart(at))}`;
   const current = nn.current.map((c) => {
     const ends = c.ev.kind === 'depart' ? `arrives ${time(c.end)}` : `until ${time(c.end)}`;
@@ -473,22 +433,11 @@ function nowPanel(nn, now, today, ag, legs) {
   if (nx) {
     const until = diffMinutes(now, nx.at);
     const where = shortName(nx.place);
-    // When to leave: the drive to it from where you'll be before (today only).
-    let leave = '';
-    const i = datePart(nx.at) === today ? ag.events.indexOf(ag.events.find((e) => e.item.id === nx.item.id && e.kind === nx.kind)) : -1;
-    const leg = i >= 0 ? legs.find((l) => l.index === i) : null;
-    if (leg) {
-      const plan = leavePlan(nx, leg, { routeMin: cachedRoute(leg.from, leg.to)?.durationMin, bufferPct: bufferPct() });
-      const mins = diffMinutes(now, plan.leaveLocal);
-      leave = `<span class="now-leave ${mins <= 10 ? 'urgent' : ''}">🧭 ${mins <= 0 ? '<strong>Time to leave</strong>' : `Leave by <strong>${esc(t12(timePart(plan.leaveLocal)))}</strong> (${esc(fmtUntil(mins))})`}
-        · ${plan.estimate ? 'about ' : ''}${esc(fmtDuration(plan.drive))} drive${plan.isFlight ? ' + 2 h at the airport' : ''}</span>`;
-    }
     const dest = eventDestination(nx);
     nextHtml = `<div class="now-next" style="--c:${TYPES[nx.item.type].color}">
       <span class="next-label">Next · ${esc(fmtUntil(until))}</span>
       <strong>${evIcon(nx)} ${esc(nx.label)}</strong>
       <span class="small">${esc(time(nx.at))}${where && !nx.label.includes(where) ? ` · ${esc(where)}` : ''}</span>
-      ${leave}
       ${dest ? `<a class="small now-go" href="${esc(directionsUrl(null, dest))}" target="_blank" rel="noopener">🧭 Directions${shortName(dest) ? ` to ${esc(shortName(dest))}` : ''}</a>` : ''}</div>`;
   }
   const idle = nx && datePart(nx.at) === today ? 'Free time' : 'Nothing more planned today';
@@ -507,7 +456,6 @@ function renderToday(arg) {
   S.viewDay = day;
   const days = dateRange(span.start, span.end);
   const ag = dayAgenda(S.items, day, bufferPct());
-  const legs = driveLegs(ag);
   const dayNo = days.indexOf(day) + 1;
 
   let banner = '';
@@ -522,7 +470,7 @@ function renderToday(arg) {
   const now = localDateTime();
   const nn = isToday ? nowAndNext(S.items, now, bufferPct()) : null;
   const nowKeys = new Set((nn?.current || []).map((c) => evKey(c.ev)));
-  const next = isToday ? nowPanel(nn, now, today, ag, legs) : '';
+  const next = isToday ? nowPanel(nn, now, today, ag) : '';
 
   const ctx = [];
   if (ag.lastNight && !ag.events.some((e) => e.kind === 'checkout' && e.item.id === ag.lastNight.id)) ctx.push(`🛏️ Staying at ${esc(ag.lastNight.title)}`);
@@ -533,13 +481,11 @@ function renderToday(arg) {
   const nowLine = `<li class="now-line" aria-label="Now ${esc(t12(timePart(now)))}"><span>Now · ${esc(t12(timePart(now)))}</span></li>`;
   let lineDone = !isToday;
   let rows = '';
-  ag.events.forEach((ev, i) => {
+  ag.events.forEach((ev) => {
     const state = !isToday ? '' : nowKeys.has(evKey(ev)) ? 'now' : eventSpan(ev)[1] <= now ? 'past' : '';
     if (!lineDone && ev.at > now) { rows += nowLine; lineDone = true; }
-    legs.forEach((l, li) => { if (l.index === i) rows += legRow(l, li); });
     rows += eventRow(ev, { live: true, state });
   });
-  legs.forEach((l, li) => { if (l.index === ag.events.length) rows += legRow(l, li); });
   if (!lineDone && ag.events.length) rows += nowLine;
 
   const strip = days.length > 1 && days.length <= 90 ? `<nav class="daystrip" aria-label="Trip days">${days.map((d, i) => `
@@ -559,12 +505,11 @@ function renderToday(arg) {
     ${ctx.length ? `<div class="ctx">${ctx.map((c) => `<span>${c}</span>`).join('')}</div>` : ''}
     ${day === today ? todosDueHtml(today) : ''}
     ${ag.events.length ? tilesToggle({ refresh: true }) : ''}
-    ${ag.events.length || legs.length ? `<ol class="timeline">${rows}</ol>` : `<div class="empty"><p>Nothing planned for this day.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
+    ${ag.events.length ? `<ol class="timeline">${rows}</ol>` : `<div class="empty"><p>Nothing planned for this day.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
     ${ag.tonight ? `<p class="tonight">🌙 Tonight: <strong>${esc(ag.tonight.title)}</strong>${ag.tonight.place?.name ? ` · ${esc(shortName(ag.tonight.place))}` : ''}</p>` : ''}
-    <p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Trip).</p>
+    ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Trip).</p>` : ''}
     <section class="card brief" id="brief" data-day="${esc(day)}">${briefHtml(day)}</section>`;
   centerDayStrip($('.daystrip', main));
-  fillLegs(legs, main);
 }
 
 /** Keep the selected day in view in the day strip (centred), and let a mouse wheel scroll it sideways. */

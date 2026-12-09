@@ -143,7 +143,7 @@ async function main() {
       await page.getByText('Staying at Hotel Penn').waitFor();
     });
 
-    await check('add an activity and a car hire; drive time from the hotel is shown', async () => {
+    await check('add an activity and a car hire; no drive times are worked out between plans', async () => {
       await add('Activity');
       await page.getByLabel('What').fill('MoMA');
       await pickPlace('Where', 'MoMA');
@@ -158,21 +158,19 @@ async function main() {
       await save();
       const ev = page.locator('.timeline .ev');
       assert.equal(await ev.count(), 2);
-      await page.locator('.leg').first().getByText(/About \d+ min drive/).waitFor();
-      assert.equal(await page.locator('.leg').count(), 2, 'hotel → MoMA and MoMA → hotel');
-      const href = await page.locator('.leg-go').first().getAttribute('href');
-      assert.equal(href, 'https://www.google.com/maps/dir/?api=1&origin=40.7496%2C-73.9911&destination=40.7614%2C-73.9776&travelmode=driving');
+      assert.equal(await page.locator('.leg').count(), 0, 'no drive rows between plans');
+      assert.equal(await page.locator('.hint').count(), 0, 'no drive-time note without a drive');
       // Each tile with a place has Directions from the phone's current location (no origin).
       const go = page.locator('.ev', { hasText: 'MoMA' }).locator('.ev-go a');
       assert.equal(await go.textContent(), '🧭 Directions to Museum of Modern Art');
       assert.equal(await go.getAttribute('href'), 'https://www.google.com/maps/dir/?api=1&destination=40.7614%2C-73.9776');
-      // The Now panel: nothing on yet (09:00), MoMA next, with when to leave the hotel.
+      // The Now panel: nothing on yet (09:00), MoMA next, with directions (no drive time).
       const nowcard = page.locator('.nowcard');
       await nowcard.getByText('Now · 09:00').waitFor();
       await nowcard.getByText('Free time').waitFor();
       await nowcard.locator('.now-next').getByText('Next · in 1 h').waitFor();
       await nowcard.locator('.now-next', { hasText: 'MoMA' }).waitFor();
-      await nowcard.locator('.now-leave').getByText(/Leave by/).waitFor();
+      assert.equal(await nowcard.locator('.now-leave').count(), 0);
       assert.equal(await nowcard.locator('.now-go').getAttribute('href'), 'https://www.google.com/maps/dir/?api=1&destination=40.7614%2C-73.9776');
       // The Now line sits before the first plan still to come.
       assert.equal(await page.locator('.timeline > li').first().getAttribute('class'), 'now-line');
@@ -234,23 +232,6 @@ async function main() {
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
     });
 
-    await check('a plan you can\'t reach in time is flagged', async () => {
-      await add('Activity');
-      await page.getByLabel('What').fill('Lunch in Boston');
-      await pickPlace('Where', 'Boston');
-      await page.getByLabel('Starts').fill('2026-12-02T13:00');
-      await page.getByLabel('Ends').fill('2026-12-02T13:45');
-      await save();
-      await page.locator('.leg[data-status="late"]').getByText(/you'd be late/).first().waitFor();
-      await shot(page, '04-late');
-      // Remove it again (with undo available).
-      await page.getByRole('button', { name: /Lunch in Boston/ }).click();
-      page.once('dialog', (d) => d.accept());
-      await page.locator('#del-item').click();
-      await page.getByRole('button', { name: 'Undo' }).waitFor();
-      await page.locator('.leg[data-status="late"]').waitFor({ state: 'detached' });
-    });
-
     await check('add a flight on day 1 and see it in the plan', async () => {
       await add('Flight');
       await page.getByLabel('Airline').fill('BA');
@@ -267,7 +248,7 @@ async function main() {
       await shot(page, '05-plan');
       await page.locator('.plan-head').first().click();
       await page.getByRole('heading', { name: 'Tue 1 Dec' }).waitFor();
-      await page.locator('.leg').getByText(/About .* drive/).waitFor(); // JFK → hotel
+      assert.equal(await page.locator('.leg').count(), 0, 'no drive worked out from the airport to the hotel');
     });
 
     await check('drive time calculator, then save as a drive with arrival time', async () => {
@@ -374,15 +355,16 @@ async function main() {
       await shot(page, '09-trip');
     });
 
-    await check('data persists after reload; routes come from the cache', async () => {
+    await check('data persists after reload; a saved drive keeps its route', async () => {
       const before = routeCalls;
       await page.goto(`${BASE}#/today`);
       await page.reload();
       await page.getByText('Staying at Hotel Penn').waitFor();
-      await page.locator('.leg').first().getByText(/About .* drive/).waitFor();
       await page.locator('.ev', { hasText: 'Broadway show' }).getByText('📎 2 documents').waitFor();
-      assert.equal(routeCalls, before, 'no new route requests');
-      assert.match(await page.locator('.hint').textContent(), /30% buffer/);
+      await page.goto(`${BASE}#/today/2026-12-04`);
+      await page.locator('.ev', { hasText: 'Drive to Boston' }).waitFor();
+      assert.match(await page.locator('.hint').textContent(), /30% buffer/, 'the note shows on days with a drive');
+      assert.equal(routeCalls, before, 'no route requests');
     });
 
     await check('scan a pasted email with Claude: review, add, attach, get text from a photo', async () => {
@@ -827,7 +809,7 @@ async function main() {
       const tile = page.locator('.ev', { hasText: 'Fly New York JFK' });
       await tile.waitFor();
       const swipeLeft = async (fraction) => {
-        await tile.locator('.ev-btn').scrollIntoViewIfNeeded();
+        await tile.locator('.ev-btn').evaluate((el) => el.scrollIntoView({ block: 'center' })); // clear of the floating + button
         const box = await tile.locator('.ev-btn').boundingBox();
         const y = box.y + box.height / 2;
         await page.mouse.move(box.x + box.width - 20, y);
