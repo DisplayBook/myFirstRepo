@@ -456,7 +456,7 @@ function nowPanel(nn, now, today, ag) {
   const idle = nx && datePart(nx.at) === today ? 'Free time' : 'Nothing more planned today';
   return `<section class="nowcard" aria-label="Now">
     <div class="now-head"><span class="now-dot" aria-hidden="true"></span>Now · ${esc(t12(timePart(now)))}</div>
-    ${current || `<p class="now-free">${idle}${ag.tonight && !nx ? ` · 🌙 ${esc(ag.tonight.title)} tonight` : ''}</p>`}
+    ${current || `<p class="now-free">${idle}</p>`}
     ${nextHtml}
   </section>`;
 }
@@ -485,9 +485,6 @@ function renderToday(arg) {
   const nowKeys = new Set((nn?.current || []).map((c) => evKey(c.ev)));
   const next = isToday ? nowPanel(nn, now, today, ag) : '';
 
-  const ctx = [];
-  if (ag.lastNight && !ag.events.some((e) => e.kind === 'checkout' && e.item.id === ag.lastNight.id)) ctx.push(`🛏️ Staying at ${esc(ag.lastNight.title)}`);
-  for (const it of ag.ongoing) ctx.push(`${TYPES[it.type].icon} ${esc(itemTitle(it))}${it.type === 'car' ? ` until ${esc(fmtDate(datePart(it.end)))}` : ' (continues)'}`);
 
   // Where you are in the day: a "Now" line before the first plan still to come;
   // finished plans fade, the current one is highlighted.
@@ -515,11 +512,9 @@ function renderToday(arg) {
     ${strip}
     ${banner}
     ${next}
-    ${ctx.length ? `<div class="ctx">${ctx.map((c) => `<span>${c}</span>`).join('')}</div>` : ''}
     ${day === today ? todosDueHtml(today) : ''}
     ${ag.events.length ? tilesToggle({ refresh: true }) : ''}
     ${ag.events.length ? `<ol class="timeline">${rows}</ol>` : `<div class="empty"><p>Nothing planned for this day.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
-    ${ag.tonight ? `<p class="tonight">🌙 Tonight: <strong>${esc(ag.tonight.title)}</strong>${ag.tonight.place?.name ? ` · ${esc(shortName(ag.tonight.place))}` : ''}</p>` : ''}
     ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Trip).</p>` : ''}
     <section class="card brief" id="brief" data-day="${esc(day)}">${briefHtml(day)}</section>`;
   centerDayStrip($('.daystrip', main));

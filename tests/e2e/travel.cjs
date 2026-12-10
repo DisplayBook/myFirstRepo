@@ -138,9 +138,10 @@ async function main() {
       // Jumps to the check-in day.
       await page.getByRole('heading', { name: 'Tue 1 Dec' }).waitFor();
       await page.getByText('Check in · Hotel Penn').waitFor();
-      await page.getByText('Tonight: Hotel Penn').waitFor();
+      assert.equal(await page.getByText('Tonight: Hotel Penn').count(), 0, 'no Tonight box');
       await page.getByRole('link', { name: /Day 2/ }).click();
-      await page.getByText('Staying at Hotel Penn').waitFor();
+      await page.locator('.daystrip a.sel', { hasText: 'Day 2' }).waitFor();
+      assert.equal(await page.locator('.ctx').count(), 0, 'no carried-over chips (Staying at…)');
     });
 
     await check('add an activity and a car hire; no drive times are worked out between plans', async () => {
@@ -359,7 +360,6 @@ async function main() {
       const before = routeCalls;
       await page.goto(`${BASE}#/today`);
       await page.reload();
-      await page.getByText('Staying at Hotel Penn').waitFor();
       await page.locator('.ev', { hasText: 'Broadway show' }).getByText('📎 2 documents').waitFor();
       await page.goto(`${BASE}#/today/2026-12-04`);
       await page.locator('.ev', { hasText: 'Drive to Boston' }).waitFor();
