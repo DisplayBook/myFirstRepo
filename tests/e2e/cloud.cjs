@@ -37,7 +37,7 @@ class FakeKV {
 const pushes = [];
 // Google place searches the trip server made (simulated Google Places API).
 const placeCalls = [];
-const proxyEnv = { GOOGLE_MAPS_API_KEY: 'g-test-key', ANTHROPIC_API_KEY: 'sk-ant-server-key', ALLOWED_ORIGIN: `http://localhost:${PORT}`, FIREBASE_PROJECT_ID: 'demo-trips', USAGE: new FakeKV(), DAILY_LIMIT: '3' };
+const proxyEnv = { AERODATABOX_API_KEY: 'adb-test-key', GOOGLE_MAPS_API_KEY: 'g-test-key', ANTHROPIC_API_KEY: 'sk-ant-server-key', ALLOWED_ORIGIN: `http://localhost:${PORT}`, FIREBASE_PROJECT_ID: 'demo-trips', USAGE: new FakeKV(), DAILY_LIMIT: '3' };
 let proxyHandler;
 async function getProxy() {
   if (proxyHandler) return proxyHandler;
@@ -50,6 +50,11 @@ async function getProxy() {
       return p.sub;
     },
     fetch: async (url, init) => {
+      if (String(url).startsWith('https://aerodatabox.p.rapidapi.com/flights/number/BA2582/2026-12-19')) {
+        return Response.json([{ number: 'BA 2582', codeshareStatus: 'IsOperator', airline: { name: 'British Airways' }, aircraft: { model: 'Airbus A320' },
+          departure: { airport: { iata: 'LGW', name: 'London Gatwick', municipalityName: 'London', location: { lat: 51.1481, lon: -0.1903 } }, scheduledTime: { local: '2026-12-19 07:20+00:00' }, terminal: 'S' },
+          arrival: { airport: { iata: 'INN', name: 'Innsbruck', municipalityName: 'Innsbruck', location: { lat: 47.2602, lon: 11.344 } }, scheduledTime: { local: '2026-12-19 10:25+01:00' } } }]);
+      }
       if (String(url).startsWith('https://places.googleapis.com/')) {
         placeCalls.push(JSON.parse(init.body));
         return Response.json({ places: [{ id: 'ChIJcolosseum', displayName: { text: 'Colosseum' }, formattedAddress: 'Piazza del Colosseo, 1, 00184 Roma RM, Italy', location: { latitude: 41.8902, longitude: 12.4922 } }] });
@@ -412,6 +417,24 @@ async function main() {
       assert.equal(placeCalls.length, n, 'Google not asked');
       await alice.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
       proxyEnv.GOOGLE_MAPS_API_KEY = key;
+    });
+
+    await check('flight look-up uses airline schedules (AeroDataBox) through the trip server', async () => {
+      await alice.goto(`${BASE}#/today/2026-12-02`);
+      await alice.getByRole('button', { name: 'Add to the plan' }).click();
+      await alice.locator('.typegrid').getByRole('button', { name: 'Flight', exact: true }).click();
+      await alice.locator('#fl-number').fill('ba2582');
+      await alice.locator('#fl-date').fill('2026-12-19');
+      const before = upstreamCalls.length;
+      await alice.getByRole('button', { name: /Find flight/ }).click();
+      await alice.getByText('Filled in from airline schedules (AeroDataBox)').waitFor({ timeout: 15000 });
+      assert.equal(upstreamCalls.length, before, 'no AI web search needed');
+      assert.equal(await alice.getByLabel('Departs (local time)').inputValue(), '2026-12-19T07:20');
+      assert.equal(await alice.getByLabel('Arrives (local time)').inputValue(), '2026-12-19T10:25');
+      assert.equal(await alice.getByLabel('Departure terminal').inputValue(), 'S');
+      assert.equal(await alice.getByLabel('Airline').inputValue(), 'British Airways');
+      await alice.locator('.place-field', { hasText: 'London Gatwick (LGW)' }).waitFor();
+      await alice.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
     });
 
     await check('viewer can remove the trip from their phone only', async () => {

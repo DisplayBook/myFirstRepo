@@ -753,3 +753,32 @@ export function formatFlightNo(s) {
   return m ? `${m[1]} ${m[2].replace(/^0+(?=\d)/, '')}` : String(s || '').trim().toUpperCase();
 }
 
+
+/**
+ * A flight from the airline schedule service (via the trip server) as flight
+ * form fields. `f`: { number, airline, aircraft, from: {iata, name, city, lat, lon,
+ * terminal, scheduled}, to: {...} } with local times "YYYY-MM-DDTHH:MM".
+ */
+export function flightFromSchedule(f, typedNumber = '') {
+  const airport = (e = {}) => {
+    const base = e.name ? (e.iata && !e.name.includes(`(${e.iata})`) ? `${e.name} (${e.iata})` : e.name) : e.iata;
+    if (!base) return undefined;
+    const name = (e.city && !base.toLowerCase().includes(e.city.toLowerCase()) ? `${base}, ${e.city}` : base).slice(0, 200);
+    return isFinite(e.lat) && isFinite(e.lon) && e.lat !== null && e.lon !== null
+      ? { name, lat: +(+e.lat).toFixed(6), lon: +(+e.lon).toFixed(6) }
+      : { name, search: `${e.name || e.iata} airport${e.city ? `, ${e.city}` : ''}` };
+  };
+  const ok = (t) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(t || '');
+  const out = {};
+  if (f.airline) out.provider = f.airline;
+  out.number = formatFlightNo(f.number || typedNumber);
+  const from = airport(f.from), to = airport(f.to);
+  if (from) out.from = from;
+  if (to) out.to = to;
+  if (ok(f.from?.scheduled)) out.start = f.from.scheduled;
+  if (ok(f.to?.scheduled) && (!out.start || f.to.scheduled >= out.start)) out.end = f.to.scheduled;
+  if (f.from?.terminal) out.terminal = f.from.terminal;
+  if (f.to?.terminal) out.arrTerminal = f.to.terminal;
+  if (f.aircraft) out.notes = `Aircraft: ${f.aircraft}`;
+  return out;
+}

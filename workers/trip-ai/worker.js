@@ -23,7 +23,9 @@
 //   KV:        USAGE (needed for reminders; also the AI daily limit)
 //   Trigger:   cron "*/5 * * * *" (for reminders)
 //   Secret:    GOOGLE_MAPS_API_KEY (optional), for place search with Google Maps (/v1/places)
-//   Variables: ACCESS, DAILY_LIMIT, PLACES_DAILY_LIMIT (optional; defaults below)
+//   Secret:    AERODATABOX_API_KEY (optional), for flight schedules by number and date (/v1/flight)
+//   Variables: ACCESS, DAILY_LIMIT, PLACES_DAILY_LIMIT, FLIGHT_DAILY_LIMIT,
+//              AERODATABOX_GATEWAY ("rapidapi", the default, or "direct") (optional; defaults below)
 
 const DEFAULTS = {
   FIREBASE_PROJECT_ID: 'my-travel-planner-57cef',
@@ -31,6 +33,8 @@ const DEFAULTS = {
   ACCESS: 'everyone',
   DAILY_LIMIT: '40',
   PLACES_DAILY_LIMIT: '300',
+  FLIGHT_DAILY_LIMIT: '100',
+  AERODATABOX_GATEWAY: 'rapidapi',
 };
 const ALLOWED_MODELS = ['claude-opus-5-5'];
 const MAX_TOKENS = 16000;
@@ -344,6 +348,80 @@ async function handlePlaces(body, { env, uid, cfg, cors, fetchImpl }) {
   return jsonResponse({ places }, cors);
 }
 
+// ---------- flight schedules (AeroDataBox) ----------
+
+const AERODATABOX = {
+  rapidapi: { base: 'https://aerodatabox.p.rapidapi.com', headers: (key) => ({ 'x-rapidapi-key': key, 'x-rapidapi-host': 'aerodatabox.p.rapidapi.com' }) },
+  direct: { base: 'https://api.aerodatabox.com', headers: (key) => ({ 'x-api-key': key }) },
+};
+
+/** "2026-12-19 07:20+00:00" (local, with offset) → "2026-12-19T07:20". */
+const adbLocal = (t) => {
+  const m = String(t?.local || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+  return m ? `${m[1]}T${m[2]}` : '';
+};
+
+function adbEnd(e = {}) {
+  const a = e.airport || {};
+  const lat = Number(a.location?.lat), lon = Number(a.location?.lon);
+  return {
+    iata: String(a.iata || '').slice(0, 4),
+    icao: String(a.icao || '').slice(0, 4),
+    name: String(a.name || a.shortName || '').slice(0, 120),
+    city: String(a.municipalityName || '').slice(0, 80),
+    country: String(a.countryCode || '').slice(0, 3),
+    tz: String(a.timeZone || '').slice(0, 60),
+    ...(Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : {}),
+    terminal: String(e.terminal || '').slice(0, 20),
+    gate: String(e.gate || '').slice(0, 20),
+    scheduled: adbLocal(e.scheduledTime),
+    revised: adbLocal(e.revisedTime),
+  };
+}
+
+/** Scheduled flight(s) for a flight number on a local departure date: { number, date } → { flights: [...] }. */
+async function handleFlight(body, { env, uid, cfg, cors, fetchImpl }) {
+  if (!env.AERODATABOX_API_KEY) return errorResponse(501, 'api_error', 'flight schedules aren\'t set up on the server (add the AERODATABOX_API_KEY secret)', cors);
+  const number = String(body?.number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const date = String(body?.date || '');
+  if (!/^[A-Z0-9]{2,3}\d{1,4}[A-Z]?$/.test(number)) return errorResponse(400, 'invalid_request_error', 'that doesn\'t look like a flight number', cors);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return errorResponse(400, 'invalid_request_error', 'the date must be YYYY-MM-DD', cors);
+  const limit = Number(cfg.FLIGHT_DAILY_LIMIT) || 0;
+  if (env.USAGE && limit > 0) {
+    const k = `f:${uid}:${new Date().toISOString().slice(0, 10)}`;
+    const used = Number(await env.USAGE.get(k)) || 0;
+    if (used >= limit) return errorResponse(429, 'rate_limit_error', `this phone has used today's ${limit} flight look-ups. It resets at midnight (UTC).`, cors);
+    await env.USAGE.put(k, String(used + 1), { expirationTtl: 2 * 86400 });
+  }
+  const gw = AERODATABOX[cfg.AERODATABOX_GATEWAY] || AERODATABOX.rapidapi;
+  let res;
+  try {
+    res = await fetchImpl(`${gw.base}/flights/number/${encodeURIComponent(number)}/${date}?dateLocalRole=Departure&withAircraftImage=false&withLocation=false`, {
+      headers: { accept: 'application/json', ...gw.headers(env.AERODATABOX_API_KEY) },
+    });
+  } catch (e) {
+    return errorResponse(502, 'api_error', `flight look-up failed (${e.message})`, cors);
+  }
+  if (res.status === 204 || res.status === 404) return jsonResponse({ flights: [] }, cors);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const why = String(data?.message || data?.error?.message || res.status).slice(0, 200);
+    return errorResponse(res.status === 429 ? 429 : 502, 'api_error', `flight look-up failed: ${why}`, cors);
+  }
+  const flights = (Array.isArray(data) ? data : []).slice(0, 6).map((f) => ({
+    number: String(f.number || '').slice(0, 20),
+    airline: String(f.airline?.name || '').slice(0, 80),
+    status: String(f.status || '').slice(0, 30),
+    operator: f.codeshareStatus !== 'IsCodeshared',
+    aircraft: String(f.aircraft?.model || '').slice(0, 60),
+    from: adbEnd(f.departure),
+    to: adbEnd(f.arrival),
+  })).filter((f) => f.from.scheduled);
+  // The operating flight first (codeshares are the same plane under another number).
+  flights.sort((a, b) => Number(b.operator) - Number(a.operator));
+  return jsonResponse({ flights }, cors);
+}
+
 // ---------- handler ----------
 
 /**
@@ -378,8 +456,9 @@ function makeHandler(opts = {}) {
       if (request.method === 'GET' && url.pathname === '/push/key') return jsonResponse({ key: (await vapidKeys(env.USAGE)).publicKey }, cors);
     }
     const isPlaces = url.pathname === '/v1/places';
-    if (request.method !== 'POST' || !(isPush || isPlaces || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
-    if (!isPush && !isPlaces && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
+    const isFlight = url.pathname === '/v1/flight';
+    if (request.method !== 'POST' || !(isPush || isPlaces || isFlight || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
+    if (!isPush && !isPlaces && !isFlight && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
 
     // 1. Who is asking?
     const auth = request.headers.get('authorization') || '';
@@ -391,8 +470,8 @@ function makeHandler(opts = {}) {
 
     // 2. Are they on this trip?
     const tripId = request.headers.get('x-trip-id') || '';
-    if (!TRIP_ID.test(tripId)) return errorResponse(403, 'permission_error', isPush ? 'reminders work on shared trips only' : isPlaces ? 'Google place search works on shared trips only' : 'AI features work on shared trips only', cors);
-    const access = cfg.ACCESS === 'admins' && !isPush && !isPlaces ? 'admins' : 'everyone';
+    if (!TRIP_ID.test(tripId)) return errorResponse(403, 'permission_error', isPush ? 'reminders work on shared trips only' : isPlaces ? 'Google place search works on shared trips only' : isFlight ? 'flight look-up works on shared trips only' : 'AI features work on shared trips only', cors);
+    const access = cfg.ACCESS === 'admins' && !isPush && !isPlaces && !isFlight ? 'admins' : 'everyone';
     const mk = `${uid}:${tripId}:${access}`;
     if (!(members.get(mk) > Date.now())) {
       const path = access === 'admins' ? `trips/${tripId}/admins/${uid}` : `trips/${tripId}`;
@@ -415,6 +494,11 @@ function makeHandler(opts = {}) {
       return handlePush(url.pathname, body, { kv: env.USAGE, tripId, cors, subject: cfg.PUSH_CONTACT || `${cfg.ALLOWED_ORIGIN}/`, fetchImpl });
     }
 
+    if (isFlight) {
+      let body = null;
+      try { body = JSON.parse((await request.text()).slice(0, 2000)); } catch { /* bad JSON */ }
+      return handleFlight(body, { env, uid, cfg, cors, fetchImpl });
+    }
     if (isPlaces) {
       let body = null;
       try { body = JSON.parse((await request.text()).slice(0, 5000)); } catch { /* bad JSON */ }
