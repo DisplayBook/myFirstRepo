@@ -222,6 +222,16 @@ By default, searching for a place uses OpenStreetMap (free, no setup). With a Go
 
 Optional variable `PLACES_DAILY_LIMIT` (searches per phone per day, default 300). Searches on device-only trips always use OpenStreetMap.
 
+## Flight details from airline schedules (optional)
+
+Adding a flight by number and date normally asks Claude to search the web, which can get times wrong (especially months ahead). With an AeroDataBox key on the trip server, shared trips get the airline's schedule instead: exact local departure and arrival times, airports (already on the map), terminals and aircraft. If AeroDataBox has nothing (e.g. more than about a year ahead), the app falls back to the web search.
+
+1. Create an account at <https://rapidapi.com>, open the **AeroDataBox** API, choose a plan (there's a free Basic plan for light use) and **Subscribe**.
+2. Copy your **X-RapidAPI-Key** (shown in the API's code examples, or under **Apps → default application → Authorization**).
+3. Cloudflare: worker **Settings → Variables and Secrets → Add**: type **Secret**, name `AERODATABOX_API_KEY`, the key as the value. Paste the latest `workers/trip-ai/worker.js` (**Edit code**) and **Deploy**.
+
+If you buy a key directly from aerodatabox.com instead of RapidAPI, also add a **Text** variable `AERODATABOX_GATEWAY` = `direct`. Optional variable `FLIGHT_DAILY_LIMIT` (look-ups per phone per day, default 100).
+
 ## Reminders (push notifications)
 
 Phones on a shared trip can get notifications: time to leave (from the drive time), 3 hours before a flight, online check-in, hotel check-out, car return and parking, payments due, packing, to-dos due, and a morning summary. Each phone picks its own in **Trip → Reminders**.

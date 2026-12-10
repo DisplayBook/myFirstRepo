@@ -3,7 +3,7 @@ import {
   TYPES, TYPE_GROUPS, shapeOf, uid, isTripId, datePart, timePart, addDays, daysBetween, dateRange, localDate, localDateTime,
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, driveMinutes, itemEnd, validateItem,
-  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext,
+  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -176,6 +176,19 @@ setPlaceProvider(async (q, { near }) => {
   if (!res.ok) throw Object.assign(new Error(String(data.error?.message || `Place search failed (${res.status})`).replace(/^Trip AI: /, '')), { status: res.status });
   return Array.isArray(data.places) ? data.places : [];
 });
+
+/** Airline schedules (AeroDataBox) through the trip server: shared trips only. */
+const flightDataOn = () => !!(aiProxyUrl && S.trip?.kind === 'cloud');
+async function fetchFlightSchedule(number, date) {
+  const res = await fetch(`${aiProxyUrl}/v1/flight`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${await store.idToken()}`, 'x-trip-id': S.trip.id },
+    body: JSON.stringify({ number, date }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(String(data.error?.message || `Flight look-up failed (${res.status})`).replace(/^Trip AI: /, '')), { status: res.status });
+  return Array.isArray(data.flights) ? data.flights : [];
+}
 
 /** Where searches should look first: tonight's or last night's hotel on the day being viewed, else any trip place. */
 function searchNear() {
@@ -2124,17 +2137,30 @@ function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], on
       status.className = 'small';
       status.textContent = `⏳ Looking up ${number} on ${fmtDate(date)}… (up to a minute)`;
       try {
-        const raw = await flightDetails(await aiAuth(), { number, date, now: localDateTime() });
-        const { usualSchedule, ...found } = normalizeFlightLookup(raw, date);
-        if (!found.start) {
+        // 1. Airline schedules (exact times and terminals), if the trip server has them.
+        let found = null, source = '', usualSchedule = false, scheduleError = '';
+        if (flightDataOn()) {
+          try {
+            const [f] = await fetchFlightSchedule(number, date);
+            if (f) { found = flightFromSchedule(f, number); source = 'airline schedules (AeroDataBox)'; }
+          } catch (e) { if (e.status !== 501) scheduleError = e.message; }
+        }
+        // 2. Otherwise the web, with Claude (also covers dates too far ahead to be scheduled).
+        if (!found && aiOn()) {
+          status.textContent = `⏳ Searching the web for ${number} on ${fmtDate(date)}… (up to a minute)`;
+          const raw = await flightDetails(await aiAuth(), { number, date, now: localDateTime() });
+          ({ usualSchedule, ...found } = normalizeFlightLookup(raw, date));
+          source = raw.source || 'the web';
+        }
+        if (!found?.start) {
           status.className = 'error small';
-          status.textContent = `Couldn't find ${number} on ${fmtDate(date)}. Check the number and date, or fill in the details below.`;
+          status.textContent = scheduleError && !aiOn() ? scheduleError : `Couldn't find ${number} on ${fmtDate(date)}. Check the number and date, or fill in the details below.`;
           $('#fl-go', fl).disabled = false;
           return;
         }
         status.textContent = 'Finding the airports on the map…';
         for (const k of ['from', 'to']) {
-          if (!found[k]) continue;
+          if (!found[k] || hasCoords(found[k])) continue;
           const { name, search } = found[k];
           // Try the full search text, then simpler forms: "Munich Airport", "MUC airport".
           const code = (name.match(/\(([A-Z]{3})\)/) || [])[1];
@@ -2154,7 +2180,7 @@ function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], on
         if (found.notes && keep.notes && !keep.notes.includes(found.notes)) merged.notes = `${keep.notes}\n${found.notes}`;
         openItemForm('flight', existing, existing ? merged : { ...merged, id: draft.id }, {
           docs: pending.map(({ id, ...p }) => p), onSaved,
-          lookup: { ok: true, source: raw.source, number: merged.number, date, usual: !!usualSchedule },
+          lookup: { ok: true, source, number: merged.number, date, usual: !!usualSchedule },
         });
       } catch (err) {
         status.className = 'error small';
@@ -2479,7 +2505,7 @@ function showScanResults() {
 // ---------- flight lookup (in the flight form) ----------
 
 function flightLookupHtml(draft, existing, lookup) {
-  if (!aiOn()) {
+  if (!aiOn() && !flightDataOn()) {
     return `<p class="muted small lookup-off">Tip: with AI features on, you can just enter the flight number and date and the rest is filled in. <a href="#/trip">Set up</a></p>`;
   }
   const number = lookup?.number || draft.number || '';
@@ -2494,7 +2520,7 @@ function flightLookupHtml(draft, existing, lookup) {
         ? lookup.usual
           ? `✓ Filled in from the flight's usual schedule${lookup.source ? ` (${esc(lookup.source)})` : ''}. ${esc(fmtDate(lookup.date))} is too far ahead to be listed yet, so check the times against your booking.`
           : `✓ Filled in${lookup.source ? ` from ${esc(lookup.source)}` : ''}. Check the details below, then Save.`
-        : 'Fills in the airline, airports, times and terminals from the web.'}</p>
+        : `Fills in the airline, airports, times and terminals${flightDataOn() ? ' from airline schedules' : ' from the web'}.`}</p>
     </div>`;
   if (existing && !lookup) return `<details class="lookup-wrap"><summary>🔎 Update from the flight number</summary>${box}</details>`;
   return box;
