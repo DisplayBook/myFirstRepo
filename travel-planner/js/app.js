@@ -415,6 +415,10 @@ function eventRow(ev, { live = false, state = '' } = {}) {
   const isMain = ['depart', 'checkin', 'pickup', 'activity', 'drive'].includes(ev.kind);
   const hasMore = meta.length > 1 || docCount(ev.item.id) || (ev.item.notes && isMain) || (live && (eventDestination(ev) || liveHtml(ev)));
   const endT = ev.endAt && ev.kind === 'activity' ? `–${t12(timePart(ev.endAt))}` : '';
+  // Long notes are trimmed on the tile (the full text is in the booking); tall tiles get a Show less at the bottom.
+  const notes = open && isMain ? String(ev.item.notes || '') : '';
+  const longNotes = notes.length > 240 || notes.split('\n').length > 5;
+  const tall = open && (longNotes || !!liveBox || meta.length > 4);
   return `<li class="ev ${open ? 'open' : 'compact'} ${state}" style="--c:${def.color}" data-item="${esc(ev.item.id)}">
     ${canEdit() ? `<button type="button" class="swipe-del" data-item="${esc(ev.item.id)}" tabindex="-1" aria-label="Delete ${esc(itemTitle(ev.item))}">Delete</button>` : ''}
     <button type="button" class="ev-btn" data-edit="${esc(ev.item.id)}" aria-label="${esc(`${t12(time)} ${ev.label}. Edit`)}">
@@ -424,11 +428,12 @@ function eventRow(ev, { live = false, state = '' } = {}) {
         ${(open ? meta : meta.slice(0, 1)).map((b) => `<span class="ev-meta">${esc(b)}</span>`).join('')}
         ${!open ? liveChip(ev) : ''}
         ${open && docCount(ev.item.id) && isMain ? `<span class="ev-docs">📎 ${docCount(ev.item.id)} document${docCount(ev.item.id) === 1 ? '' : 's'}</span>` : ''}
-        ${open && ev.item.notes && isMain ? `<span class="ev-notes">${esc(ev.item.notes)}</span>` : ''}
+        ${notes ? `<span class="ev-notes${longNotes ? ' clamp' : ''}">${esc(notes)}</span>${longNotes ? '<span class="ev-notes-more small">Tap to see all notes</span>' : ''}` : ''}
       </span>
     </button>
     ${hasMore ? `<button type="button" class="ev-more" data-expand="${esc(evKey(ev))}" aria-expanded="${open}" aria-label="${open ? 'Show less' : 'Show more details'}">${open ? '⌃' : '⌄'}${!open && docCount(ev.item.id) && isMain ? '<small>📎</small>' : ''}</button>` : ''}
-    ${goBox}${liveBox}</li>`;
+    ${goBox}${liveBox}
+    ${tall && hasMore ? `<button type="button" class="ev-less" data-expand="${esc(evKey(ev))}" aria-label="Show less">⌃ Show less</button>` : ''}</li>`;
 }
 
 /** Today's "Now" panel: what's on now (with time left), and what's next. */

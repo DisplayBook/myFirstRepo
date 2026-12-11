@@ -900,6 +900,25 @@ async function main() {
       await page.locator('.ev', { hasText: 'Fly Heathrow Airport' }).locator('.live').waitFor(); // remembered
       await page.getByRole('button', { name: '⌄ Expand all' }).click();
       await page.locator('.ev', { hasText: 'Check in · Hotel Penn' }).locator('.ev-go').waitFor();
+      // A tall tile (long notes) shows only a few lines of notes, and has Show less at the bottom too.
+      await page.getByRole('button', { name: '⌃ Collapse all' }).click();
+      await add('Parking');
+      await page.getByLabel('Car park').fill('Gatwick - Meet and Greet');
+      await page.getByLabel('Park from').fill('2026-12-01T04:30');
+      await page.getByLabel('Collect by').fill('2026-12-05T14:30');
+      await page.getByLabel('Notes').fill(Array.from({ length: 8 }, (_, i) => `Line ${i + 1}: call 01293 824221 option 1 when you are 10 minutes from the terminal and follow the signs.`).join('\n'));
+      await save();
+      await page.goto(`${BASE}#/today/2026-12-01`);
+      const park = page.locator('.ev', { hasText: 'Park · Gatwick' });
+      await park.getByRole('button', { name: 'Show more details' }).click();
+      await park.locator('.ev-notes.clamp').waitFor();
+      await park.getByText('Tap to see all notes').waitFor();
+      const h = await park.locator('.ev-notes').evaluate((el) => el.getBoundingClientRect().height);
+      assert.ok(h < 120, `notes trimmed to a few lines (${h}px)`);
+      await shot(page, '26-long-notes');
+      await park.locator('.ev-less').click();
+      await park.getByRole('button', { name: 'Show more details' }).waitFor();
+      assert.equal(await park.locator('.ev-notes').count(), 0, 'collapsed');
     });
 
     await check('pull down on Today refreshes live checks', async () => {
