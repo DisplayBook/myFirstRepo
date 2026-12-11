@@ -341,7 +341,7 @@ async function main() {
     });
 
     await check('trip settings: local-only sharing note, buffer change, calendar export', async () => {
-      await page.getByRole('link', { name: 'Trip', exact: true }).click();
+      await page.getByRole('link', { name: 'Settings', exact: true }).click();
       await page.getByText('This trip is only on this device.').first().waitFor();
       await page.getByRole('heading', { name: /Broadway show/ }).waitFor();
       await page.getByRole('button', { name: 'View receipt.txt' }).click();
