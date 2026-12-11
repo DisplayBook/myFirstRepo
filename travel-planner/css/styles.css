@@ -576,3 +576,6 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .place-results button { display: grid; gap: 2px; text-align: left; }
 .place-results button small { font-weight: 400; }
 .place-source { margin: 4px 2px 0; }
+.map-missing { padding: 10px 12px; border-radius: 12px; background: var(--warn-bg); }
+.map-missing ul { margin: 6px 0 0; padding-left: 1.1em; display: grid; gap: 4px; }
+.map-missing p { margin: 6px 0 0; }

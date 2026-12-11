@@ -3,7 +3,7 @@ import {
   TYPES, TYPE_GROUPS, shapeOf, uid, isTripId, datePart, timePart, addDays, daysBetween, dateRange, localDate, localDateTime,
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, driveMinutes, itemEnd, validateItem,
-  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule,
+  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule, bendLine, placesOffMap,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -1232,6 +1232,7 @@ async function renderMap(arg) {
     <div id="map" class="map" role="region" aria-label="Trip map"></div>
     <div class="map-bottom">
       <div class="legend">${['flight', 'rail', 'drive', 'hotel', 'activity', 'car'].map((k) => `<span><i style="--c:${TYPES[k].color}"></i>${esc(TYPES[k].label)}</span>`).join('')}<span><i class="dashed"></i>Drive between plans</span></div>
+      <div id="map-missing"></div>
       <button type="button" class="btn" id="open-calc">🚗 Drive time calculator</button>
     </div>`;
   $('#open-calc').onclick = () => openDriveCalc();
@@ -1255,8 +1256,8 @@ async function renderMap(arg) {
         addMarker(it.to, it, `${itemTitle(it)} · arrives ${when(it.end) || '?'}`, it.type === 'flight' ? '🛬' : '');
         if (hasCoords(it.from) && hasCoords(it.to)) {
           lines.push(it.type === 'flight'
-            ? { points: greatCircle(it.from, it.to), color: TYPES.flight.color, dash: '8 8', weight: 3 }
-            : { points: [[it.from.lat, it.from.lon], [it.to.lat, it.to.lon]], color: TYPES[it.type].color, dash: '2 8', weight: 4 });
+            ? { points: bendLine(greatCircle(it.from, it.to)), color: TYPES.flight.color, dash: '8 8', weight: 3 }
+            : { points: bendLine([[it.from.lat, it.from.lon], [(it.from.lat + it.to.lat) / 2, (it.from.lon + it.to.lon) / 2], [it.to.lat, it.to.lon]], 0.06), color: TYPES[it.type].color, dash: '2 8', weight: 4 });
         }
         break;
       case 'drive':
@@ -1277,6 +1278,14 @@ async function renderMap(arg) {
     }
   }
   const mk = [...markers.values()].map((m) => ({ ...m, popup: popupNode(shortName(m.place), m.lines, m.place) }));
+  // Bookings with a place the map can't show (saved as a name only): say so, and let them be fixed.
+  const off = items.filter((it) => placesOffMap(it).length).sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+  if (off.length) {
+    $('#map-missing').innerHTML = `<div class="map-missing"><strong>Not on the map</strong> <span class="muted small">— no map location for:</span>
+      <ul>${off.map((it) => `<li><button type="button" class="link small" data-edit="${esc(it.id)}">${TYPES[it.type].icon} ${esc(itemTitle(it))}${it.start ? ` · ${esc(fmtDate(datePart(it.start)))}` : ''}</button>
+        <span class="muted small">(${esc(placesOffMap(it).map((k) => shortName(it[k])).join(', '))})</span></li>`).join('')}</ul>
+      ${canEdit() ? '<p class="muted small">Tap one, then use Change on the place to search for it.</p>' : ''}</div>`;
+  }
   const el = $('#map');
   let ctl;
   try {
