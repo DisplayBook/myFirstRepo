@@ -48,7 +48,7 @@ const t12 = (t) => fmtTime(t, S.settings.h12);
 const dist = (km) => fmtDistance(km, S.settings.unit);
 const isApple = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
 
-/** Which maps app links open (Trip → On this device). Google Maps by default. */
+/** Which maps app links open (Settings → On this device). Google Maps by default. */
 const useApple = () => S.settings.maps === 'apple';
 const placeQuery = (p) => (hasCoords(p) ? `${p.lat},${p.lon}` : String(p?.name || ''));
 
@@ -515,7 +515,7 @@ function renderToday(arg) {
     ${day === today ? todosDueHtml(today) : ''}
     ${ag.events.length ? tilesToggle({ refresh: true }) : ''}
     ${ag.events.length ? `<ol class="timeline">${rows}</ol>` : `<div class="empty"><p>Nothing planned for this day.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
-    ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Trip).</p>` : ''}
+    ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Settings).</p>` : ''}
     <section class="card brief" id="brief" data-day="${esc(day)}">${briefHtml(day)}</section>`;
   centerDayStrip($('.daystrip', main));
 }
@@ -729,7 +729,7 @@ const briefKey = (day) => `brief:${S.trip?.id}:${day}`;
 
 function briefHtml(day) {
   if (!aiOn()) {
-    return `<h2>✨ Day summary</h2><p class="muted small">Get an AI overview of the day with weather, tips and nearby places to eat and visit. Needs AI features: <a href="#/trip">set them up in Trip</a>.</p>`;
+    return `<h2>✨ Day summary</h2><p class="muted small">Get an AI overview of the day with weather, tips and nearby places to eat and visit. Needs AI features: <a href="#/trip">set them up in Settings</a>.</p>`;
   }
   const k = briefKey(day);
   if (liveBusy.has(k)) return '<h2>✨ Day summary</h2><p class="small" role="status">⏳ Looking at your day, the weather and what\'s nearby… (up to a minute)</p>';
@@ -1515,7 +1515,7 @@ function renderTripSettings() {
       <p>This trip is only on this device. To share trips live with family or friends, connect the app to a free Firebase database once (about 5 minutes). See <strong>Turn on sharing</strong> in the README.</p>
       <p class="muted small">Until then you can send a backup file (below) and the other person can import it.</p>`;
 
-  main.innerHTML = `<h1>Trip</h1>
+  main.innerHTML = `<h1>Settings</h1>
     <section class="card">
       <h2>Details</h2>
       <form id="meta-form"><fieldset class="plain form" ${admin ? '' : 'disabled'}>

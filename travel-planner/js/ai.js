@@ -2,7 +2,7 @@
 // and transcribe documents to text.
 //
 // There is no server: the browser calls the Claude API directly with an API key
-// the person saved on this device (Trip tab). The key never goes into the shared
+// the person saved on this device (Settings tab). The key never goes into the shared
 // trip data. The Anthropic SDK is vendored (vendor/anthropic) and loaded on first use.
 
 import { TYPES, shapeOf, addDays, datePart, timePart, daysBetween } from './logic.js';
@@ -166,7 +166,7 @@ export function friendlyError(err) {
   // Messages from the trip's AI server explain themselves.
   const own = String(err?.error?.error?.message || err?.message || '').match(/Trip AI: (.*)$/s);
   if (own) return own[1].replace(/["}\]]+$/, '').trim();
-  if (status === 401) return 'The API key was not accepted. Check it in Trip → Scanning.';
+  if (status === 401) return 'The API key was not accepted. Check it in Settings → AI features.';
   if (status === 403) return 'This API key is not allowed to use Claude. Check your Anthropic Console account.';
   if (status === 429) return 'Too many requests or out of credit right now. Try again in a minute, or check your Anthropic Console billing.';
   if (status === 413) return 'That file is too large to read. Try a smaller photo or a single page.';

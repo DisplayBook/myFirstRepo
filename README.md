@@ -126,7 +126,7 @@ A third, separate app: an installable web app (works in any browser and on iPhon
 - **Packing list:** Plan → 🎒 Packing. Add the people on the trip, then things to take for **each person**, one person, or **shared**, with categories and quantities; tick them off as they're packed, filter by person, hide packed items, untick all for the trip home. Start from a ready-made list (Ski trip, Beach, City break, Essentials) or **✨ Suggest a list** (Claude looks at the destination, dates, weather, activities and people). Everyone on the trip can tick, including view-only phones, and the chat knows what's still to pack. *Needs the updated `firestore.rules` pasted into Firebase.*
 - **Compact tiles:** Today and Plan show the essentials (time, title, one key line, live status chip). Tap ⌄ on a tile for everything (terminals, refs, costs, documents, notes, directions, live checks), or **Expand all / Collapse all**; remembered per phone.
 - **Pull to refresh:** pull down at the top of Today (or tap **↻ Refresh**) to re-check live flight status and road checks already run for that day, update times and check for an app update.
-- **Directions:** every tile with a place (activities, restaurants, hotels, car pick-up, departure airports, drives) has **🧭 Directions**, and so does every address in a booking. It opens Google Maps (or Apple Maps, under Trip → On this device) with directions from wherever the phone is now; the maps app uses its own live location.
+- **Directions:** every tile with a place (activities, restaurants, hotels, car pick-up, departure airports, drives) has **🧭 Directions**, and so does every address in a booking. It opens Google Maps (or Apple Maps, under Settings → On this device) with directions from wherever the phone is now; the maps app uses its own live location.
 - **Swipe left to delete** a plan on Today or Plan (admin phones): a short swipe shows **Delete**, a long swipe deletes straight away, and there's always **Undo**.
 - **Drive times between plans:** when two plans on the same day are in different places (hotel → museum, airport → hotel, back to the hotel at night), it shows the estimated drive time and distance, and warns you when there isn't enough time (**tight** or **you'd be late**). There's a **Directions** link that opens Apple Maps on iPhone and Google Maps elsewhere.
 - **Drive planner:** add a drive with *From*, *To* and *Leave at*, and it calculates the duration, distance and arrival time. Add a traffic buffer (+10% by default, set per trip) and time for stops. There's also a stand-alone **Drive time calculator** (Map tab or the + button).
@@ -134,7 +134,7 @@ A third, separate app: an installable web app (works in any browser and on iPhon
 - **Map:** every place on an OpenStreetMap map. Flights show as arcs, drives follow the actual roads, and you can filter by day. Tap a pin for details and directions.
 - **Place search:** type a place, address or airport and pick from the results. Places you've already used show up as one-tap chips, and you can use your current location.
 - **Sharing:** with sync turned on (below), everyone with the trip link sees the same plan and can edit it. Changes appear within seconds, and it works offline (changes sync when you're back online). It shows who last edited each item.
-- **Documents:** attach tickets, booking confirmations, PDFs and photos to any booking (up to 10 MB each; large photos are shrunk automatically). Bookings with documents show a 📎 on the timeline, and **Trip → Documents** lists them all in one place. Tap **View** to preview, open, or **Share / Save to Files**. On shared trips everyone sees the documents, and the app downloads them in the background so they're there at the airport with no signal.
+- **Documents:** attach tickets, booking confirmations, PDFs and photos to any booking (up to 10 MB each; large photos are shrunk automatically). Bookings with documents show a 📎 on the timeline, and **Settings → Documents** lists them all in one place. Tap **View** to preview, open, or **Share / Save to Files**. On shared trips everyone sees the documents, and the app downloads them in the background so they're there at the airport with no signal.
 - **Costs & Budget:** every booking has a cost (any currency) and a payment status: *Not paid yet*, *Deposit paid* (with the deposit amount and an optional *Balance due by* date) or *Paid in full*. The **Budget** tab shows planned spend against your total budget, paid vs still to pay (deposits count as paid, the balance as still to pay), **Upcoming payments** in date order with overdue balances flagged, spend by category and by day (hotel and car hire costs are spread across their nights/days), and which bookings still have no cost. Set the trip's home currency and exchange rates there; costs in a currency without a rate are flagged rather than silently ignored.
 - **Scan bookings (AI):** tap **+ → Scan a booking**, then take a photo, pick a screenshot or PDF, or paste a confirmation email. Claude reads it, finds every booking in it (e.g. outbound and return flights), fills in times, places, booking refs and prices, and puts the places on the map. Review anything that's missing, then add them in one tap. The original is attached to each booking, and for photos the text is saved too. Any image or PDF document can also be turned into text later (**View → Get the text from this document**). See *Turn on scanning* below.
 - **Export:** add everything to your calendar (.ics), or download/import a JSON backup (plans only, not documents).
@@ -164,13 +164,13 @@ Without this, trips are saved only on the device you made them on. To share live
    This config is not a secret, so committing it is fine: access is controlled by the rules.
 7. Commit, push, and bump `VERSION` in `travel-planner/sw.js`.
 
-Now new trips are shared. Trips you made before turning on sync have a **Move to shared sync** button (Trip tab).
+Now new trips are shared. Trips you made before turning on sync have a **Move to shared sync** button (Settings tab).
 
 **Documents** are stored in the same Firestore database (split into chunks under 1 MB), so you don't need Firebase Storage, which requires the paid plan on new projects. The free tier includes 1 GB of Firestore storage. Whenever `firestore.rules` changes, paste it into the Firebase console again.
 
 ### View link and admin link
 
-Each shared trip has two links, under **Trip → Share**:
+Each shared trip has two links, under **Settings → Share**:
 
 | Link | Send it to | They can |
 |---|---|---|
@@ -189,7 +189,7 @@ The free Firebase tier (50k reads / 20k writes per day) is far more than a famil
 Scanning uses Claude through the Anthropic API, paid per use. Each scan costs a few cents.
 
 1. Sign in at <https://console.anthropic.com>, add a little credit under **Billing**, then **API keys → Create key**.
-2. In the app: **Trip → Scanning bookings**, paste the key and tap **Turn on scanning**.
+2. In the app: **Settings → Scanning bookings**, paste the key and tap **Turn on scanning**.
 
 The key is stored only on that device (it's never put into the shared trip), and the app sends it straight to Anthropic. Anyone else who wants to scan adds their own key, or you add yours on their phone. The scanned document is sent to Anthropic to be read. Check what was filled in before saving: times are kept as printed, and the model can misread a blurry photo.
 
@@ -234,7 +234,7 @@ If you buy a key directly from aerodatabox.com instead of RapidAPI, also add a *
 
 ## Reminders (push notifications)
 
-Phones on a shared trip can get notifications: time to leave (from the drive time), 3 hours before a flight, online check-in, hotel check-out, car return and parking, payments due, packing, to-dos due, and a morning summary. Each phone picks its own in **Trip → Reminders**.
+Phones on a shared trip can get notifications: time to leave (from the drive time), 3 hours before a flight, online check-in, hotel check-out, car return and parking, payments due, packing, to-dos due, and a morning summary. Each phone picks its own in **Settings → Reminders**.
 
 How it works: whenever the plan changes, a phone on the trip works out the reminder list (using each place's time zone, looked up offline from its map location) and sends it to the trip server (the same Cloudflare Worker as the shared AI key). The worker keeps it in KV and a cron trigger sends whatever is due every 5 minutes, as standard Web Push (encrypted to each phone, signed with a key the worker makes for itself on first use). Only short reminder texts and times are stored, and only while some phone has reminders on.
 
@@ -243,7 +243,7 @@ Setup, once the worker from "Shared AI key" is running:
 1. Paste the latest `workers/trip-ai/worker.js` into the worker (**Edit code**) and **Deploy**.
 2. Make sure the worker has the **KV binding `USAGE`** (step 5 above). Reminders need it.
 3. Worker **Settings → Trigger events → Add → Cron trigger**: `*/5 * * * *` (every 5 minutes). Save.
-4. On each phone: open the trip, **Trip → Reminders → Turn on reminders**, allow notifications, then **Send a test**.
+4. On each phone: open the trip, **Settings → Reminders → Turn on reminders**, allow notifications, then **Send a test**.
 
 On iPhone, notifications only work when the app is added to the Home Screen (Safari → Share → Add to Home Screen) and opened from there (iOS 16.4 or later).
 
