@@ -693,3 +693,19 @@ test('now: what is on now and next, across midnight; when to leave', async () =>
   const plan = leavePlan(flightEv, { from: { lat: 51.45, lon: -0.97 }, to: items[0].from }, { routeMin: 50, bufferPct: 10 });
   assert.deepEqual(plan, { leaveLocal: '2026-12-02T06:05', drive: 55, margin: 120, isFlight: true, estimate: false });
 });
+
+test('map: outbound and return flights curve to opposite sides; places without a location are listed', async () => {
+  const { bendLine, greatCircle, placesOffMap } = await import('../../travel-planner/js/logic.js');
+  const LGW = { lat: 51.15, lon: -0.19 }, GVA = { lat: 46.24, lon: 6.11 };
+  const out = bendLine(greatCircle(LGW, GVA)), back = bendLine(greatCircle(GVA, LGW));
+  const mid = (pts) => pts[Math.floor(pts.length / 2)];
+  const plain = mid(greatCircle(LGW, GVA));
+  assert.deepEqual(out[0], [LGW.lat, LGW.lon]);
+  assert.deepEqual(out.at(-1).map((n) => +n.toFixed(6)), [GVA.lat, GVA.lon], 'ends stay on the airports');
+  const side = (p) => Math.sign((p[1] - plain[1]) * (GVA.lat - LGW.lat) - (p[0] - plain[0]) * (GVA.lon - LGW.lon));
+  assert.equal(side(mid(out)), -side(mid(back)), 'opposite sides');
+  assert.ok(Math.hypot(mid(out)[0] - mid(back)[0], mid(out)[1] - mid(back)[1]) > 0.5, 'clearly apart');
+  assert.deepEqual(placesOffMap({ type: 'flight', from: { name: 'Geneva (GVA)' }, to: { name: 'Gatwick', ...LGW } }), ['from']);
+  assert.deepEqual(placesOffMap({ type: 'hotel', place: { name: 'Le Ridge' } }), ['place']);
+  assert.deepEqual(placesOffMap({ type: 'activity', title: 'Ski school' }), [], 'no place at all is fine');
+});

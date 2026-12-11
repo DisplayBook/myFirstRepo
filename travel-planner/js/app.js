@@ -3,7 +3,7 @@ import {
   TYPES, TYPE_GROUPS, shapeOf, uid, isTripId, datePart, timePart, addDays, daysBetween, dateRange, localDate, localDateTime,
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, driveMinutes, itemEnd, validateItem,
-  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule,
+  cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule, bendLine, placesOffMap,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -415,6 +415,10 @@ function eventRow(ev, { live = false, state = '' } = {}) {
   const isMain = ['depart', 'checkin', 'pickup', 'activity', 'drive'].includes(ev.kind);
   const hasMore = meta.length > 1 || docCount(ev.item.id) || (ev.item.notes && isMain) || (live && (eventDestination(ev) || liveHtml(ev)));
   const endT = ev.endAt && ev.kind === 'activity' ? `–${t12(timePart(ev.endAt))}` : '';
+  // Long notes are trimmed on the tile (the full text is in the booking); tall tiles get a Show less at the bottom.
+  const notes = open && isMain ? String(ev.item.notes || '') : '';
+  const longNotes = notes.length > 240 || notes.split('\n').length > 5;
+  const tall = open && (longNotes || !!liveBox || meta.length > 4);
   return `<li class="ev ${open ? 'open' : 'compact'} ${state}" style="--c:${def.color}" data-item="${esc(ev.item.id)}">
     ${canEdit() ? `<button type="button" class="swipe-del" data-item="${esc(ev.item.id)}" tabindex="-1" aria-label="Delete ${esc(itemTitle(ev.item))}">Delete</button>` : ''}
     <button type="button" class="ev-btn" data-edit="${esc(ev.item.id)}" aria-label="${esc(`${t12(time)} ${ev.label}. Edit`)}">
@@ -424,11 +428,12 @@ function eventRow(ev, { live = false, state = '' } = {}) {
         ${(open ? meta : meta.slice(0, 1)).map((b) => `<span class="ev-meta">${esc(b)}</span>`).join('')}
         ${!open ? liveChip(ev) : ''}
         ${open && docCount(ev.item.id) && isMain ? `<span class="ev-docs">📎 ${docCount(ev.item.id)} document${docCount(ev.item.id) === 1 ? '' : 's'}</span>` : ''}
-        ${open && ev.item.notes && isMain ? `<span class="ev-notes">${esc(ev.item.notes)}</span>` : ''}
+        ${notes ? `<span class="ev-notes${longNotes ? ' clamp' : ''}">${esc(notes)}</span>${longNotes ? '<span class="ev-notes-more small">Tap to see all notes</span>' : ''}` : ''}
       </span>
     </button>
     ${hasMore ? `<button type="button" class="ev-more" data-expand="${esc(evKey(ev))}" aria-expanded="${open}" aria-label="${open ? 'Show less' : 'Show more details'}">${open ? '⌃' : '⌄'}${!open && docCount(ev.item.id) && isMain ? '<small>📎</small>' : ''}</button>` : ''}
-    ${goBox}${liveBox}</li>`;
+    ${goBox}${liveBox}
+    ${tall && hasMore ? `<button type="button" class="ev-less" data-expand="${esc(evKey(ev))}" aria-label="Show less">⌃ Show less</button>` : ''}</li>`;
 }
 
 /** Today's "Now" panel: what's on now (with time left), and what's next. */
@@ -1232,6 +1237,7 @@ async function renderMap(arg) {
     <div id="map" class="map" role="region" aria-label="Trip map"></div>
     <div class="map-bottom">
       <div class="legend">${['flight', 'rail', 'drive', 'hotel', 'activity', 'car'].map((k) => `<span><i style="--c:${TYPES[k].color}"></i>${esc(TYPES[k].label)}</span>`).join('')}<span><i class="dashed"></i>Drive between plans</span></div>
+      <div id="map-missing"></div>
       <button type="button" class="btn" id="open-calc">🚗 Drive time calculator</button>
     </div>`;
   $('#open-calc').onclick = () => openDriveCalc();
@@ -1255,8 +1261,8 @@ async function renderMap(arg) {
         addMarker(it.to, it, `${itemTitle(it)} · arrives ${when(it.end) || '?'}`, it.type === 'flight' ? '🛬' : '');
         if (hasCoords(it.from) && hasCoords(it.to)) {
           lines.push(it.type === 'flight'
-            ? { points: greatCircle(it.from, it.to), color: TYPES.flight.color, dash: '8 8', weight: 3 }
-            : { points: [[it.from.lat, it.from.lon], [it.to.lat, it.to.lon]], color: TYPES[it.type].color, dash: '2 8', weight: 4 });
+            ? { points: bendLine(greatCircle(it.from, it.to)), color: TYPES.flight.color, dash: '8 8', weight: 3 }
+            : { points: bendLine([[it.from.lat, it.from.lon], [(it.from.lat + it.to.lat) / 2, (it.from.lon + it.to.lon) / 2], [it.to.lat, it.to.lon]], 0.06), color: TYPES[it.type].color, dash: '2 8', weight: 4 });
         }
         break;
       case 'drive':
@@ -1277,6 +1283,14 @@ async function renderMap(arg) {
     }
   }
   const mk = [...markers.values()].map((m) => ({ ...m, popup: popupNode(shortName(m.place), m.lines, m.place) }));
+  // Bookings with a place the map can't show (saved as a name only): say so, and let them be fixed.
+  const off = items.filter((it) => placesOffMap(it).length).sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+  if (off.length) {
+    $('#map-missing').innerHTML = `<div class="map-missing"><strong>Not on the map</strong> <span class="muted small">— no map location for:</span>
+      <ul>${off.map((it) => `<li><button type="button" class="link small" data-edit="${esc(it.id)}">${TYPES[it.type].icon} ${esc(itemTitle(it))}${it.start ? ` · ${esc(fmtDate(datePart(it.start)))}` : ''}</button>
+        <span class="muted small">(${esc(placesOffMap(it).map((k) => shortName(it[k])).join(', '))})</span></li>`).join('')}</ul>
+      ${canEdit() ? '<p class="muted small">Tap one, then use Change on the place to search for it.</p>' : ''}</div>`;
+  }
   const el = $('#map');
   let ctl;
   try {

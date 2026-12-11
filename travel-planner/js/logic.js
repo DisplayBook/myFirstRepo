@@ -393,6 +393,33 @@ export function haversineKm(a, b) {
 }
 
 /** Points along the great circle from a to b (for drawing flight arcs). */
+/**
+ * Bow a line ([[lat, lon], ...]) gently to the right of its direction of
+ * travel, so an outbound and a return flight between the same airports show as
+ * two curves instead of one line on top of the other.
+ */
+export function bendLine(points, amount = 0.08) {
+  if (!points || points.length < 3) return points;
+  const [lat1, lon1] = points[0];
+  const [lat2, lon2] = points[points.length - 1];
+  const dx = lon2 - lon1, dy = lat2 - lat1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-9) return points;
+  // Right of travel, in (lon, lat): (dy, -dx), normalised.
+  const px = dy / len, py = -dx / len;
+  const last = points.length - 1;
+  return points.map(([lat, lon], i) => {
+    const k = amount * len * Math.sin(Math.PI * (i / last));
+    return [lat + py * k, lon + px * k];
+  });
+}
+
+/** Places an item has that can't go on the map (a name but no map location). */
+export function placesOffMap(it) {
+  const keys = shapeOf(it.type) === 'journey' || it.type === 'drive' ? ['from', 'to'] : it.type === 'car' ? ['from', 'to'] : ['place'];
+  return keys.filter((k) => it[k]?.name && !hasCoords(it[k]));
+}
+
 export function greatCircle(a, b, n = 48) {
   const rad = Math.PI / 180;
   const φ1 = a.lat * rad, λ1 = a.lon * rad, φ2 = b.lat * rad, λ2 = b.lon * rad;
