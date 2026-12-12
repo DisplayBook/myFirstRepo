@@ -623,3 +623,8 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .plan-gap { padding: 8px 10px; border-radius: 10px; background: var(--warn-bg); display: grid; gap: 6px; }
 .plan-gap p { margin: 0; }
 .plan-add { justify-self: start; }
+.plan-ai { display: grid; gap: 8px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.plan-ai h2 { margin: 0; }
+.plan-ai p { margin: 0; }
+.plan-ai-starters { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-ai .btn { justify-self: start; }

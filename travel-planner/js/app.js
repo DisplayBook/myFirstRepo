@@ -16,7 +16,7 @@ import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expand
 import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
 import * as notify from './notify.js';
 import { tripDestination, travellers, stayCoverage, travelCoverage, isSkiTrip, bookingLinks } from './plan.js';
-import { buildTripContext, CHAT_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, isSavedIdea } from './chat.js';
+import { buildTripContext, CHAT_SYSTEM, PLAN_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, isSavedIdea } from './chat.js';
 import { sortTodos, todoProgress, dueInfo, hasTodo } from './todos.js';
 import * as voice from './voice.js';
 
@@ -1364,8 +1364,16 @@ function renderPlan() {
       </section>`;
     }).join('')}` : '';
 
+  const planChats = chatLoad('plan').filter((m) => m.role === 'user').length;
+  const aiCard = `<section class="card plan-ai">
+    <h2>✨ Plan with AI</h2>
+    <p class="muted small">Ideas for things to do and places to eat, a day-by-day plan, and what to book and when. Suggestions come with buttons to save them as ideas, add them to the plan or the to-do list.</p>
+    <div class="plan-ai-starters">${planStarters().slice(0, 3).map((t) => `<button type="button" class="chip" data-plan-ask="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    <button type="button" class="btn" data-plan-chat>${planChats ? `💬 Continue planning (${planChats} question${planChats === 1 ? '' : 's'})` : '💬 Open the planning chat'}</button>
+  </section>`;
   main.innerHTML = `<h1>Plan</h1>
     ${basics}
+    ${aiCard}
     <div class="plan-lists">${todoCard()}${packingCard()}${ideasCard()}</div>
     <h2 class="plan-h2">Checklist</h2>
     <p class="muted small">What's booked, what's missing, and where to book. Links open the site with your destination, dates and travellers filled in where it can.</p>
@@ -1972,6 +1980,9 @@ main.addEventListener('click', (e) => {
   const edit = e.target.closest('[data-edit]');
   if (edit) { const it = S.items.find((i) => i.id === edit.dataset.edit); if (it) openItemForm(it.type, it); return; }
   if (e.target.closest('[data-plan-basics]')) { openPlanBasics(); return; }
+  if (e.target.closest('[data-plan-chat]')) { openChat('plan'); return; }
+  const planAsk = e.target.closest('[data-plan-ask]');
+  if (planAsk) { openChat('plan', { ask: planAsk.dataset.planAsk }); return; }
   const addType = e.target.closest('[data-add-type]');
   if (addType) { openItemForm(addType.dataset.addType); return; }
   const addBtn = e.target.closest('[data-add]');
@@ -2745,9 +2756,11 @@ const VOICE_ERRORS = {
   network: 'Voice questions need an internet connection.',
   'no-speech': 'Didn\'t catch that. Tap 🎤 and try again.',
 };
-const chatKey = () => `tp:chat:${S.trip?.id}`;
-function chatLoad() { try { return JSON.parse(localStorage.getItem(chatKey())) || []; } catch { return []; } }
-function chatSave(msgs) { try { localStorage.setItem(chatKey(), JSON.stringify(msgs.slice(-40))); } catch { /* full */ } }
+// Two chats share this screen: "Ask about this trip" (💬) and "Plan with AI" (Plan tab).
+let chatMode = 'trip';
+const chatKey = (mode = chatMode) => `tp:${mode === 'plan' ? 'planchat' : 'chat'}:${S.trip?.id}`;
+function chatLoad(mode = chatMode) { try { return JSON.parse(localStorage.getItem(chatKey(mode))) || []; } catch { return []; } }
+function chatSave(msgs, mode = chatMode) { try { localStorage.setItem(chatKey(mode), JSON.stringify(msgs.slice(-40))); } catch { /* full */ } }
 
 const CHAT_STARTERS = [
   'What do we still need to book or sort out?',
@@ -2757,6 +2770,35 @@ const CHAT_STARTERS = [
   'What\'s our hotel booking reference?',
   'Where could we eat near tomorrow\'s plans?',
 ];
+
+function planStarters() {
+  return [
+    'Suggest a day-by-day plan for the trip',
+    'What should we book in advance, and by when?',
+    ...(isSkiTrip(S.meta, S.items, S.packing) ? ['Ski lessons, hire and lift passes: what do we need?'] : []),
+    'Ideas for a relaxed day',
+    'Where should we eat?',
+  ];
+}
+
+/** What's still to plan, for the planning chat. */
+function planningNotes() {
+  const sc = stayCoverage(S.meta, S.items);
+  const tv = travelCoverage(S.meta, S.items);
+  const lines = [`Destination: ${tripDestination(S.meta, S.items) || 'not set'}`, `Travellers: ${travellers(S.meta, S.packing)}`];
+  if (sc.nights) lines.push(`Accommodation: ${sc.covered} of ${sc.nights} nights booked${sc.gaps.length ? `; no booking for ${sc.gaps.map((g) => `${fmtDate(g.from)} to ${fmtDate(g.to)}`).join(', ')}` : ''}`);
+  if (tv.needOut) lines.push('Getting there: nothing booked yet');
+  if (tv.needBack) lines.push(`Getting back: no return booked yet (outbound ${itemTitle(tv.out)})`);
+  if (!S.items.some((i) => ['activity', 'tour', 'concert', 'theater'].includes(i.type))) lines.push('Activities: none booked yet');
+  if (!S.items.some((i) => i.type === 'restaurant')) lines.push('Restaurants: none booked yet');
+  if (isSkiTrip(S.meta, S.items, S.packing)) lines.push('This looks like a ski trip.');
+  return lines.map((l) => `- ${l}`).join('\n');
+}
+
+const CHAT_MODES = {
+  trip: { title: '💬 Ask about this trip', label: 'Ask about this trip', placeholder: 'Ask about your trip…', starters: () => CHAT_STARTERS, system: () => CHAT_SYSTEM, notes: () => '' },
+  plan: { title: '✨ Plan with AI', label: 'Plan with AI', placeholder: 'Ask for ideas or a plan…', starters: planStarters, system: () => PLAN_SYSTEM, notes: () => `\n\n## Planning status\n${planningNotes()}` },
+};
 
 /** Short notes from the latest live checks, so the chat can mention them. */
 function liveNotes() {
@@ -2780,6 +2822,7 @@ function chatBubble(m, mi) {
       <span class="idea-body"><strong>${esc(p.name)}</strong>${p.when ? ` <span class="muted small">· ${esc(p.when)}</span>` : ''}
         ${p.why ? `<span class="small">${esc(p.why)}</span>` : ''}
         <span class="idea-actions"><a class="small" href="${esc(mapSearchUrl(p.address ? `${p.name}, ${p.address}` : p.name))}" target="_blank" rel="noopener">Map</a>
+        ${['restaurant', 'cafe', 'bar'].includes(p.category) ? '' : `<a class="small" href="${esc(bookingLinks('activity', { dest: `${p.name} ${tripDestination(S.meta, S.items)}`.trim() })[0]?.url || '#')}" target="_blank" rel="noopener">Find tickets ↗</a>`}
         ${canEdit() ? `${isSavedIdea(ideasList(), p.name) ? '<span class="small saved">✓ In Ideas</span>' : `<button type="button" class="link small" data-chat-save="${mi}:${pi}">☆ Save idea</button>`}
         <button type="button" class="link small" data-chat-plan="${mi}:${pi}">＋ Add to plan</button>` : ''}</span></span></div>`).join('')}</div>` : '';
   const todos = (m.todos || []).length ? `<div class="places">${m.todos.map((t, ti) => `<div class="place-card todo-card-chat">
@@ -2793,28 +2836,30 @@ function chatBubble(m, mi) {
     ${(m.sources || []).length ? `<div class="sources"><span class="muted small">Sources:</span> ${m.sources.map((x) => `<a class="small" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(' · ')}</div>` : ''}</div></li>`;
 }
 
-function openChat() {
+function openChat(mode = 'trip', { ask = '' } = {}) {
   if (!S.trip) return;
+  chatMode = CHAT_MODES[mode] ? mode : 'trip';
+  const M = CHAT_MODES[chatMode];
   if (!aiOn()) {
-    openSheet(`<div class="sheet-head"><h2>💬 Ask about this trip</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></div>
-      <p>Ask anything about your trip: times, booking references, what's still to pay, where to eat near your plans. It uses Claude with your own Anthropic API key, which you add once on this phone.</p>
-      <div class="row"><a class="btn" href="#/trip" id="go-setup-chat">Set up AI features</a></div>`, 'Ask about this trip');
+    openSheet(`<div class="sheet-head"><h2>${M.title}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></div>
+      <p>${chatMode === 'plan' ? 'Get ideas, a day-by-day plan and what to book for your trip.' : 'Ask anything about your trip: times, booking references, what\'s still to pay, where to eat near your plans.'} It uses Claude with your own Anthropic API key, which you add once on this phone.</p>
+      <div class="row"><a class="btn" href="#/trip" id="go-setup-chat">Set up AI features</a></div>`, M.label);
     $('#go-setup-chat').onclick = () => { setTimeout(() => $('#scan-settings')?.scrollIntoView({ block: 'start' }), 80); };
     return;
   }
-  openSheet(`<div class="chat">
-    <div class="sheet-head"><h2>💬 Ask about this trip</h2>
+  openSheet(`<div class="chat chat-${chatMode}">
+    <div class="sheet-head"><h2>${M.title}</h2>
       <span class="row">      <button type="button" class="link small" id="chat-new">New chat</button>
       <button type="button" class="iconbtn" data-close aria-label="Close">✕</button></span></div>
     <ol class="chat-log" id="chat-log" aria-live="polite"></ol>
     <div class="chat-starters" id="chat-starters"></div>
     <form class="chat-input" id="chat-form">
-      <textarea id="chat-q" rows="1" enterkeyhint="send" placeholder="Ask about your trip…" aria-label="Your question"></textarea>
+      <textarea id="chat-q" rows="1" enterkeyhint="send" placeholder="${esc(M.placeholder)}" aria-label="Your question"></textarea>
       <button type="button" class="iconbtn mic" id="chat-mic" aria-label="Ask by voice" aria-pressed="false">🎤</button>
       <button class="btn" id="chat-send" aria-label="Send">Send</button>
     </form>
     <p class="muted small chat-note">Answers use your trip details and the web, and can be wrong. Check anything important.</p>
-  </div>`, 'Ask about this trip');
+  </div>`, M.label);
   sheetBody.classList.add('chat-mode');
   const log = $('#chat-log');
   const q = $('#chat-q');
@@ -2852,7 +2897,7 @@ function openChat() {
   const draw = () => {
     const msgs = chatLoad();
     log.innerHTML = msgs.map((m, i) => chatBubble(m, i)).join('');
-    $('#chat-starters').innerHTML = msgs.length ? '' : CHAT_STARTERS.map((t) => `<button type="button" class="chip" data-q="${esc(t)}">${esc(t)}</button>`).join('');
+    $('#chat-starters').innerHTML = msgs.length ? '' : M.starters().map((t) => `<button type="button" class="chip" data-q="${esc(t)}">${esc(t)}</button>`).join('');
     log.scrollTop = log.scrollHeight;
   };
   draw();
@@ -2876,21 +2921,23 @@ function openChat() {
       if (await saveIdea(p, 'chat')) b.outerHTML = '<span class="small saved">✓ In Ideas</span>';
       else b.disabled = false;
     } else {
-      placeToPlan(p, { onSaved: () => { toast(`${p.name} added to the plan`); openChat(); } });
+      placeToPlan(p, { onSaved: () => { toast(`${p.name} added to the plan`); openChat(chatMode); } });
     }
   });
   $('#chat-starters').onclick = (e) => { const b = e.target.closest('[data-q]'); if (b) send(b.dataset.q); };
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chat-form').requestSubmit(); } });
   q.addEventListener('input', () => { q.style.height = 'auto'; q.style.height = `${Math.min(q.scrollHeight, 140)}px`; });
   $('#chat-form').onsubmit = (e) => { e.preventDefault(); send(q.value); };
+  if (ask) send(ask);
 
   async function send(text) {
     text = String(text || '').trim();
     if (!text || chatAbort) return;
     const tripId = S.trip.id;
-    const before = chatLoad();
+    const mode = chatMode; // the answer belongs to this chat, even if the other one is opened meanwhile
+    const before = chatLoad(mode);
     const msgs = [...before, { role: 'user', text, at: Date.now() }];
-    chatSave(msgs);
+    chatSave(msgs, mode);
     q.value = ''; q.style.height = '';
     draw();
     const li = document.createElement('li');
@@ -2902,8 +2949,8 @@ function openChat() {
     chatAbort = new AbortController();
     try {
       const content = await askTrip(await aiAuth(), {
-        system: CHAT_SYSTEM,
-        context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }),
+        system: M.system(),
+        context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }) + M.notes(),
         history: before.filter((m) => !m.error).slice(-20).map((m) => ({ role: m.role, text: m.text })),
         question: text,
         signal: chatAbort.signal,
@@ -2913,18 +2960,18 @@ function openChat() {
       const places = placesFrom(content);
       const todos = todosFrom(content);
       const answer = answerText(content) || (places.length ? 'Here are some ideas:' : todos.length ? 'Here\'s what to add:' : 'Sorry, I don\'t have an answer for that.');
-      chatSave([...msgs, { role: 'assistant', text: answer, sources: sourcesFrom(content), places, todos, at: Date.now() }]);
+      chatSave([...msgs, { role: 'assistant', text: answer, sources: sourcesFrom(content), places, todos, at: Date.now() }], mode);
     } catch (err) {
       if (err?.name === 'AbortError' || chatAbort?.signal.aborted) return;
-      if (S.trip?.id === tripId) chatSave([...msgs, { role: 'assistant', text: friendlyError(err), error: true, at: Date.now() }]);
+      if (S.trip?.id === tripId) chatSave([...msgs, { role: 'assistant', text: friendlyError(err), error: true, at: Date.now() }], mode);
     } finally {
       chatAbort = null;
-      if (log.isConnected) { $('#chat-send').disabled = false; draw(); }
+      if (log.isConnected && chatMode === mode) { $('#chat-send').disabled = false; draw(); }
     }
   }
 }
 
-$('#chat-btn').onclick = () => openChat();
+$('#chat-btn').onclick = () => openChat('trip');
 
 // ---------- documents ----------
 

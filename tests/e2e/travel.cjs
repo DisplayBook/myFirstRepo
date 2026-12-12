@@ -244,7 +244,7 @@ async function main() {
       await page.getByLabel('Arrives').fill('2026-12-01T11:20');
       await save();
       await page.getByRole('link', { name: 'Plan' }).click();
-      await page.getByRole('heading', { name: 'Plan' }).waitFor();
+      await page.getByRole('heading', { name: 'Plan', exact: true }).waitFor();
       await page.getByText('Fly Heathrow Airport → John F. Kennedy International Airport').waitFor();
       assert.equal(await page.locator('.plan-day').count(), 5);
       await shot(page, '05-plan');
@@ -403,7 +403,9 @@ async function main() {
           const n = calls.filter((c) => c.body.stream).length;
           const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
           const asksTodo = /to-?do|still need to/i.test(JSON.stringify(body.messages.at(-1).content));
-          const answer = asksTodo ? 'Two things to sort out before you go:'
+          const planning = /trip-planning assistant/.test(JSON.stringify(body.system));
+          const answer = planning ? 'Here is a plan:\n\n- Wed 2 Dec: MoMA, then sunset at the top of Rockefeller Center.'
+            : asksTodo ? 'Two things to sort out before you go:'
             : n === 1 ? 'Your hotel booking reference is **HP-778**.\n\n- Check-in from 15:00'
             : n === 2 ? 'It should be sunny.' : 'Two good options near your hotel:\n\n- **Katz\'s Delicatessen** for lunch\n- **Top of the Rock** at sunset';
           // The third answer recommends places and reports them through report_places.
@@ -415,7 +417,15 @@ async function main() {
             { text: 'Book the airport transfer', due: '2026-11-28', note: 'JFK to Hotel Penn on Tue 1 Dec' },
             { text: 'Buy MoMA tickets online', due: '', note: '' },
           ] });
-          const toolBlock = asksTodo
+          const planBlocks = planning
+            ? ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_pp', name: 'report_places', input: {} } })
+              + ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ places: [{ name: 'Top of the Rock', category: 'attraction', why: 'Sunset views.', when: 'Wed evening', address: '30 Rockefeller Plaza, New York' }] }) } })
+              + ev('content_block_stop', { index: 1 })
+              + ev('content_block_start', { index: 2, content_block: { type: 'tool_use', id: 'toolu_pt', name: 'report_todos', input: {} } })
+              + ev('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ todos: [{ text: 'Book Top of the Rock sunset tickets', due: '2026-11-30', note: 'Sunset slots sell out' }] }) } })
+              + ev('content_block_stop', { index: 2 })
+            : '';
+          const toolBlock = planning ? planBlocks : asksTodo
             ? ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_todos', name: 'report_todos', input: {} } })
               + ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: todosJson } })
               + ev('content_block_stop', { index: 1 })
@@ -430,7 +440,7 @@ async function main() {
             + (n === 2 ? ev('content_block_delta', { index: 0, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location', url: 'https://weather.example/nyc', title: 'NYC weather', cited_text: 'sunny', encrypted_index: 'x' } } }) : '')
             + ev('content_block_stop', { index: 0 })
             + toolBlock
-            + ev('message_delta', { delta: { stop_reason: n === 3 || asksTodo ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } })
+            + ev('message_delta', { delta: { stop_reason: n === 3 || asksTodo || planning ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } })
             + ev('message_stop', {});
           await route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/event-stream', 'request-id': 'req_chat' }, body: sse });
           return;
@@ -1077,6 +1087,34 @@ async function main() {
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
       await page.getByRole('heading', { name: 'Day by day' }).waitFor();
       await shot(page, '28-plan');
+    });
+
+    await check('Plan with AI: a planning chat on the Plan tab, separate from the trip chat', async () => {
+      await page.goto(`${BASE}#/plan`);
+      const card = page.locator('.plan-ai');
+      await card.getByRole('heading', { name: '✨ Plan with AI' }).waitFor();
+      const tripChatBefore = await page.evaluate(() => (JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('tp:chat:'))) || '[]')).length);
+      await card.getByRole('button', { name: 'Suggest a day-by-day plan for the trip' }).click();
+      await page.getByRole('heading', { name: '✨ Plan with AI' }).last().waitFor();
+      const place = page.locator('#chat-log .place-card:not(.todo-card-chat)', { hasText: 'Top of the Rock' });
+      await place.waitFor();
+      const req = calls.filter((c) => c.body.stream).at(-1).body;
+      assert.match(JSON.stringify(req.system), /trip-planning assistant/);
+      assert.match(JSON.stringify(req.system), /## Planning status[\s\S]*Destination: New York, USA[\s\S]*Travellers: 3/, 'knows what is still to plan');
+      assert.ok(req.tools.some((t) => t.name === 'report_todos') && req.tools.some((t) => t.name === 'report_places'));
+      assert.match(await place.getByRole('link', { name: 'Find tickets ↗' }).getAttribute('href'), /getyourguide\.com\/s\/\?q=Top%20of%20the%20Rock%20New%20York/);
+      const todo = page.locator('#chat-log .todo-card-chat', { hasText: 'Book Top of the Rock sunset tickets' });
+      await todo.getByRole('button', { name: /Add to to-do/ }).click();
+      await todo.getByText('✓ On the to-do list').waitFor();
+      await shot(page, '29-plan-ai');
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).click();
+      // The trip chat (💬) keeps its own conversation.
+      await page.getByRole('button', { name: 'Ask about this trip' }).click();
+      await page.getByRole('heading', { name: '💬 Ask about this trip' }).waitFor();
+      assert.equal(await page.locator('#chat-log .msg').count(), tripChatBefore);
+      assert.equal(await page.locator('#chat-log', { hasText: 'Here is a plan' }).count(), 0);
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).click();
+      await page.locator('.plan-ai').getByRole('button', { name: 'Continue planning (1 question)' }).waitFor();
     });
 
     await check('layout fits a phone screen (no sideways scroll)', async () => {
