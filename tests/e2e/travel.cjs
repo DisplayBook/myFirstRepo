@@ -245,11 +245,13 @@ async function main() {
       await save();
       await page.getByRole('link', { name: 'Plan' }).click();
       await page.getByRole('heading', { name: 'Plan', exact: true }).waitFor();
-      await page.getByText('Fly Heathrow Airport → John F. Kennedy International Airport').waitFor();
-      assert.equal(await page.locator('.plan-day').count(), 5);
+      await page.locator('.plan-sec', { hasText: 'Getting there & back' }).getByRole('button', { name: /BA 117/ }).waitFor();
+      assert.equal(await page.locator('.plan-day').count(), 0, 'no day-by-day list on Plan (that is Today)');
       await shot(page, '05-plan');
-      await page.locator('.plan-head').first().click();
+      await page.getByRole('link', { name: 'Today' }).last().click();
+      await page.goto(`${BASE}#/today/2026-12-01`);
       await page.locator('#day-label', { hasText: 'Tue 1 Dec' }).waitFor();
+      await page.locator('#day-2026-12-01').getByText('Fly Heathrow Airport → John F. Kennedy International Airport').waitFor();
       assert.equal(await page.locator('.leg').count(), 0, 'no drive worked out from the airport to the hotel');
     });
 
@@ -308,7 +310,7 @@ async function main() {
       // Hotel in GBP (paid), MoMA in USD (needs a rate).
       await page.goto(`${BASE}#/today/2026-12-02`);
       await page.getByRole('button', { name: /Staying at|Pick up car/ }).first().waitFor().catch(() => {});
-      await page.goto(`${BASE}#/plan`);
+      await page.goto(`${BASE}#/today/2026-12-01`);
       await page.getByRole('button', { name: /Check in · Hotel Penn/ }).click();
       await page.getByLabel('Cost', { exact: true }).fill('600');
       await page.getByLabel('Currency').selectOption('GBP');
@@ -540,7 +542,7 @@ async function main() {
       await page.getByText('1 booking added').waitFor();
       await page.locator('#sheet').waitFor({ state: 'hidden' });
 
-      await page.goto(`${BASE}#/plan`);
+      await page.goto(`${BASE}#/today`);
       const fl = page.locator('.ev', { hasText: 'Fly JFK Airport (JFK) → Heathrow Airport (LHR)' }).first();
       await fl.getByText('📎 1 document').waitFor();
       await fl.getByText(/£480\.00 · paid/).waitFor();
@@ -1088,7 +1090,7 @@ async function main() {
       await sec('Eating out').getByRole('button', { name: '＋ Add restaurant' }).click();
       await page.locator('#item-form').waitFor();
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
-      await page.getByRole('heading', { name: 'Day by day' }).waitFor();
+      await page.locator('.plan-to-today').getByRole('link', { name: 'Today' }).waitFor();
       await shot(page, '28-plan');
     });
 

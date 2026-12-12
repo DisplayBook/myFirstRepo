@@ -1279,7 +1279,6 @@ function renderPlan() {
   if (loadingOrMissing()) return;
   const span = tripSpan(S.meta, S.items);
   const days = dateRange(span.start, span.end);
-  const today = localDate();
   const dest = tripDestination(S.meta, S.items);
   const people = travellers(S.meta, S.packing);
   const ctx = { dest, start: span.start, end: span.end, people };
@@ -1353,17 +1352,6 @@ function renderPlan() {
     ${canEdit() ? '<button type="button" class="btn ghost small" data-plan-basics>Edit</button>' : ''}
   </section>`;
 
-  const dayByDay = days.length ? `<h2 class="plan-h2">Day by day</h2>
-    ${tilesToggle()}
-    ${days.map((d, i) => {
-      const ag = dayAgenda(S.items, d, bufferPct());
-      return `<section class="plan-day ${d === today ? 'is-today' : ''}">
-        <a class="plan-head" href="#/today/${d}"><span>Day ${i + 1} · ${esc(fmtDate(d))}${d === today ? ' · Today' : ''}</span><span aria-hidden="true">›</span></a>
-        ${ag.events.length ? `<ol class="timeline compact">${ag.events.map(eventRow).join('')}</ol>` : '<p class="muted free">Free day</p>'}
-        ${ag.tonight ? `<p class="tonight small">🌙 ${esc(ag.tonight.title)}</p>` : ''}
-      </section>`;
-    }).join('')}` : '';
-
   const planChats = chatLoad('plan').filter((m) => m.role === 'user').length;
   const aiCard = `<section class="card plan-ai">
     <h2>✨ Plan with AI</h2>
@@ -1378,7 +1366,7 @@ function renderPlan() {
     <h2 class="plan-h2">Checklist</h2>
     <p class="muted small">What's booked, what's missing, and where to book. Links open the site with your destination, dates and travellers filled in where it can.</p>
     ${travel}${stay}${around}${things}${eating}${ski}${before}
-    ${dayByDay}`;
+    ${days.length ? '<p class="muted small center plan-to-today">Your plans day by day are on <a href="#/today">Today</a>.</p>' : ''}`;
 }
 
 /** Destination and travellers used by the booking links. */
