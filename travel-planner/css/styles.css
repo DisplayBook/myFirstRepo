@@ -633,3 +633,26 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .who-going legend { font-weight: 600; margin-bottom: 6px; }
 .who-names { display: grid; gap: 6px; margin: 6px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Safety & documents */
+.sos-call { display: flex; align-items: baseline; justify-content: center; gap: 8px; width: 100%; font-size: 1.15rem; background: var(--bad); color: #fff; text-decoration: none; }
+.sos-call small { font-weight: 400; opacity: .9; font-size: .85rem; }
+.sos-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 2px; }
+.sos-list li { display: flex; justify-content: space-between; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.sos-list li:last-child { border-bottom: 0; }
+.sos-list a { font-weight: 600; white-space: nowrap; }
+.sos-country { display: block; margin-top: 12px; }
+.sos-line { margin: 6px 0 10px; }
+.safety h3, .ess-card h3 { font-size: .95rem; margin: 12px 0 4px; }
+.safety-level { padding: 8px 12px; border-radius: 10px; background: var(--chip); }
+.safety-level.ok { color: var(--ok); }
+.safety-level.warn { color: var(--warn); background: var(--warn-bg); }
+.safety-level.bad { color: var(--bad); background: var(--warn-bg); }
+.safety-list { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.safety-links { margin-top: 10px; }
+.ess-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; }
+.ess-list li { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.ess-icon { font-size: 1.3rem; line-height: 1.4; }
+.ess-body { flex: 1; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.ess-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; user-select: all; -webkit-user-select: all; }
+.ess-notes { white-space: pre-line; }

@@ -10,8 +10,9 @@ import { aiProxyUrl } from './config.js';
 import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, currentPosition, routeRoads } from './geo.js';
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage } from './files.js';
+import { EMERGENCY, tripCountry, fcdoUrl, STATE_DEPT_URL, DOC_KINDS, telHref, bookingPhones, SAFETY_LEVELS } from './essentials.js';
 import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
-import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
+import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, travelSafety, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
 import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expandItems, templateItems, progress as packProgress, groupByCategory, resolveWho, packingTripContext } from './packing.js';
 import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
 import * as notify from './notify.js';
@@ -288,7 +289,7 @@ function render({ fromData = false } = {}) {
   // Don't rebuild the map for status-only updates while you're looking at it.
   if (fromData && name === 'map' && sheet.open) return;
   $$('.tabbar a').forEach((a) => a.toggleAttribute('aria-current', a.dataset.tab === name));
-  $('#fab').hidden = name === 'trips' || name === 'packing' || name === 'todo' || name === 'ideas' || !S.trip || !canEdit();
+  $('#fab').hidden = name === 'trips' || name === 'packing' || name === 'todo' || name === 'ideas' || name === 'safety' || !S.trip || !canEdit();
   $('#chat-btn').hidden = name === 'trips' || !S.trip;
   document.body.dataset.view = name;
   if (name !== 'map') destroyMap();
@@ -302,6 +303,7 @@ function render({ fromData = false } = {}) {
     case 'packing': renderPacking(); break;
     case 'todo': renderTodos(); break;
     case 'ideas': renderIdeas(); break;
+    case 'safety': renderSafety(); break;
     default: renderToday(r.arg);
   }
   renderStatus();
@@ -506,6 +508,7 @@ function daySection(d, { today, now, nn, days }) {
     <h2 class="day-h"><span>${isToday ? '<span class="day-today">Today</span> ' : ''}${esc(fmtDate(d))}</span>${days.includes(d) ? `<span class="muted small">Day ${days.indexOf(d) + 1}</span>` : ''}</h2>
     ${isToday ? nowPanel(nn, now, today, ag) : ''}
     ${isToday ? todosDueHtml(today) : ''}
+    ${isToday ? sosLine() : ''}
     ${ag.events.length ? `<ol class="timeline">${rows}</ol>`
       : `<div class="empty day-empty"><p>Nothing planned for this day.</p>${canEdit() ? `<button type="button" class="btn small ghost" data-add data-add-day="${d}">Add something</button>` : ''}</div>`}
     ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Settings).</p>` : ''}
@@ -1023,6 +1026,224 @@ function openTodoEdit(t) {
   };
 }
 
+// ---------- Safety & documents ----------
+// Emergency numbers, travel advice, insurance and other documents. Kept in
+// the trip itself (and its attachments), so it's there offline too.
+
+const essentialsList = () => (Array.isArray(S.meta.essentials) ? S.meta.essentials : []);
+const SAFETY_KEY = () => `safety:${S.trip?.id}`;
+const safetyPlace = () => tripDestination(S.meta, S.items) || EMERGENCY[tripCountry(S.meta, S.items)]?.name || '';
+/** The latest advice check: shared on the trip when you can edit, else on this phone. */
+function safetySaved() {
+  const a = S.meta.safety?.data ? S.meta.safety : null;
+  const b = liveGet(SAFETY_KEY());
+  return [a, b].filter(Boolean).sort((x, y) => (y.at || 0) - (x.at || 0))[0] || null;
+}
+
+/** For the chat: insurance and contacts (no passport or licence numbers). */
+function essentialsContext() {
+  const c = EMERGENCY[tripCountry(S.meta, S.items)];
+  const lines = essentialsList().filter((x) => ['insurance', 'contact', 'medical', 'other', 'health'].includes(x.kind)).map((x) => {
+    const k = DOC_KINDS[x.kind] || DOC_KINDS.other;
+    return `- ${k.label}: ${x.title}${x.kind === 'insurance' && x.ref ? `, policy ${x.ref}` : ''}${x.phone ? `, phone ${x.phone}` : ''}${x.notes ? ` (${x.notes.slice(0, 200)})` : ''}`;
+  });
+  const out = [];
+  if (c) out.push(`Emergency number in ${c.name}: ${c.main}${(c.more || []).length ? ` (${c.more.map(([l, n]) => `${l} ${n}`).join(', ')})` : ''}.`);
+  if (lines.length) out.push('Safety & documents saved on the trip:', ...lines);
+  const sv = safetySaved();
+  if (sv?.data?.headline) out.push(`Travel advice (checked ${new Date(sv.at).toISOString().slice(0, 10)}): ${sv.data.headline}`);
+  return out.length ? `\n\n${out.join('\n')}` : '';
+}
+
+function safetyCard() {
+  const docs = essentialsList().filter((x) => x.kind !== 'contact').length;
+  const c = EMERGENCY[tripCountry(S.meta, S.items)];
+  const bits = [c && `Emergency ${c.main}`, docs && `${docs} document${docs === 1 ? '' : 's'}`].filter(Boolean);
+  return `<a class="card pack-card safety-link" href="#/safety">
+    <span class="pack-card-title"><strong>🛟 Safety &amp; documents</strong>
+      <span class="muted small">${bits.length ? esc(bits.join(' · ')) : 'Insurance, emergency numbers and travel advice'}</span></span>
+    <span aria-hidden="true" class="chev">›</span></a>`;
+}
+
+function sosLine() {
+  const c = EMERGENCY[tripCountry(S.meta, S.items)];
+  return `<p class="sos-line small">🛟 ${c ? `Emergency in ${esc(c.name)}: <a href="tel:${esc(c.main)}"><strong>${esc(c.main)}</strong></a> · ` : ''}<a href="#/safety">Safety &amp; documents</a></p>`;
+}
+
+const SAFETY_ADVISOR = () => {
+  const cur = homeCurrency(S.meta);
+  if (cur === 'USD') return 'US State Department travel advisories';
+  return cur === 'GBP' ? 'UK Foreign Office (FCDO) travel advice' : 'their own government\'s official travel advice (use the UK FCDO and US State Department if unsure)';
+};
+
+function safetyHtml(code) {
+  const c = EMERGENCY[code];
+  const links = `<p class="small safety-links">Official advice: <a href="${esc(fcdoUrl(code))}" target="_blank" rel="noopener">UK Foreign Office${c ? ` – ${esc(c.name)}` : ''}</a> · <a href="${esc(STATE_DEPT_URL)}" target="_blank" rel="noopener">US State Department</a></p>`;
+  const head = '<h2>🧭 Travel advice</h2>';
+  if (!aiOn()) return `${head}<p class="muted small">Check the official advice before you go and again shortly before you travel. With AI features on (<a href="#/trip">Settings</a>), the app can summarise the current advice for you.</p>${links}`;
+  if (liveBusy.has(SAFETY_KEY())) return `${head}<p class="small" role="status">⏳ Reading the current official travel advice… (up to a minute)</p>${links}`;
+  const err = liveErr.get(SAFETY_KEY());
+  const saved = safetySaved();
+  const btn = (label) => `<button type="button" class="${saved ? 'link small' : 'btn'}" data-safety-check ${navigator.onLine ? '' : 'disabled'}>${label}</button>`;
+  if (!saved) {
+    return `${head}<p class="muted small">Get a short summary of the current official advice for ${esc(safetyPlace() || 'your destination')}: safety level, warnings, entry rules and health.</p>
+      ${err ? `<p class="error small">${esc(err)}</p>` : ''}
+      ${navigator.onLine ? '' : '<p class="muted small">📵 Needs an internet connection.</p>'}
+      ${btn('🧭 Check current travel advice')}${links}`;
+  }
+  const d = saved.data;
+  const lv = SAFETY_LEVELS[d.level] || SAFETY_LEVELS.unknown;
+  const list = (title, xs) => ((xs || []).length ? `<h3>${title}</h3><ul class="safety-list">${xs.slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+  const nums = !c && (d.emergency || []).length ? `<h3>Emergency numbers (from the advice)</h3><ul class="sos-list">${d.emergency.slice(0, 6).map((x) => `<li><span>${esc(x.label)}</span>${telHref(x.number) ? `<a href="${esc(telHref(x.number))}">${esc(x.number)}</a>` : esc(x.number)}</li>`).join('')}</ul>` : '';
+  return `${head}
+    <p class="safety-level ${lv.cls}"><span aria-hidden="true">${lv.icon}</span> <strong>${esc(lv.label)}</strong>${d.country ? ` <span class="muted small">· ${esc(d.country)}</span>` : ''}</p>
+    ${d.headline ? `<p>${esc(d.headline)}</p>` : ''}
+    ${list('Safety', d.advice)}${list('Entry requirements', d.entry)}${list('Health', d.health)}${nums}
+    ${err ? `<p class="error small">${esc(err)}</p>` : ''}
+    <p class="muted small">AI summary of ${d.sourceUrl && /^https:\/\//.test(d.sourceUrl) ? `<a href="${esc(d.sourceUrl)}" target="_blank" rel="noopener">${esc(d.source || 'official advice')}</a>` : esc(d.source || 'official advice')}${d.updated ? ` (updated ${esc(d.updated)})` : ''}. Always check the official page before you travel. Checked ${esc(ago(saved.at))} · ${btn('Refresh')}</p>
+    ${links}`;
+}
+
+async function checkSafety() {
+  const k = SAFETY_KEY();
+  if (liveBusy.has(k) || !aiOn()) return;
+  if (!navigator.onLine) { toast('Checking travel advice needs an internet connection'); return; }
+  liveBusy.add(k); liveErr.delete(k);
+  const paint = () => { const el = $('#safety-advice', main); if (el) el.innerHTML = safetyHtml(tripCountry(S.meta, S.items)); };
+  paint();
+  try {
+    const span = tripSpan(S.meta, S.items);
+    const data = await travelSafety(await aiAuth(), {
+      place: safetyPlace(), country: EMERGENCY[tripCountry(S.meta, S.items)]?.name || '',
+      dates: span.start ? `${fmtDate(span.start)} – ${fmtDate(span.end || span.start)}` : '', advisor: SAFETY_ADVISOR(), now: localDateTime(),
+    });
+    const rec = { data, at: Date.now(), place: safetyPlace() };
+    liveSet(k, data);
+    if (canEdit() && !onOfflineCopy()) write((b, id) => b.saveMeta(id, { safety: rec })).catch(() => {});
+  } catch (err) {
+    liveErr.set(k, friendlyError(err));
+  } finally {
+    liveBusy.delete(k);
+    paint();
+  }
+}
+
+function essentialRow(x) {
+  const k = DOC_KINDS[x.kind] || DOC_KINDS.other;
+  const files = S.files.filter((f) => f.itemId === x.id).length;
+  const tel = telHref(x.phone);
+  return `<li class="ess">
+    <span class="ess-icon" aria-hidden="true">${k.icon}</span>
+    <span class="ess-body"><strong>${esc(x.title || k.label)}</strong>
+      ${x.title && x.title !== k.label && x.kind !== 'contact' ? `<span class="muted small">${esc(k.label)}</span>` : ''}
+      ${x.ref ? `<span class="small">${esc(k.ref)}: <span class="ess-ref">${esc(x.ref)}</span></span>` : ''}
+      ${x.phone ? `<span class="small">${tel ? `<a href="${esc(tel)}">📞 ${esc(x.phone)}</a>` : esc(x.phone)}${k.phone && x.kind !== 'contact' ? ` <span class="muted">· ${esc(k.phone)}</span>` : ''}</span>` : ''}
+      ${x.notes ? `<span class="small ess-notes">${esc(x.notes)}</span>` : ''}
+      ${files ? `<span class="small muted">📎 ${files} attached</span>` : ''}</span>
+    <button type="button" class="btn small ghost" data-ess-open="${esc(x.id)}" aria-label="Open ${esc(x.title || k.label)}">${canEdit() ? 'Edit' : 'Open'}</button></li>`;
+}
+
+function renderSafety() {
+  if (loadingOrMissing()) return;
+  const code = tripCountry(S.meta, S.items);
+  const c = EMERGENCY[code];
+  const all = essentialsList();
+  const docs = all.filter((x) => x.kind !== 'contact');
+  const contacts = all.filter((x) => x.kind === 'contact');
+  const fromBookings = bookingPhones(S.items);
+  const mainLabel = c ? (c.more || []).find(([, n]) => n === c.main)?.[0] || 'All emergencies' : '';
+  const others = c ? (c.more || []).filter(([, n]) => n !== c.main) : [];
+  const countries = Object.entries(EMERGENCY).sort((a, b) => a[1].name.localeCompare(b[1].name));
+  const hasInsurance = docs.some((x) => x.kind === 'insurance');
+  main.innerHTML = `<div class="pk-top"><a class="iconbtn" href="#/plan" aria-label="Back to Plan">‹</a><h1>🛟 Safety &amp; documents</h1></div>
+    <p class="muted">Emergency numbers, travel advice, insurance and important documents. Saved with the trip, so they're on your phone without signal too.</p>
+    <section class="card sos" id="sos">
+      <h2>🚨 Emergency numbers${c ? ` · ${esc(c.name)}` : ''}</h2>
+      ${c ? `<a class="btn sos-call" href="tel:${esc(c.main)}">📞 Call ${esc(c.main)} <small>${esc(mainLabel)}</small></a>
+        ${others.length ? `<ul class="sos-list">${others.map(([l, n]) => `<li><span>${esc(l)}</span><a href="tel:${esc(n)}">${esc(n)}</a></li>`).join('')}</ul>` : ''}`
+      : '<p class="muted small">Choose the country to see its emergency numbers.</p>'}
+      ${canEdit() ? `<label class="small sos-country">Country<select id="sos-country">
+        <option value="">${S.meta.country ? 'Work it out from the bookings' : `From the bookings${c ? ` (${esc(c.name)})` : ''}`}</option>
+        ${countries.map(([k, v]) => `<option value="${k}" ${S.meta.country === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>` : ''}
+      <p class="muted small">From the app's built-in list: check locally when you arrive. In Europe, 112 works from any mobile, even without a SIM.</p>
+    </section>
+    <section class="card safety" id="safety-advice">${safetyHtml(code)}</section>
+    <section class="card ess-card" id="ess-docs">
+      <h2>📄 Documents</h2>
+      ${docs.length ? `<ul class="ess-list">${docs.map(essentialRow).join('')}</ul>` : '<p class="muted small">Travel insurance, passports, health cards (GHIC / EHIC), visas, driving licences… Add the numbers and attach a photo or PDF.</p>'}
+      ${canEdit() ? `<div class="row wrap">${hasInsurance ? '' : '<button type="button" class="btn small" data-ess-add="insurance">＋ Travel insurance</button>'}
+        <button type="button" class="btn small ghost" data-ess-add="${hasInsurance ? 'passport' : 'other'}">＋ Add document</button></div>` : ''}
+    </section>
+    <section class="card ess-card" id="ess-contacts">
+      <h2>☎️ Contacts</h2>
+      ${contacts.length ? `<ul class="ess-list">${contacts.map(essentialRow).join('')}</ul>` : '<p class="muted small">Insurer helpline, embassy or consulate, family at home, the chalet host…</p>'}
+      ${fromBookings.length ? `<h3>From your bookings</h3><ul class="sos-list">${fromBookings.map((b) => `<li><span>${TYPES[b.type]?.icon || '📌'} ${esc(b.title)}</span><a href="${esc(telHref(b.phone))}">${esc(b.phone)}</a></li>`).join('')}</ul>` : ''}
+      ${canEdit() ? '<button type="button" class="btn small ghost" data-ess-add="contact">＋ Add contact</button>' : ''}
+    </section>`;
+  const sel = $('#sos-country');
+  if (sel) sel.onchange = () => write((b, id) => b.saveMeta(id, { country: sel.value })).catch(() => {});
+}
+
+function openEssential(existing, kind = 'other') {
+  const x = existing || { id: uid(16), kind };
+  const editable = canEdit();
+  const k = () => DOC_KINDS[$('#ess-form [name=kind]')?.value || x.kind] || DOC_KINDS.other;
+  const pending = existing ? null : [];
+  const ro = editable ? '' : 'disabled';
+  openSheet(`<form class="form" id="ess-form">
+    <div class="sheet-head"><h2>${(DOC_KINDS[x.kind] || DOC_KINDS.other).icon} ${existing ? esc(x.title || DOC_KINDS[x.kind]?.label || 'Document') : x.kind === 'contact' ? 'New contact' : 'New document'}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></div>
+    <fieldset class="plain" ${ro}>
+      <label>Kind<select name="kind">${Object.entries(DOC_KINDS).map(([v, d]) => `<option value="${v}" ${v === x.kind ? 'selected' : ''}>${d.icon} ${esc(d.label)}</option>`).join('')}</select></label>
+      <label>Name<input name="title" value="${esc(x.title || '')}" maxlength="80" autocomplete="off" placeholder=""></label>
+      <label><span data-lbl="ref"></span><input name="ref" value="${esc(x.ref || '')}" maxlength="80" autocomplete="off"></label>
+      <label><span data-lbl="phone"></span><input name="phone" type="tel" value="${esc(x.phone || '')}" maxlength="40" autocomplete="off"></label>
+      <label>Notes<textarea name="notes" rows="3" maxlength="600" placeholder="e.g. what's covered, excess, who to call first">${esc(x.notes || '')}</textarea></label>
+    </fieldset>
+    ${x.phone && telHref(x.phone) ? `<a class="btn ghost" href="${esc(telHref(x.phone))}">📞 Call ${esc(x.phone)}</a>` : ''}
+    <div id="ess-docs-box" class="docs"></div>
+    ${editable ? '<p class="muted small">Everyone with the trip link can see these. Think twice before saving full passport numbers on a widely shared trip.</p>' : ''}
+    ${editable ? `<div class="row">${existing ? '<button type="button" class="btn ghost danger" data-ess-del>Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div>` : ''}
+  </form>`, existing ? 'Edit document' : 'New document');
+  const form = $('#ess-form');
+  const labels = () => {
+    const d = k();
+    $('[data-lbl=ref]', form).textContent = d.ref;
+    $('[data-lbl=phone]', form).textContent = d.phone || 'Phone';
+    form.title.placeholder = d.label;
+  };
+  labels();
+  form.kind.onchange = labels;
+  mountDocs($('#ess-docs-box'), { itemId: x.id, pending });
+  if (!editable) return;
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const kind = DOC_KINDS[fd.get('kind')] ? fd.get('kind') : 'other';
+    const entry = cleanItem({
+      id: x.id, kind,
+      title: String(fd.get('title') || '').trim() || DOC_KINDS[kind].label, ref: String(fd.get('ref') || '').trim(),
+      phone: String(fd.get('phone') || '').trim(), notes: String(fd.get('notes') || '').trim(),
+      by: x.by || S.settings.name, at: x.at || new Date().toISOString(),
+    });
+    const list = essentialsList();
+    const next = existing ? list.map((y) => (y.id === x.id ? entry : y)) : [...list, entry];
+    try { await write((b, id) => b.saveMeta(id, { essentials: next })); } catch { return; }
+    for (const p of pending || []) uploadDoc(x.id, p);
+    closeSheet();
+    toast(existing ? 'Saved' : `Added ${entry.title}`);
+  };
+  const del = $('[data-ess-del]', form);
+  if (del) {
+    del.onclick = async () => {
+      if (!confirm(`Delete ${x.title || 'this'}${S.files.some((f) => f.itemId === x.id) ? ' and its attachments' : ''}?`)) return;
+      try { await write((b, id) => b.saveMeta(id, { essentials: essentialsList().filter((y) => y.id !== x.id) })); } catch { return; }
+      for (const f of S.files.filter((y) => y.itemId === x.id)) write((b, id) => b.deleteFile(id, f)).catch(() => {});
+      closeSheet();
+      toast('Deleted');
+    };
+  }
+}
+
 // ---------- Packing ----------
 
 const packPrefKey = () => `tp:pack:${S.trip?.id}`;
@@ -1297,7 +1518,7 @@ function renderPlan() {
   main.innerHTML = `<h1>Plan</h1>
     ${basics}
     ${aiCard}
-    <div class="plan-lists">${todoCard()}${packingCard()}${ideasCard()}</div>
+    <div class="plan-lists">${todoCard()}${packingCard()}${ideasCard()}${safetyCard()}</div>
     <h2 class="plan-h2">Checklist</h2>
     <p class="muted small">What's booked, what's missing, and where to book. Links open the site with your destination, dates and travellers filled in where it can.</p>
     ${travel}${stay}${around}${things}${eating}${ski}${before}
@@ -1720,9 +1941,9 @@ function renderTripSettings() {
   if (all) {
     const byItem = new Map();
     for (const f of S.files) byItem.set(f.itemId, [...(byItem.get(f.itemId) || []), f]);
-    const groups = [...byItem.entries()].map(([itemId, files]) => ({ item: S.items.find((i) => i.id === itemId), files }))
+    const groups = [...byItem.entries()].map(([itemId, files]) => ({ item: S.items.find((i) => i.id === itemId), ess: essentialsList().find((x) => x.id === itemId), files }))
       .sort((a, b) => (a.item?.start || '~').localeCompare(b.item?.start || '~'));
-    all.innerHTML = groups.map((g, i) => `<div class="docgroup"><h3>${g.item ? `${TYPES[g.item.type].icon} ${esc(itemTitle(g.item))} <span class="muted small">${esc(fmtDate(datePart(g.item.start)))}</span>` : 'Deleted booking'}</h3><ul class="doclist" data-group="${i}"></ul></div>`).join('');
+    all.innerHTML = groups.map((g, i) => `<div class="docgroup"><h3>${g.item ? `${TYPES[g.item.type].icon} ${esc(itemTitle(g.item))} <span class="muted small">${esc(fmtDate(datePart(g.item.start)))}</span>` : g.ess ? `${(DOC_KINDS[g.ess.kind] || DOC_KINDS.other).icon} ${esc(g.ess.title)} <span class="muted small">Safety &amp; documents</span>` : 'Deleted booking'}</h3><ul class="doclist" data-group="${i}"></ul></div>`).join('');
     groups.forEach((g, i) => renderDocList($(`[data-group="${i}"]`, all), g.files));
   }
   $('#meta-form').onsubmit = async (e) => {
@@ -1993,6 +2214,11 @@ main.addEventListener('click', (e) => {
     if (done.length && confirm(`Remove ${done.length} done item${done.length === 1 ? '' : 's'} from the list?`)) done.forEach((t) => writeTodo((b, id) => b.deleteTodo(id, t.id)));
     return;
   }
+  if (e.target.closest('[data-safety-check]')) { checkSafety(); return; }
+  const essAdd = e.target.closest('[data-ess-add]');
+  if (essAdd) { openEssential(null, essAdd.dataset.essAdd); return; }
+  const essOpen = e.target.closest('[data-ess-open]');
+  if (essOpen) { const x = essentialsList().find((y) => y.id === essOpen.dataset.essOpen); if (x) openEssential(x); return; }
   const ideaPlan = e.target.closest('[data-idea-plan]');
   if (ideaPlan) {
     const x = ideasList().find((i) => i.id === ideaPlan.dataset.ideaPlan);
@@ -2913,7 +3139,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
     try {
       const content = await askTrip(await aiAuth(), {
         system: M.system(),
-        context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }) + M.notes(),
+        context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }) + essentialsContext() + M.notes(),
         history: before.filter((m) => !m.error).slice(-20).map((m) => ({ role: m.role, text: m.text })),
         question: text,
         extraTools: M.tools,
