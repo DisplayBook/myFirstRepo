@@ -709,3 +709,27 @@ test('map: outbound and return flights curve to opposite sides; places without a
   assert.deepEqual(placesOffMap({ type: 'hotel', place: { name: 'Le Ridge' } }), ['place']);
   assert.deepEqual(placesOffMap({ type: 'activity', title: 'Ski school' }), [], 'no place at all is fine');
 });
+
+test('quick place picks: duplicates merged, the right kind first, a few only', async () => {
+  const { knownPlaces } = await import('../../travel-planner/js/logic.js');
+  const LYS = { name: 'Lyon Saint-Exupéry (LYS)', lat: 45.7256, lon: 5.0811 };
+  const items = [
+    { type: 'flight', from: { name: 'London Gatwick (LGW)', lat: 51.1481, lon: -0.1903 }, to: LYS },
+    { type: 'flight', from: { ...LYS, lat: 45.72561, lon: 5.08112 }, to: { name: 'London Gatwick (LGW)', lat: 51.153, lon: -0.182 } },
+    { type: 'car', from: { name: 'Lyon Saint-Exupéry (LYS), Colombier-Saugnieu, France', lat: 45.7234, lon: 5.0888 } },
+    { type: 'hotel', place: { name: 'LE RIDGE Appartement Premium - Les Arcs Paradiski, Arc 1600', lat: 45.5704, lon: 6.8279, gid: 'ChIJridge' } },
+    { type: 'activity', place: { name: 'Netski. LE RIDGE Arc 1600', lat: 45.5705, lon: 6.8281 } },
+    { type: 'activity', place: { name: 'La Fontaine des Éléphants, Chambéry', lat: 45.5667, lon: 5.9236 } },
+    { type: 'activity', place: { name: 'Chambéry', lat: 45.5646, lon: 5.9178 } },
+  ];
+  const names = (l) => l.map((p) => p.name.split(',')[0]);
+  const all = knownPlaces(items);
+  assert.equal(all.filter((p) => /LYS/.test(p.name)).length, 1, 'Lyon airport once');
+  assert.equal(all.filter((p) => /Gatwick/.test(p.name)).length, 1, 'Gatwick once (same name, a few hundred metres apart)');
+  assert.equal(all.filter((p) => /RIDGE/i.test(p.name)).length, 1, 'the hotel and the ski school next door merge');
+  assert.deepEqual(names(knownPlaces(items, { prefer: 'airport', limit: 2 })), ['Lyon Saint-Exupéry (LYS)', 'London Gatwick (LGW)']);
+  const stay = knownPlaces(items, { prefer: 'place', limit: 4 });
+  assert.equal(stay.length, 4);
+  assert.ok(!/LGW|LYS/.test(stay[0].name), 'not an airport first when adding a hotel');
+  assert.equal(all.find((p) => /RIDGE/.test(p.name)).gid, 'ChIJridge', 'keeps the Google place id');
+});

@@ -123,7 +123,11 @@ input[type="datetime-local"], input[type="date"] { -webkit-appearance: none; app
 textarea { resize: vertical; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .place-search { display: flex; gap: 8px; }
-.place-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Quick picks: one row you can swipe sideways; long names are shortened. */
+.place-quick { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 2px; }
+.place-quick::-webkit-scrollbar { display: none; }
+.place-quick[hidden] { display: none; }
+.place-quick .chip { flex: none; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip {
   display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: 999px;
   border: 1px solid var(--line); background: var(--chip); color: var(--text); font: inherit; font-size: .88rem; font-weight: 500;
