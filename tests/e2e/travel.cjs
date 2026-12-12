@@ -469,6 +469,7 @@ async function main() {
               { name: 'Kids ski gloves', category: 'kids', who: 'Mia', qty: 1 },
               { name: 'US plug adapter', category: 'electronics', who: 'shared', qty: 2 },
             ] },
+            report_travel_safety: { country: 'United States', level: 'caution', headline: 'Most visits are trouble-free; take normal care with belongings in busy areas.', advice: ['Pickpocketing happens on the subway and in Times Square.'], entry: ['You need an ESTA before you travel.'], health: ['Medical care is expensive: get travel insurance.'], emergency: [{ label: 'All emergencies', number: '911' }], source: 'UK Foreign Office (FCDO)', sourceUrl: 'https://www.gov.uk/foreign-travel-advice/usa', updated: '2 December 2026' },
             report_road_conditions: { level: 'minor', extraMinutes: 15, summary: 'Lane closures on I-95 near New Haven.', issues: [{ road: 'I-95', issue: 'Lane closures near New Haven', when: '10:00–15:00' }] },
           };
           let input = inputs[report];
@@ -1119,6 +1120,68 @@ async function main() {
       await page.locator('.plan-ai').getByRole('button', { name: 'Continue planning (2 questions)' }).waitFor();
     });
 
+    await check('safety & documents: emergency numbers, travel advice, insurance with a document, contacts', async () => {
+      await page.goto(`${BASE}#/plan`);
+      await page.locator('a.safety-link').click();
+      await page.getByRole('heading', { name: '🛟 Safety & documents' }).waitFor();
+      // Emergency number for the trip's country (from the hotel address).
+      const sos = page.locator('#sos');
+      await sos.getByRole('heading', { name: /United States/ }).waitFor();
+      assert.equal(await sos.locator('a.sos-call').getAttribute('href'), 'tel:911');
+      // Phones on bookings are listed too.
+      // Travel advice (AI summary of the official advice).
+      await page.getByRole('button', { name: '🧭 Check current travel advice' }).click();
+      await page.getByText('Take extra care').waitFor();
+      await page.getByText('You need an ESTA before you travel.').waitFor();
+      const req = calls.filter((c) => c.body.tools?.some((t) => t.name === 'report_travel_safety')).at(-1).body;
+      assert.match(JSON.stringify(req.messages), /New York/);
+      assert.match(JSON.stringify(req.messages), /FCDO|Foreign Office|State Department|official/);
+      assert.equal(await page.locator('#safety-advice a[href="https://www.gov.uk/foreign-travel-advice/usa"]').count() >= 1, true);
+      // Travel insurance with a policy number, a phone and an attached PDF.
+      await page.getByRole('button', { name: '＋ Travel insurance' }).click();
+      await page.getByLabel('Name').fill('Allianz Travel');
+      await page.getByLabel('Policy number').fill('POL-778899');
+      await page.getByLabel('24-hour emergency line').fill('+44 (0)20 7946 0000');
+      await page.locator('#ess-docs-box input[type=file]').setInputFiles({ name: 'policy.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 policy') });
+      await page.locator('#ess-docs-box').getByText('policy.pdf').waitFor();
+      await page.locator('#ess-form').getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sheet').waitFor({ state: 'hidden' });
+      const ins = page.locator('#ess-docs .ess', { hasText: 'Allianz Travel' });
+      await ins.getByText('POL-778899').waitFor();
+      assert.equal(await ins.getByRole('link', { name: /7946/ }).getAttribute('href'), 'tel:+442079460000');
+      await ins.getByText('📎 1 attached').waitFor();
+      assert.equal(await page.getByRole('button', { name: '＋ Travel insurance' }).count(), 0, 'offered only until there is one');
+      // A contact.
+      await page.getByRole('button', { name: '＋ Add contact' }).click();
+      await page.getByLabel('Name').fill('Grandma');
+      await page.getByLabel('Phone', { exact: true }).fill('01234 567890');
+      await page.locator('#ess-form').getByRole('button', { name: 'Save' }).click();
+      await page.locator('#ess-contacts .ess', { hasText: 'Grandma' }).getByRole('link', { name: /01234/ }).waitFor();
+      await shot(page, '32-safety');
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await shot(page, '33-safety-top');
+      // Choosing another country changes the numbers; back to automatic.
+      await page.locator('#sos-country').selectOption('FR');
+      await page.locator('#sos a.sos-call[href="tel:112"]').waitFor();
+      await page.locator('#sos li', { hasText: 'Ambulance (SAMU)' }).waitFor();
+      await page.locator('#sos-country').selectOption('');
+      await page.locator('#sos a.sos-call[href="tel:911"]').waitFor();
+      // Edit, then delete the contact.
+      await page.locator('#ess-contacts .ess', { hasText: 'Grandma' }).getByRole('button', { name: /Edit|Open/ }).click();
+      page.once('dialog', (d) => d.accept());
+      await page.locator('#ess-form').getByRole('button', { name: 'Delete' }).click();
+      await page.locator('#ess-contacts .ess', { hasText: 'Grandma' }).waitFor({ state: 'detached' });
+      // Today shows the emergency number during the trip; the plan card sums it up.
+      await page.goto(`${BASE}#/today`);
+      await page.locator('#day-2026-12-02 .sos-line a[href="tel:911"]').waitFor();
+      await page.goto(`${BASE}#/plan`);
+      await page.locator('a.safety-link', { hasText: 'Emergency 911 · 1 document' }).waitFor();
+      // Kept after a reload, and the insurance document is listed in Settings.
+      await page.reload();
+      await page.goto(`${BASE}#/trip`);
+      await page.locator('#all-docs').getByText('Allianz Travel').waitFor();
+    });
+
     await check('offline: the AI chat says so plainly and takes no questions', async () => {
       await page.goto(`${BASE}#/plan`);
       await page.context().setOffline(true);
@@ -1159,7 +1222,7 @@ async function main() {
     });
 
     await check('layout fits a phone screen (no sideways scroll)', async () => {
-      for (const h of ['#/today', '#/plan', '#/trip', '#/trips']) {
+      for (const h of ['#/today', '#/plan', '#/safety', '#/trip', '#/trips']) {
         await page.goto(BASE + h);
         await page.waitForTimeout(150);
         const w = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

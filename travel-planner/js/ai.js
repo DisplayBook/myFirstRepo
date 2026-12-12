@@ -295,7 +295,7 @@ export function normalizeBookings(raw, { currency = 'USD' } = {}) {
 /** Places in a draft that still need map coordinates. */
 export const placesToLocate = (d) => ['place', 'from', 'to'].filter((k) => d[k] && d[k].name && !(isFinite(d[k].lat) && isFinite(d[k].lon)));
 
-// ---------- live checks with web search (flight status, road disruptions) ----------
+// ---------- live checks with web search (flight status, road disruptions, travel advice) ----------
 //
 // Claude searches the web (server-side web_search tool), then reports through a
 // strict client tool, so the answer always has the shape the app expects.
@@ -340,6 +340,24 @@ export const ROAD_TOOL = {
       type: 'array',
       items: obj({ road: str('Road, e.g. "M4"'), issue: str('What and where, briefly'), when: str('When it applies, or empty') }),
     },
+  }),
+};
+
+export const SAFETY_TOOL = {
+  name: 'report_travel_safety',
+  description: 'Report the current official travel advice for the destination after searching. Call this exactly once.',
+  strict: true,
+  input_schema: obj({
+    country: str('Country the advice is for.'),
+    level: { type: 'string', enum: ['normal', 'caution', 'some_areas', 'essential_only', 'avoid', 'unknown'], description: 'Overall official advice for the destination area: normal (no special warnings), caution (take extra care), some_areas (warnings for some parts of the country, not the destination), essential_only, avoid (advised against all travel), unknown.' },
+    headline: str('One or two plain sentences summarising the advice for this destination right now.'),
+    advice: { type: 'array', description: 'Up to 6 short, practical points: safety, crime, scams, local laws, weather or natural hazards, strikes.', items: str('One point') },
+    entry: { type: 'array', description: 'Up to 4 short points on entry requirements for the traveller (passport validity, visa / ETIAS / ETA, documents), or empty.', items: str('One point') },
+    health: { type: 'array', description: 'Up to 4 short health points (healthcare access, health card or insurance, vaccinations, altitude), or empty.', items: str('One point') },
+    emergency: { type: 'array', description: 'Emergency phone numbers in that country.', items: obj({ label: str('Service, e.g. "Ambulance"'), number: str('Number to dial') }) },
+    source: str('Name of the main official source, e.g. "UK Foreign Office (FCDO)".'),
+    sourceUrl: str('URL of that source page, or empty.'),
+    updated: str('When the source page was last updated, as written there, or empty.'),
   }),
 };
 
@@ -492,6 +510,17 @@ export function roadConditions(apiKey, drive, opts = {}) {
     prompt: `Drive from ${drive.from} to ${drive.to} on ${drive.date}${drive.time ? `, leaving around ${drive.time}` : ''}. Main roads on the route: ${drive.roads.length ? drive.roads.join(', ') : 'unknown'}. Current time: ${drive.now}. Search for disruptions on these roads for that day and call report_road_conditions.`,
     tool: ROAD_TOOL,
     maxSearches: 4,
+  });
+}
+
+/** Current official travel advice for a destination. `trip`: { place, country, dates, advisor, now }. */
+export function travelSafety(apiKey, trip, opts = {}) {
+  return searchAndReport(apiKey, {
+    ...opts,
+    system: 'You summarise official government travel advice for travellers, accurately and calmly. Use the official source named, plus other official or reputable sources only to fill gaps. Never invent numbers or warnings; if unsure, say so. Keep every point short and practical.',
+    prompt: `Destination: ${trip.place || trip.country}${trip.country && trip.place && !trip.place.includes(trip.country) ? `, ${trip.country}` : ''}. Travel dates: ${trip.dates || 'not set'}. The travellers follow ${trip.advisor}. Current date: ${trip.now}.\n\nSearch for the current official travel advice for this destination (safety level, warnings, entry requirements, health) and the local emergency numbers, then call report_travel_safety.`,
+    tool: SAFETY_TOOL,
+    maxSearches: 5,
   });
 }
 
