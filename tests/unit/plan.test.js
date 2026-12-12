@@ -52,3 +52,14 @@ test('plan: booking links carry the destination, dates and travellers', () => {
   assert.deepEqual(bookingLinks('stay', { ...ctx, dest: '' }), [], 'no destination: no search links');
   assert.ok(bookingLinks('insurance', ctx)[0].url.startsWith('https://'));
 });
+
+test('planning chat: conversational prompt and quick replies', async () => {
+  const { PLAN_SYSTEM, repliesFrom } = await import('../../travel-planner/js/chat.js');
+  const { REPLIES_TOOL } = await import('../../travel-planner/js/ai.js');
+  assert.match(PLAN_SYSTEM, /Ask before you assume/);
+  assert.match(PLAN_SYSTEM, /report_replies/);
+  assert.equal(REPLIES_TOOL.name, 'report_replies');
+  assert.deepEqual(repliesFrom([{ type: 'tool_use', name: 'report_replies', input: { replies: ['Relaxed pace', ' relaxed  pace ', '', 'Kids are 8 and 11', 'Show me restaurants', 'Make a day plan', 'One too many'] } }]),
+    ['Relaxed pace', 'Kids are 8 and 11', 'Show me restaurants', 'Make a day plan']);
+  assert.deepEqual(repliesFrom([{ type: 'text', text: 'hi' }]), []);
+});
