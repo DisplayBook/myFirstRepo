@@ -15,6 +15,7 @@ import { extractBookings, transcribe, normalizeBookings, placesToLocate, friendl
 import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expandItems, templateItems, progress as packProgress, groupByCategory, resolveWho, packingTripContext } from './packing.js';
 import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
 import * as notify from './notify.js';
+import { tripDestination, travellers, stayCoverage, travelCoverage, isSkiTrip, bookingLinks } from './plan.js';
 import { buildTripContext, CHAT_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, isSavedIdea } from './chat.js';
 import { sortTodos, todoProgress, dueInfo, hasTodo } from './todos.js';
 import * as voice from './voice.js';
@@ -1258,23 +1259,101 @@ async function openPackSuggest() {
 
 // ---------- Plan (whole itinerary) ----------
 
+// ---------- Plan: plan the trip (what's booked, what's missing, where to book) ----------
+
+const linkRow = (links) => (links.length ? `<div class="plan-links">${links.map((l) => `<a class="chip plan-link" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : '');
+const bookedRow = (it, extra = '') => `<li><button type="button" class="link plan-booked" data-edit="${esc(it.id)}">${TYPES[it.type].icon} ${esc(itemTitle(it))}</button>
+  <span class="muted small">${esc([it.start && fmtDate(datePart(it.start)), extra].filter(Boolean).join(' · '))}</span></li>`;
+
+function planSection({ icon, title, status = '', booked = [], note = '', links = [], add = '' }) {
+  return `<section class="card plan-sec">
+    <h2 class="plan-sec-h"><span>${icon} ${esc(title)}</span>${status}</h2>
+    ${booked.length ? `<ul class="plan-list">${booked.join('')}</ul>` : ''}
+    ${note}
+    ${linkRow(links)}
+    ${add && canEdit() ? `<button type="button" class="link small plan-add" data-add-type="${add}">＋ Add ${esc(TYPES[add].label.toLowerCase())}</button>` : ''}
+  </section>`;
+}
+
 function renderPlan() {
   if (loadingOrMissing()) return;
   const span = tripSpan(S.meta, S.items);
   const days = dateRange(span.start, span.end);
   const today = localDate();
-  if (!S.items.length) {
-    main.innerHTML = `<h1>Plan</h1><div class="empty"><p>No plans yet. Add flights, hotels, car hire, drives and activities.</p>
-      ${canEdit() ? '<button type="button" class="btn" data-add>Add the first item</button>' : ''}</div>${todoCard()}${packingCard()}${ideasCard()}`;
-    return;
-  }
-  const counts = Object.fromEntries(Object.keys(TYPES).map((k) => [k, S.items.filter((i) => i.type === k).length]));
-  main.innerHTML = `<h1>Plan</h1>
-    <p class="muted">${esc(fmtDate(span.start, { long: true }))} – ${esc(fmtDate(span.end, { long: true }))} · ${days.length} day${days.length === 1 ? '' : 's'}</p>
-    <div class="ctx">${Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `<span>${TYPES[k].icon} ${n} ${esc(n === 1 ? TYPES[k].label.toLowerCase() : TYPES[k].plural)}</span>`).join('')}</div>
-    ${todoCard()}
-    ${packingCard()}
-    ${ideasCard()}
+  const dest = tripDestination(S.meta, S.items);
+  const people = travellers(S.meta, S.packing);
+  const ctx = { dest, start: span.start, end: span.end, people };
+  const ok = (t) => `<span class="plan-ok">✓ ${esc(t)}</span>`;
+  const warn = (t) => `<span class="plan-warn">${esc(t)}</span>`;
+  const of = (types) => S.items.filter((i) => types.includes(i.type)).sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
+
+  // Getting there & back
+  const tv = travelCoverage(S.meta, S.items);
+  const travelLinks = tv.needBack
+    ? bookingLinks('flight', { ...ctx, from: tv.out.to, to: tv.out.from, start: span.end, end: '' })
+    : tv.needOut ? bookingLinks('flight', { ...ctx, to: { name: dest } }) : [];
+  const travel = planSection({
+    icon: '✈️', title: 'Getting there & back',
+    status: tv.needOut ? warn('Nothing booked') : tv.needBack ? warn('No way back yet') : ok(`${tv.journeys.length} booked`),
+    booked: tv.journeys.map((j) => bookedRow(j, j.type === 'flight' && j.terminal ? `Terminal ${j.terminal}` : '')),
+    note: tv.needBack ? `<p class="small">Find a return from <strong>${esc(shortName(tv.out.to))}</strong> on ${esc(fmtDate(span.end))}:</p>` : '',
+    links: travelLinks, add: 'flight',
+  });
+
+  // Where you're staying
+  const sc = stayCoverage(S.meta, S.items);
+  const stay = planSection({
+    icon: '🛏️', title: 'Where you\'re staying',
+    status: !sc.nights ? '' : sc.covered === sc.nights ? ok(`All ${sc.nights} nights`) : warn(`${sc.covered} of ${sc.nights} nights`),
+    booked: of(['hotel']).map((h) => bookedRow(h, h.end ? `to ${fmtDate(datePart(h.end))}` : '')),
+    note: sc.gaps.map((g) => `<div class="plan-gap"><p class="small"><strong>${g.nights} night${g.nights === 1 ? '' : 's'} without a booking:</strong> ${esc(fmtDate(g.from))} – ${esc(fmtDate(g.to))}</p>
+      ${linkRow(bookingLinks('stay', { ...ctx, start: g.from, end: g.to }))}</div>`).join(''),
+    links: sc.gaps.length ? [] : bookingLinks('stay', ctx), add: 'hotel',
+  });
+
+  // Getting around
+  const cars = of(['car', 'parking', 'rail', 'transport', 'ferry']).filter((c) => !tv.journeys.includes(c));
+  const around = planSection({
+    icon: '🚗', title: 'Getting around',
+    status: cars.length ? ok(`${cars.length} booked`) : '',
+    booked: cars.map((c) => bookedRow(c, c.end ? `to ${fmtDate(datePart(c.end))}` : '')),
+    links: of(['car']).length ? [] : bookingLinks('car', ctx), add: 'car',
+  });
+
+  // Things to do, eating out
+  const todo = of(['activity', 'tour', 'concert', 'theater']);
+  const things = planSection({
+    icon: '🎟️', title: 'Things to do',
+    status: todo.length ? ok(`${todo.length} booked`) : '',
+    booked: todo.map((t) => bookedRow(t)),
+    note: ideasList().length ? `<p class="small"><a href="#/ideas">💡 ${ideasList().length} saved idea${ideasList().length === 1 ? '' : 's'}</a> to choose from</p>` : '',
+    links: bookingLinks('activity', ctx), add: 'activity',
+  });
+  const eat = of(['restaurant']);
+  const eating = planSection({
+    icon: '🍽️', title: 'Eating out',
+    status: eat.length ? ok(`${eat.length} booked`) : '',
+    booked: eat.map((r) => bookedRow(r, r.start ? t12(timePart(r.start)) : '')),
+    links: bookingLinks('restaurant', ctx), add: 'restaurant',
+  });
+  const ski = isSkiTrip(S.meta, S.items, S.packing) ? planSection({
+    icon: '⛷️', title: 'Ski extras', note: '<p class="muted small">Ski or board hire, lift passes and lessons are cheaper booked ahead.</p>',
+    links: bookingLinks('ski', ctx), add: 'activity',
+  }) : '';
+  const flying = S.items.some((i) => i.type === 'flight');
+  const before = planSection({
+    icon: '🧳', title: 'Before you go',
+    note: '<p class="muted small">Travel insurance, and airport parking if you\'re driving to the airport.</p>',
+    links: [...bookingLinks('insurance', ctx), ...(flying && !of(['parking']).length ? bookingLinks('parking', ctx) : [])],
+  });
+
+  const basics = `<section class="card plan-basics">
+    <div><strong>📍 ${esc(dest || 'Where to?')}</strong>
+      <span class="muted small">${span.start ? `${esc(fmtDate(span.start))} – ${esc(fmtDate(span.end))} · ${days.length} day${days.length === 1 ? '' : 's'}` : 'No dates yet'} · ${people} traveller${people === 1 ? '' : 's'}</span></div>
+    ${canEdit() ? '<button type="button" class="btn ghost small" data-plan-basics>Edit</button>' : ''}
+  </section>`;
+
+  const dayByDay = days.length ? `<h2 class="plan-h2">Day by day</h2>
     ${tilesToggle()}
     ${days.map((d, i) => {
       const ag = dayAgenda(S.items, d, bufferPct());
@@ -1283,7 +1362,35 @@ function renderPlan() {
         ${ag.events.length ? `<ol class="timeline compact">${ag.events.map(eventRow).join('')}</ol>` : '<p class="muted free">Free day</p>'}
         ${ag.tonight ? `<p class="tonight small">🌙 ${esc(ag.tonight.title)}</p>` : ''}
       </section>`;
-    }).join('')}`;
+    }).join('')}` : '';
+
+  main.innerHTML = `<h1>Plan</h1>
+    ${basics}
+    <div class="plan-lists">${todoCard()}${packingCard()}${ideasCard()}</div>
+    <h2 class="plan-h2">Checklist</h2>
+    <p class="muted small">What's booked, what's missing, and where to book. Links open the site with your destination, dates and travellers filled in where it can.</p>
+    ${travel}${stay}${around}${things}${eating}${ski}${before}
+    ${dayByDay}`;
+}
+
+/** Destination and travellers used by the booking links. */
+function openPlanBasics() {
+  const dest = tripDestination(S.meta, S.items);
+  openSheet(`<form class="form" id="plan-basics">
+    <div class="sheet-head"><h2>📍 Trip basics</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></div>
+    <label>Destination<input name="destination" value="${esc(S.meta.destination || '')}" placeholder="${esc(dest || 'e.g. Les Arcs, France')}" maxlength="80" autocomplete="off"></label>
+    <p class="muted small">Used to search booking sites. Leave empty to use the town of your longest stay${dest ? ` (${esc(dest)})` : ''}.</p>
+    <label>Travellers<input name="travellers" type="number" inputmode="numeric" min="1" max="20" value="${esc(String(S.meta.travellers || travellers(S.meta, S.packing)))}"></label>
+    <div class="row"><span class="grow"></span><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div>
+  </form>`, 'Trip basics');
+  $('#plan-basics').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const n = Math.round(Number(fd.get('travellers')));
+    await write((b, id) => b.saveMeta(id, { destination: String(fd.get('destination') || '').trim().slice(0, 80), travellers: n >= 1 && n <= 20 ? n : '' }));
+    closeSheet();
+    toast('Saved');
+  };
 }
 
 // ---------- Map ----------
@@ -1864,6 +1971,9 @@ main.addEventListener('click', (e) => {
   if (open) { openTrip(open.dataset.open, open.dataset.kind); go('#/today'); return; }
   const edit = e.target.closest('[data-edit]');
   if (edit) { const it = S.items.find((i) => i.id === edit.dataset.edit); if (it) openItemForm(it.type, it); return; }
+  if (e.target.closest('[data-plan-basics]')) { openPlanBasics(); return; }
+  const addType = e.target.closest('[data-add-type]');
+  if (addType) { openItemForm(addType.dataset.addType); return; }
   const addBtn = e.target.closest('[data-add]');
   if (addBtn) { if (addBtn.dataset.addDay) S.viewDay = addBtn.dataset.addDay; openAddChooser(); return; }
   const ex = e.target.closest('[data-expand]');

@@ -1049,6 +1049,36 @@ async function main() {
       await page.setViewportSize(size);
     });
 
+    await check('Plan: a checklist of what\'s booked and missing, with booking links using the trip basics', async () => {
+      await page.goto(`${BASE}#/plan`);
+      await page.getByRole('heading', { name: 'Checklist' }).waitFor();
+      const sec = (t) => page.locator('.plan-sec', { has: page.locator('.plan-sec-h', { hasText: t }) });
+      await sec('Getting there & back').locator('.plan-ok').waitFor();
+      await sec('Getting there & back').getByRole('button', { name: /BA 117/ }).waitFor();
+      // Nights after the hotel have no booking: say so, with links for those dates.
+      const stay = sec('Where you\'re staying');
+      await stay.locator('.plan-warn', { hasText: /of \d+ nights/ }).waitFor();
+      const gapLink = await stay.locator('.plan-gap a', { hasText: 'Booking.com' }).first().getAttribute('href');
+      assert.match(gapLink, /checkin=2026-12-04&checkout=2026-12-0[5-6]/);
+      // Trip basics feed every link.
+      await page.getByRole('button', { name: 'Edit' }).first().click();
+      await page.locator('#plan-basics').getByLabel('Destination').fill('New York, USA');
+      await page.locator('#plan-basics').getByLabel('Travellers').fill('3');
+      await page.locator('#plan-basics').getByRole('button', { name: 'Save' }).click();
+      await page.locator('.plan-basics', { hasText: 'New York, USA' }).waitFor();
+      await page.locator('.plan-basics', { hasText: '3 travellers' }).waitFor();
+      const gyg = await sec('Things to do').locator('a', { hasText: 'GetYourGuide' }).getAttribute('href');
+      assert.match(gyg, /q=New%20York%2C%20USA/);
+      assert.match(await stay.locator('.plan-gap a', { hasText: 'Booking.com' }).first().getAttribute('href'), /group_adults=3/);
+      assert.equal(await sec('Things to do').locator('a', { hasText: 'GetYourGuide' }).getAttribute('target'), '_blank');
+      // Add straight from a section; the day-by-day overview is still there.
+      await sec('Eating out').getByRole('button', { name: '＋ Add restaurant' }).click();
+      await page.locator('#item-form').waitFor();
+      await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('heading', { name: 'Day by day' }).waitFor();
+      await shot(page, '28-plan');
+    });
+
     await check('layout fits a phone screen (no sideways scroll)', async () => {
       for (const h of ['#/today', '#/plan', '#/trip', '#/trips']) {
         await page.goto(BASE + h);
