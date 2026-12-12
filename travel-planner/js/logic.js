@@ -469,19 +469,28 @@ export function decodePolyline(str, precision = 5) {
   return out;
 }
 
-/** Every distinct place used in the trip (for quick picking), most used first. */
-export function knownPlaces(items) {
-  const map = new Map();
+/**
+ * Places used in the trip, for quick picking: one entry per place (same name,
+ * or within ~1 km, counts as the same), most used first. `prefer`: 'airport'
+ * puts airports first (flights); 'place' puts hotels, towns and activities
+ * first. `limit` caps the list.
+ */
+export function knownPlaces(items, { prefer = '', limit = Infinity } = {}) {
+  const norm = (n) => shortName({ name: n }).toLowerCase().replace(/\s*\([a-z0-9]{3,4}\)\s*$/, '').replace(/\s+/g, ' ').trim();
+  const list = [];
   for (const it of items) {
-    for (const p of [it.place, it.from, it.to]) {
+    for (const k of ['place', 'from', 'to']) {
+      const p = it[k];
       if (!hasCoords(p)) continue;
-      const key = `${(+p.lat).toFixed(4)},${(+p.lon).toFixed(4)}`;
-      const e = map.get(key);
-      if (e) e.count++;
-      else map.set(key, { place: { name: p.name, lat: +p.lat, lon: +p.lon }, count: 1 });
+      const airport = it.type === 'flight' && k !== 'place';
+      const e = list.find((x) => x.key === norm(p.name) || haversineKm(x.place, p) < 1);
+      if (e) { e.count++; e.airport = e.airport || airport; continue; }
+      list.push({ key: norm(p.name), place: { name: p.name, lat: +p.lat, lon: +p.lon, ...(p.gid ? { gid: p.gid } : {}) }, count: 1, airport });
     }
   }
-  return [...map.values()].sort((a, b) => b.count - a.count || a.place.name.localeCompare(b.place.name)).map((e) => e.place);
+  const rank = (e) => (prefer === 'airport' ? (e.airport ? 0 : 1) : prefer === 'place' ? (e.airport ? 1 : 0) : 0);
+  return list.sort((a, b) => rank(a) - rank(b) || b.count - a.count || a.place.name.localeCompare(b.place.name))
+    .slice(0, limit).map((e) => e.place);
 }
 
 // ---------- items ----------

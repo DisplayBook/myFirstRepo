@@ -1907,11 +1907,11 @@ function openAddChooser() {
 }
 
 // Place picker: search (Nominatim), places already in the trip, or current location.
-function mountPlace(el, { label, value, required, onChange }) {
+function mountPlace(el, { label, value, required, onChange, prefer = '' }) {
   let val = value && value.name ? value : null;
   let q = '';
   let results = null, busy = false, err = '';
-  const known = knownPlaces(S.items).slice(0, 8);
+  const known = knownPlaces(S.items, { prefer, limit: 4 });
   const set = (p) => { val = p; results = null; err = ''; draw(); onChange(p); };
   const doSearch = async () => {
     q = $('input', el)?.value.trim() || q;
@@ -1929,8 +1929,8 @@ function mountPlace(el, { label, value, required, onChange }) {
           <button type="button" class="link" data-a="clear">Change</button></span></div>`
       : `<div class="place-search"><input type="search" enterkeyhint="search" autocomplete="off" aria-labelledby="${id}" placeholder="Search place, address or airport" value="${esc(q)}">
           <button type="button" class="btn small" data-a="search">Search</button></div>
-        <div class="place-quick">${known.map((p, i) => `<button type="button" class="chip" data-a="known" data-i="${i}">${esc(shortName(p))}</button>`).join('')}
-          <button type="button" class="chip" data-a="here">📍 My location</button></div>
+        <div class="place-quick" ${q.trim() ? 'hidden' : ''}><button type="button" class="chip" data-a="here">📍 My location</button>
+          ${known.map((p, i) => `<button type="button" class="chip" data-a="known" data-i="${i}" title="${esc(p.name)}">${esc(shortName(p))}</button>`).join('')}</div>
         ${busy ? '<p class="muted small" role="status">Searching…</p>' : ''}
         ${err ? `<p class="error small" role="status">${esc(err)}</p>` : ''}
         ${results ? `<ul class="place-results">${results.map((r, i) => `<li><button type="button" data-a="pick" data-i="${i}">${r.title ? `<strong>${esc(r.title)}</strong>${r.sub ? `<small class="muted">${esc(r.sub)}</small>` : ''}` : esc(r.name)}</button></li>`).join('')}
@@ -1938,7 +1938,8 @@ function mountPlace(el, { label, value, required, onChange }) {
           ${results.length ? `<p class="muted small place-source">${results.source === 'google' ? 'Results from Google Maps' : 'Results from OpenStreetMap'}</p>` : ''}` : ''}`);
     const input = $('input', el);
     if (input) {
-      input.oninput = () => { q = input.value; };
+      // Typing a search hides the quick picks (they come back when the box is empty).
+      input.oninput = () => { q = input.value; const qk = $('.place-quick', el); if (qk) qk.hidden = !!q.trim(); };
       input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doSearch(); } };
     }
   }
@@ -2116,7 +2117,7 @@ function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], on
 
   $$('[data-place]', form).forEach((el) => {
     const f = def.fields.find((x) => x.key === el.dataset.place);
-    mountPlace(el, { label: f.label, value: draft[f.key], required: f.required, onChange: (p) => { draft[f.key] = p; updateRoute(); } });
+    mountPlace(el, { label: f.label, value: draft[f.key], required: f.required, prefer: type === 'flight' ? 'airport' : 'place', onChange: (p) => { draft[f.key] = p; updateRoute(); } });
   });
   // Moving the start keeps the same duration, so the end never ends up before the start.
   if (form.elements.start && form.elements.end) {
