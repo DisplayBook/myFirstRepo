@@ -1,7 +1,7 @@
 // Trip Planner service worker: offline cache for the app shell. Bump VERSION after changing files.
 // Trip data is not handled here: shared trips are cached by Firestore itself,
 // device-only trips live in localStorage.
-const VERSION = 'trips-v1.48.0';
+const VERSION = 'trips-v1.49.0';
 const SHELL = [
   './',
   './index.html',
@@ -33,6 +33,11 @@ const SHELL = [
   './icons/apple-touch-icon.png',
 ];
 const TILES = 'trips-tiles';
+// The sync library (Firebase) comes from Google's servers. Its files are versioned and
+// never change, so keep them for offline starts: the app can open shared trips with no signal.
+const LIB = 'trips-lib';
+const FIREBASE = 'https://www.gstatic.com/firebasejs/10.14.1/';
+const LIB_FILES = ['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map((f) => FIREBASE + f);
 const TILE_LIMIT = 600;
 
 self.addEventListener('install', (event) => {
@@ -40,6 +45,8 @@ self.addEventListener('install', (event) => {
   // for 10 minutes), so a new version never gets stored with old files mixed in.
   event.waitUntil(caches.open(VERSION)
     .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+    // Best effort: a missing library file shouldn't stop the app updating.
+    .then(() => caches.open(LIB)).then((c) => Promise.all(LIB_FILES.map((u) => c.match(u).then((hit) => hit || c.add(u)).catch(() => {}))))
     .then(() => self.skipWaiting()));
 });
 
@@ -69,6 +76,17 @@ self.addEventListener('fetch', (event) => {
       if (hit) return hit;
       const res = await fetch(req);
       if (res.ok) { cache.put(req, res.clone()); trimTiles(); }
+      return res;
+    }));
+    return;
+  }
+  // The sync library: from the phone first (versioned files never change), else the network.
+  if (url.hostname === 'www.gstatic.com' && url.pathname.startsWith('/firebasejs/')) {
+    event.respondWith(caches.open(LIB).then(async (cache) => {
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) cache.put(req, res.clone());
       return res;
     }));
     return;

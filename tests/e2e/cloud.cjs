@@ -437,6 +437,26 @@ async function main() {
       await alice.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
     });
 
+    await check('offline start: the saved copy shows, edits wait, and it reconnects by itself', async () => {
+      await alice.goto(`${BASE}#/today/2026-12-02`);
+      await alice.locator('#sync', { hasText: 'Shared · synced' }).waitFor({ timeout: 20000 });
+      await alice.getByText('Colosseum tour').first().waitFor();
+      await alice.waitForTimeout(1200); // the copy is saved shortly after each update
+      // No signal: the sync library can't be downloaded.
+      await alice.route('https://www.gstatic.com/firebasejs/**', (r) => r.abort('internetdisconnected'));
+      await alice.reload();
+      await alice.locator('#sync', { hasText: 'Offline copy' }).waitFor({ timeout: 20000 });
+      await alice.getByText('Colosseum tour').first().waitFor();
+      await alice.goto(`${BASE}#/todo`);
+      await alice.getByLabel('What to do').fill('Buy euros');
+      await alice.getByRole('button', { name: 'Add', exact: true }).click();
+      await alice.getByText(/changes can't be saved/).waitFor();
+      // Back online: it connects and shows the live trip without reopening.
+      await alice.unroute('https://www.gstatic.com/firebasejs/**');
+      await alice.evaluate(() => window.dispatchEvent(new Event('online')));
+      await alice.locator('#sync', { hasText: 'Shared · synced' }).waitFor({ timeout: 20000 });
+    });
+
     await check('viewer can remove the trip from their phone only', async () => {
       await viewer.goto(`${BASE}#/trip`);
       viewer.once('dialog', (d) => d.accept());

@@ -197,9 +197,16 @@ function searchNear() {
   return [ag.tonight?.place, ag.lastNight?.place, ...ag.events.map((e) => e.place)].find(hasCoords) || knownPlaces(S.items)[0] || null;
 }
 
+/** Showing the saved copy because sync couldn't start: changes can't be saved yet. */
+const OFFLINE_COPY_MSG = 'You\'re offline and the app couldn\'t connect yet, so changes can\'t be saved. They\'ll work again as soon as you\'re back online.';
+const onOfflineCopy = () => S.trip?.kind === 'cloud' && S.status.state === 'copy';
+/** For actions that say "added" when done: stop (and say why) while on the offline copy. */
+const blockedOffline = () => { if (!onOfflineCopy()) return false; toast(OFFLINE_COPY_MSG); return true; };
+
 /** Run a write. Local writes are awaited; cloud writes are optimistic (they also work offline). */
 async function write(fn) {
   if (!canEdit()) { toast('This trip is view only on this device'); throw new Error('view only'); }
+  if (onOfflineCopy()) { toast(OFFLINE_COPY_MSG); throw new Error('offline copy'); }
   const p = fn(backend(), S.trip.id);
   if (S.trip.kind === 'cloud') { p.catch((e) => toast(`Not saved: ${e.message}`)); return; }
   try { await p; } catch (e) { toast(e.message); throw e; }
@@ -253,11 +260,12 @@ function renderStatus() {
     synced: ['Shared · synced', 'ok'],
     pending: ['Syncing…', 'muted'],
     offline: ['Offline · saved', 'warn'],
+    copy: [`Offline copy · ${S.status.at ? new Date(S.status.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}`, 'warn'],
     error: [S.status.message || 'Sync error', 'bad'],
     idle: ['', 'muted'],
   };
   let [text, cls] = map[S.status.state] || map.idle;
-  if (S.trip.kind === 'cloud' && !canEdit() && S.status.state !== 'error') [text, cls] = ['👁 View only', 'muted'];
+  if (S.trip.kind === 'cloud' && !canEdit() && !['error', 'copy'].includes(S.status.state)) [text, cls] = ['👁 View only', 'muted'];
   el.hidden = !text;
   el.className = `sync ${cls}`;
   el.textContent = text;
@@ -977,6 +985,7 @@ function renderIdeas() {
 
 /** To-do writes are open to everyone on the trip (view link included), like packing. */
 async function writeTodo(fn) {
+  if (onOfflineCopy()) { toast(OFFLINE_COPY_MSG); return; }
   const p = fn(backend(), S.trip.id);
   if (S.trip.kind === 'cloud') {
     p.catch((e) => toast(e.code === 'permission-denied'
@@ -989,6 +998,7 @@ async function writeTodo(fn) {
 
 /** Add a to-do ({text, due, who, note}); returns false if it's already there. */
 function addTodo(t, source = 'manual') {
+  if (onOfflineCopy()) { toast(OFFLINE_COPY_MSG); return false; }
   if (hasTodo(S.todos, t.text)) { toast('That\'s already on the to-do list'); return false; }
   const todo = cleanItem({ id: uid(16), text: String(t.text).trim().slice(0, 200), due: t.due, who: t.who, note: t.note, done: false, source, at: new Date().toISOString(), by: S.settings.name });
   writeTodo((b, id) => b.saveTodo(id, todo));
@@ -1101,6 +1111,7 @@ function setPackPrefs(p) { try { localStorage.setItem(packPrefKey(), JSON.string
 
 /** Packing writes are open to everyone on the trip (view link included). */
 async function writePack(fn) {
+  if (onOfflineCopy()) { toast(OFFLINE_COPY_MSG); return; }
   const p = fn(backend(), S.trip.id);
   if (S.trip.kind === 'cloud') {
     p.catch((e) => toast(e.code === 'permission-denied'
@@ -1193,6 +1204,7 @@ function renderPacking() {
 
   $('#pk-add').onsubmit = (e) => {
     e.preventDefault();
+    if (blockedOffline()) return;
     const fd = new FormData(e.target);
     const drafts = expandItems([{ name: fd.get('name'), category: fd.get('category'), who: fd.get('who'), qty: fd.get('qty') }], people, S.packing);
     if (!drafts.length) { toast('Already on the list'); return; }
@@ -1204,6 +1216,7 @@ function renderPacking() {
   };
   $('#pk-person-form').onsubmit = (e) => {
     e.preventDefault();
+    if (blockedOffline()) return;
     const name = new FormData(e.target).get('name').trim();
     if (!name) return;
     if (people.some((p) => p.name.toLowerCase() === name.toLowerCase())) { toast(`${name} is already on the trip`); return; }
@@ -1214,7 +1227,7 @@ function renderPacking() {
   $('#pk-template').onchange = (e) => {
     const key = e.target.value;
     e.target.value = '';
-    if (!key) return;
+    if (!key || blockedOffline()) return;
     const drafts = expandItems(templateItems(key), people, S.packing);
     if (!drafts.length) { toast('Everything from that list is already there'); return; }
     if (!confirm(`Add ${drafts.length} item${drafts.length === 1 ? '' : 's'} from "${TEMPLATES[key].label}"${people.length ? ' for everyone' : ''}?`)) return;
@@ -1245,6 +1258,7 @@ async function openPackSuggest() {
     </form>`, 'Suggested packing list');
     $('#pk-suggest').onsubmit = (e) => {
       e.preventDefault();
+      if (blockedOffline()) return;
       const chosen = new FormData(e.target).getAll('s').map(Number);
       const add = chosen.map((i) => drafts[i]).filter(Boolean);
       if (add.length) writePack((b, id) => b.savePack(id, add.map(newEntry)));
@@ -1992,6 +2006,7 @@ main.addEventListener('click', (e) => {
   if (pkDel) {
     const it = S.packing.find((x) => x.id === pkDel.dataset.pkDel);
     if (it) {
+      if (blockedOffline()) return;
       writePack((b, id) => b.deletePack(id, it.id));
       toast(`Removed ${it.name}`, { label: 'Undo', run: () => writePack((b, id) => b.savePack(id, it)) });
     }
