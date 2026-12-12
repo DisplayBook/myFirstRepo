@@ -203,7 +203,7 @@ async function main() {
 
     await check('changes by the admin appear live on the viewer', async () => {
       await viewer.goto(`${BASE}#/today/2026-12-03`);
-      await viewer.getByText('Nothing planned for this day.').waitFor();
+      await viewer.getByText('Nothing planned for this day.').first().waitFor();
       await alice.goto(`${BASE}#/today/2026-12-03`);
       await alice.goto(`${BASE}#/today`);
       await addActivity(alice, 'Vatican Museums', '2026-12-03T09:00');

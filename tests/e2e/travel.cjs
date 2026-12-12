@@ -122,7 +122,8 @@ async function main() {
       await page.getByRole('button', { name: 'Create trip' }).click();
       await page.getByRole('heading', { name: 'Today', level: 1 }).waitFor();
       await page.getByText('Day 2 of 5').waitFor();
-      await page.getByText('Nothing planned for this day.').waitFor();
+      await page.locator('#day-2026-12-02').getByText('Nothing planned for this day.').waitFor();
+      assert.equal(await page.locator('section.day').count(), 5, 'all trip days, one after another');
       assert.equal(await page.locator('#sync').textContent(), 'This device only');
     });
 
@@ -136,7 +137,7 @@ async function main() {
       await shot(page, '02-hotel-form');
       await save();
       // Jumps to the check-in day.
-      await page.getByRole('heading', { name: 'Tue 1 Dec' }).waitFor();
+      await page.locator('#day-label', { hasText: 'Tue 1 Dec' }).waitFor();
       await page.getByText('Check in · Hotel Penn').waitFor();
       assert.equal(await page.getByText('Tonight: Hotel Penn').count(), 0, 'no Tonight box');
       await page.getByRole('link', { name: /Day 2/ }).click();
@@ -157,7 +158,7 @@ async function main() {
       await page.getByLabel('Pick-up time').fill('2026-12-02T14:00');
       await page.getByLabel('Drop-off time').fill('2026-12-05T10:00');
       await save();
-      const ev = page.locator('.timeline .ev');
+      const ev = page.locator('#day-2026-12-02 .timeline .ev');
       assert.equal(await ev.count(), 2);
       assert.equal(await page.locator('.leg').count(), 0, 'no drive rows between plans');
       assert.equal(await page.locator('.hint').count(), 0, 'no drive-time note without a drive');
@@ -174,7 +175,7 @@ async function main() {
       assert.equal(await nowcard.locator('.now-leave').count(), 0);
       assert.equal(await nowcard.locator('.now-go').getAttribute('href'), 'https://www.google.com/maps/dir/?api=1&destination=40.7614%2C-73.9776');
       // The Now line sits before the first plan still to come.
-      assert.equal(await page.locator('.timeline > li').first().getAttribute('class'), 'now-line');
+      assert.equal(await page.locator('#day-2026-12-02 .timeline > li').first().getAttribute('class'), 'now-line');
       await shot(page, '03-today');
     });
 
@@ -248,7 +249,7 @@ async function main() {
       assert.equal(await page.locator('.plan-day').count(), 5);
       await shot(page, '05-plan');
       await page.locator('.plan-head').first().click();
-      await page.getByRole('heading', { name: 'Tue 1 Dec' }).waitFor();
+      await page.locator('#day-label', { hasText: 'Tue 1 Dec' }).waitFor();
       assert.equal(await page.locator('.leg').count(), 0, 'no drive worked out from the airport to the hotel');
     });
 
@@ -574,7 +575,7 @@ async function main() {
 
       // Day summary (pauses once, then reports).
       await page.goto(`${BASE}#/today/2026-12-02`);
-      await page.getByRole('button', { name: '✨ Summarise this day' }).click();
+      await page.locator('#day-2026-12-02').getByRole('button', { name: /Day summary/ }).click();
       await page.getByText('A relaxed day: MoMA in the morning').waitFor();
       await page.getByText('Cold and sunny, 4°C.').waitFor();
       await page.getByText('Book MoMA tickets online').waitFor();
@@ -1012,7 +1013,7 @@ async function main() {
       await page.locator('a.pack-card[href="#/packing"]').getByText(/1 of \d+ packed/).waitFor();
     });
 
-    await check('day strip keeps the selected day in view when moving with › and ‹', async () => {
+    await check('Today scrolls through every day; the sticky day strip follows, and tapping a day goes there', async () => {
       const size = page.viewportSize();
       await page.setViewportSize({ width: 300, height: size.height });
       const inView = async () => page.evaluate(() => {
@@ -1021,19 +1022,30 @@ async function main() {
         const box = strip.getBoundingClientRect();
         return sel.left >= box.left - 1 && sel.right <= box.right + 1;
       });
+      const sel = () => page.locator('.daystrip a.sel').getAttribute('data-day');
       await page.goto(`${BASE}#/today/2026-12-01`);
       assert.ok(await page.evaluate(() => document.querySelector('.daystrip').scrollWidth > document.querySelector('.daystrip').clientWidth), 'strip overflows');
-      for (const d of ['02', '03', '04', '05', '06']) {
-        await page.getByRole('link', { name: 'Next day' }).click();
-        await page.locator(`.daystrip a.sel[href$="2026-12-${d}"]`).waitFor();
-        assert.ok(await inView(), `Dec ${d} visible`);
+      // Scrolling down: the strip, the label and the address follow the day being read.
+      for (const d of ['2026-12-03', '2026-12-05']) {
+        await page.locator(`#day-${d}`).evaluate((el) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector('.topbar').offsetHeight - document.querySelector('.today-head').offsetHeight));
+        await page.waitForFunction((x) => document.querySelector('.daystrip a.sel')?.dataset.day === x, d);
+        for (let i = 0; i < 30 && !(await inView()); i++) await page.waitForTimeout(100); // the strip glides along
+        assert.ok(await inView(), `${d} visible in the strip`);
+        assert.match(await page.locator('#day-label').textContent(), new RegExp(d === '2026-12-03' ? 'Thu 3 Dec' : 'Sat 5 Dec'));
+        assert.equal(await page.evaluate(() => location.hash), `#/today/${d}`);
       }
-      await page.getByRole('link', { name: 'Previous day' }).click();
-      await page.getByRole('link', { name: 'Previous day' }).click();
-      await page.getByRole('link', { name: 'Previous day' }).click();
-      await page.getByRole('link', { name: 'Previous day' }).click();
-      await page.locator('.daystrip a.sel[href$="2026-12-02"]').waitFor();
-      assert.ok(await inView(), 'Dec 02 visible going back');
+      // The strip stays on screen while scrolling.
+      const top = await page.locator('.daystrip').evaluate((el) => el.getBoundingClientRect().top);
+      assert.ok(top >= 0 && top < 200, `strip sticks near the top (${top})`);
+      // Tapping a day glides to it.
+      await page.locator('.daystrip a[data-day="2026-12-02"]').click();
+      await page.waitForFunction(() => {
+        const h = document.querySelector('#day-2026-12-02').getBoundingClientRect().top;
+        const line = document.querySelector('.topbar').offsetHeight + document.querySelector('.today-head').offsetHeight;
+        return Math.abs(h - line) < 40;
+      });
+      assert.equal(await sel(), '2026-12-02');
+      await shot(page, '27-scroll-today');
       await page.setViewportSize(size);
     });
 
