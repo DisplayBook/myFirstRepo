@@ -1144,6 +1144,45 @@ async function main() {
       await page.locator('.plan-ai').getByRole('button', { name: 'Continue planning (2 questions)' }).waitFor();
     });
 
+    await check('offline: the AI chat says so plainly and takes no questions', async () => {
+      await page.goto(`${BASE}#/plan`);
+      await page.context().setOffline(true);
+      await page.locator('.plan-ai .chat-offline', { hasText: 'You\'re offline' }).waitFor();
+      await page.getByRole('button', { name: 'Ask about this trip' }).click();
+      const banner = page.locator('#chat-offline');
+      await banner.waitFor();
+      assert.match(await banner.textContent(), /You're offline/);
+      assert.ok(await page.locator('#chat-q').isDisabled(), 'question box is disabled');
+      assert.ok(await page.locator('#chat-send').isDisabled(), 'send is disabled');
+      await shot(page, '30-chat-offline');
+      await page.context().setOffline(false);
+      await banner.waitFor({ state: 'hidden' });
+      assert.ok(await page.locator('#chat-q').isEnabled(), 'question box is back');
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).click();
+      await page.locator('.plan-ai .chat-offline').waitFor({ state: 'detached' });
+    });
+
+    await check('new trip asks who is going; names become packing people and to-do owners', async () => {
+      await page.goto(`${BASE}#/trips`);
+      await page.getByLabel('Trip name').fill('Ski week');
+      await page.getByLabel('First day').fill('2026-12-19');
+      await page.getByLabel('Last day').fill('2026-12-26');
+      await page.getByLabel('How many people').selectOption('3');
+      assert.equal(await page.locator('#nt-names input').count(), 3);
+      await page.getByLabel('Person 1\'s name').fill('Alex');
+      await page.getByLabel('Person 2\'s name').fill('Sam');
+      await page.getByLabel('Person 3\'s name').fill('Ella');
+      await shot(page, '31-new-trip-people');
+      await page.getByRole('button', { name: 'Create trip' }).click();
+      await page.locator('#day-2026-12-19').waitFor();
+      await page.goto(`${BASE}#/packing`);
+      for (const n of ['Alex', 'Sam', 'Ella']) await page.locator('.pk-people').getByRole('button', { name: new RegExp(`^${n}`) }).waitFor();
+      await page.goto(`${BASE}#/todo`);
+      await page.getByRole('heading', { name: '✅ To do' }).waitFor();
+      const who = await page.evaluate(() => [...document.querySelectorAll('#todo-people option')].map((o) => o.value));
+      assert.deepEqual(who.sort(), ['Alex', 'Ella', 'Sam'], 'names offered as to-do owners');
+    });
+
     await check('layout fits a phone screen (no sideways scroll)', async () => {
       for (const h of ['#/today', '#/plan', '#/trip', '#/trips']) {
         await page.goto(BASE + h);

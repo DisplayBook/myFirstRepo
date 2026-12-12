@@ -630,3 +630,13 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .plan-ai .btn { justify-self: start; }
 .quick-replies { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .quick-replies .chip { background: var(--card); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); font-weight: 600; }
+
+/* Offline chat banner */
+.chat-offline { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: #fff4e5; color: #7a4100; border: 1px solid #f3c78b; font-size: .92rem; line-height: 1.35; }
+@media (prefers-color-scheme: dark) { .chat-offline { background: #3a2a12; color: #ffd8a8; border-color: #7a5520; } }
+#chat-form :disabled, .chip:disabled { opacity: .45; cursor: not-allowed; }
+
+/* New trip: who's going */
+.who-going legend { font-weight: 600; margin-bottom: 6px; }
+.who-names { display: grid; gap: 6px; margin: 6px 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

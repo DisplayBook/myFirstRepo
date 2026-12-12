@@ -212,12 +212,15 @@ async function write(fn) {
   try { await p; } catch (e) { toast(e.message); throw e; }
 }
 
-async function createTrip({ name, start, end }) {
+async function createTrip({ name, start, end, count = 0, people = [] }) {
   const id = uid(22);
   const kind = store.cloudConfigured() ? 'cloud' : 'local';
-  const meta = cleanItem({ name: name || 'My trip', start, end, bufferPct: 10, currency: homeCurrency({}), createdAt: new Date().toISOString() });
+  const meta = cleanItem({ name: name || 'My trip', start, end, bufferPct: 10, currency: homeCurrency({}), createdAt: new Date().toISOString(), travellers: count || undefined });
   store.rememberTrip({ id, name: meta.name, kind });
-  const p = store.backendFor(kind).create(id, meta);
+  const backendNew = store.backendFor(kind);
+  // The people going become the packing list's people (used by to-dos too).
+  const who = people.map((n, i) => ({ ...newEntry({ kind: 'person', name: n.slice(0, 40) }), at: new Date(Date.now() + i).toISOString() }));
+  const p = backendNew.create(id, meta).then(() => (who.length ? backendNew.savePack(id, who) : null));
   if (kind === 'local') await p; else p.catch((e) => toast(`Not saved: ${e.message}`));
   openTrip(id, kind);
   go('#/today');
@@ -1370,7 +1373,8 @@ function renderPlan() {
   const aiCard = `<section class="card plan-ai">
     <h2>✨ Plan with AI</h2>
     <p class="muted small">Ideas for things to do and places to eat, a day-by-day plan, and what to book and when. Suggestions come with buttons to save them as ideas, add them to the plan or the to-do list.</p>
-    <div class="plan-ai-starters">${planStarters().slice(0, 3).map((t) => `<button type="button" class="chip" data-plan-ask="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    ${navigator.onLine ? '' : '<p class="chat-offline">📵 <strong>You\'re offline.</strong> Planning with AI needs an internet connection.</p>'}
+    <div class="plan-ai-starters">${planStarters().slice(0, 3).map((t) => `<button type="button" class="chip" data-plan-ask="${esc(t)}" ${navigator.onLine ? '' : 'disabled'}>${esc(t)}</button>`).join('')}</div>
     <button type="button" class="btn" data-plan-chat>${planChats ? `💬 Continue planning (${planChats} question${planChats === 1 ? '' : 's'})` : '💬 Open the planning chat'}</button>
   </section>`;
   main.innerHTML = `<h1>Plan</h1>
@@ -1948,6 +1952,12 @@ function renderTrips() {
           <label>First day<input type="date" name="start"></label>
           <label>Last day<input type="date" name="end"></label>
         </div>
+        <fieldset class="plain who-going">
+          <legend>Who's going?</legend>
+          <label>How many people<select name="count" id="nt-count">${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label>
+          <div class="who-names" id="nt-names"></div>
+          <p class="muted small">Names are used for the packing list and to-dos (who's bringing or doing what). You can change them later.</p>
+        </fieldset>
         <button class="btn">Create trip</button>
         ${configured ? '' : '<p class="muted small">Sharing is off in this copy of the app, so new trips stay on this device. See the README to turn on sharing.</p>'}
       </form>
@@ -1958,12 +1968,24 @@ function renderTrips() {
         <label>Paste the link someone sent you (view or admin link)<input name="link" required placeholder="https://…#/join/…" autocomplete="off"></label>
         <button class="btn ghost">Join</button>
       </form></section>` : ''}`;
+  // One name box per person; changing the number keeps names already typed.
+  const namesBox = $('#nt-names');
+  const drawNames = () => {
+    const typed = $$('input', namesBox).map((i) => i.value);
+    const n = Number($('#nt-count').value) || 1;
+    namesBox.innerHTML = Array.from({ length: n }, (_, i) => `<label><span class="sr-only">Person ${i + 1}</span><input name="person" value="${esc(typed[i] || (i === 0 ? S.settings.name || '' : ''))}" placeholder="Person ${i + 1}${i === 0 ? ' (you)' : ''}" autocomplete="off" maxlength="40" aria-label="Person ${i + 1}'s name"></label>`).join('');
+  };
+  $('#nt-count').onchange = drawNames;
+  drawNames();
   $('#new-trip').onsubmit = (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const start = fd.get('start'), end = fd.get('end');
     if (start && end && end < start) { toast('Last day is before the first day'); return; }
-    createTrip({ name: fd.get('name').trim(), start, end });
+    const count = Number(fd.get('count')) || 1;
+    const seen = new Set();
+    const people = fd.getAll('person').map((x) => String(x).trim()).filter((x) => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
+    createTrip({ name: fd.get('name').trim(), start, end, count, people });
   };
   const j = $('#join');
   if (j) j.onsubmit = (e) => {
@@ -2868,6 +2890,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
     <div class="sheet-head"><h2>${M.title}</h2>
       <span class="row">      <button type="button" class="link small" id="chat-new">New chat</button>
       <button type="button" class="iconbtn" data-close aria-label="Close">✕</button></span></div>
+    <p class="chat-offline" id="chat-offline" role="status" hidden>📵 <strong>You're offline.</strong> The chat needs an internet connection. Earlier answers are below; you can ask again as soon as you're back online.</p>
     <ol class="chat-log" id="chat-log" aria-live="polite"></ol>
     <div class="chat-starters" id="chat-starters"></div>
     <form class="chat-input" id="chat-form">
@@ -2915,6 +2938,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
     const msgs = chatLoad();
     log.innerHTML = msgs.map((m, i) => chatBubble(m, i, i === msgs.length - 1 && m.role === 'assistant')).join('');
     $('#chat-starters').innerHTML = msgs.length ? '' : M.starters().map((t) => `<button type="button" class="chip" data-q="${esc(t)}">${esc(t)}</button>`).join('');
+    if (!navigator.onLine) $$('.chip', sheetBody).forEach((b) => { b.disabled = true; });
     log.scrollTop = log.scrollHeight;
   };
   draw();
@@ -2946,11 +2970,25 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chat-form').requestSubmit(); } });
   q.addEventListener('input', () => { q.style.height = 'auto'; q.style.height = `${Math.min(q.scrollHeight, 140)}px`; });
   $('#chat-form').onsubmit = (e) => { e.preventDefault(); send(q.value); };
-  if (ask) send(ask);
+  // Offline: say so plainly, and don't take questions that can't be answered.
+  const showOnline = () => {
+    if (!q.isConnected) { window.removeEventListener('online', showOnline); window.removeEventListener('offline', showOnline); return; }
+    const off = !navigator.onLine;
+    $('#chat-offline').hidden = !off;
+    q.disabled = off; mic.disabled = off;
+    $('#chat-send').disabled = off || !!chatAbort;
+    q.placeholder = off ? 'Offline' : PLACEHOLDER;
+    $$('#chat-starters .chip, .quick-replies .chip', sheetBody).forEach((b) => { b.disabled = off; });
+  };
+  window.addEventListener('online', showOnline);
+  window.addEventListener('offline', showOnline);
+  showOnline();
+  if (ask && navigator.onLine) send(ask);
 
   async function send(text) {
     text = String(text || '').trim();
     if (!text || chatAbort) return;
+    if (!navigator.onLine) { showOnline(); toast('You\'re offline: the chat needs an internet connection'); return; }
     const tripId = S.trip.id;
     const mode = chatMode; // the answer belongs to this chat, even if the other one is opened meanwhile
     const before = chatLoad(mode);
@@ -2985,7 +3023,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
       if (S.trip?.id === tripId) chatSave([...msgs, { role: 'assistant', text: friendlyError(err), error: true, at: Date.now() }], mode);
     } finally {
       chatAbort = null;
-      if (log.isConnected && chatMode === mode) { $('#chat-send').disabled = false; draw(); }
+      if (log.isConnected && chatMode === mode) { $('#chat-send').disabled = !navigator.onLine; draw(); }
     }
   }
 }
@@ -3162,6 +3200,10 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && S.trip && (parseRoute().name || 'today') === 'today' && !sheet.open) { lastMinute = localDateTime(); render({ fromData: true }); }
 });
+
+for (const ev of ['online', 'offline']) {
+  window.addEventListener(ev, () => { if (S.trip && parseRoute().name === 'plan' && !sheet.open) render({ fromData: true }); });
+}
 
 navigator.serviceWorker?.addEventListener?.('message', (e) => {
   if (e.data?.type === 'open' && typeof e.data.hash === 'string' && e.data.hash.startsWith('#/')) location.hash = e.data.hash;
