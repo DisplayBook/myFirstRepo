@@ -11,7 +11,7 @@ import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, c
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage } from './files.js';
 import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
-import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, dayBrief, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
+import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
 import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expandItems, templateItems, progress as packProgress, groupByCategory, resolveWho, packingTripContext } from './packing.js';
 import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
 import * as notify from './notify.js';
@@ -502,8 +502,6 @@ function daySection(d, { today, now, nn, days }) {
     rows += eventRow(ev, { live: true, state });
   }
   if (!lineDone && ag.events.length) rows += nowLine;
-  const k = briefKey(d);
-  const briefOpen = aiOn() && (liveGet(k) || liveBusy.has(k) || liveErr.has(k));
   return `<section class="day ${isToday ? 'is-today' : ''} ${d < today ? 'is-past' : ''}" id="day-${d}" data-day="${d}">
     <h2 class="day-h"><span>${isToday ? '<span class="day-today">Today</span> ' : ''}${esc(fmtDate(d))}</span>${days.includes(d) ? `<span class="muted small">Day ${days.indexOf(d) + 1}</span>` : ''}</h2>
     ${isToday ? nowPanel(nn, now, today, ag) : ''}
@@ -511,8 +509,6 @@ function daySection(d, { today, now, nn, days }) {
     ${ag.events.length ? `<ol class="timeline">${rows}</ol>`
       : `<div class="empty day-empty"><p>Nothing planned for this day.</p>${canEdit() ? `<button type="button" class="btn small ghost" data-add data-add-day="${d}">Add something</button>` : ''}</div>`}
     ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Settings).</p>` : ''}
-    ${briefOpen ? `<section class="card brief" data-brief-day="${d}">${briefHtml(d)}</section>`
-      : aiOn() ? `<div class="brief-mini" data-brief-day="${d}"><button type="button" class="link small" data-brief>✨ Day summary: weather, tips and ideas</button></div>` : ''}
   </section>`;
 }
 
@@ -632,7 +628,7 @@ function centerDayStrip(strip, { smooth = false } = {}) {
   }, { passive: false });
 }
 
-// ---------- live checks & day summary (Claude + web search) ----------
+// ---------- live checks (Claude + web search) ----------
 
 const LIVE_KEY = 'tp:live';
 const liveBusy = new Set();
@@ -820,85 +816,6 @@ async function checkLive(kind, itemId) {
   }
 }
 
-const briefKey = (day) => `brief:${S.trip?.id}:${day}`;
-
-function briefHtml(day) {
-  if (!aiOn()) {
-    return `<h2>✨ Day summary</h2><p class="muted small">Get an AI overview of the day with weather, tips and nearby places to eat and visit. Needs AI features: <a href="#/trip">set them up in Settings</a>.</p>`;
-  }
-  const k = briefKey(day);
-  if (liveBusy.has(k)) return '<h2>✨ Day summary</h2><p class="small" role="status">⏳ Looking at your day, the weather and what\'s nearby… (up to a minute)</p>';
-  const err = liveErr.get(k);
-  const cached = liveGet(k);
-  if (!cached) {
-    return `<h2>✨ Day summary</h2>
-      <p class="muted small">An overview of this day with weather, tips and suggestions for places to visit or eat near your plans.</p>
-      ${err ? `<p class="error small">${esc(err)}</p>` : ''}
-      <button type="button" class="btn" data-brief>✨ Summarise this day</button>`;
-  }
-  const b = cached.data;
-  const icon = { attraction: '🏛️', restaurant: '🍽️', cafe: '☕', bar: '🍸', shopping: '🛍️', event: '🎟️', outdoors: '🌳', other: '📍' };
-  const mapUrl = mapSearchUrl;
-  return `<h2>✨ Day summary</h2>
-    ${b.weather ? `<p class="brief-weather">🌤️ ${esc(b.weather)}</p>` : ''}
-    <p>${esc(b.overview)}</p>
-    ${(b.tips || []).length ? `<h3>Tips</h3><ul class="brief-tips">${b.tips.slice(0, 5).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
-    ${(b.suggestions || []).length ? `<h3>Ideas for the day</h3><ul class="brief-ideas">${b.suggestions.slice(0, 8).map((x, i) => `<li>
-      <span class="idea-icon" aria-hidden="true">${icon[x.category] || '📍'}</span>
-      <span class="idea-body"><strong>${esc(x.name)}</strong>${x.when ? ` <span class="muted small">· ${esc(x.when)}</span>` : ''}
-        <span class="small">${esc(x.why)}</span>
-        <span class="idea-actions"><a class="small" href="${esc(mapUrl(`${x.name}, ${x.address}`))}" target="_blank" rel="noopener">Map</a>
-        ${canEdit() ? `${isSavedIdea(ideasList(), x.name) ? '<span class="small saved">✓ In Ideas</span>' : `<button type="button" class="link small" data-idea-save="${i}">☆ Save idea</button>`}
-        <button type="button" class="link small" data-idea="${i}">＋ Add to plan</button>` : ''}</span></span></li>`).join('')}</ul>` : ''}
-    ${err ? `<p class="error small">${esc(err)}</p>` : ''}
-    <p class="muted small">AI suggestions: check opening times before you go. Updated ${esc(ago(cached.at))} · <button type="button" class="link small" data-brief>Refresh</button></p>`;
-}
-
-function dayContext(day) {
-  const ag = dayAgenda(S.items, day, bufferPct());
-  const span = tripSpan(S.meta, S.items);
-  const days = dateRange(span.start, span.end);
-  const lines = [`Trip: ${S.meta.name || 'Trip'}. This day: ${fmtDate(day, { long: true })}${days.includes(day) ? ` (day ${days.indexOf(day) + 1} of ${days.length})` : ''}. Today's date for the traveller: ${localDate()}.`];
-  if (ag.lastNight) lines.push(`Woke up at: ${ag.lastNight.title}${ag.lastNight.place?.name ? `, ${ag.lastNight.place.name}` : ''}.`);
-  if (ag.tonight) lines.push(`Sleeping tonight at: ${ag.tonight.title}${ag.tonight.place?.name ? `, ${ag.tonight.place.name}` : ''}.`);
-  for (const it of ag.ongoing) lines.push(`Ongoing: ${itemTitle(it)}${it.type === 'car' ? ' (has a hire car)' : ''}.`);
-  lines.push(ag.events.length ? 'Plans (local times):' : 'No fixed plans this day.');
-  for (const ev of ag.events) {
-    const p = ev.place?.name ? ` at ${ev.place.name}` : '';
-    const to = ev.endPlace?.name ? ` to ${ev.endPlace.name}` : '';
-    lines.push(`- ${timePart(ev.at)}${ev.endAt ? `–${timePart(ev.endAt)}` : ''} ${ev.label}${p}${to}${ev.item.notes ? ` (notes: ${ev.item.notes.slice(0, 200)})` : ''}`);
-  }
-  for (const leg of driveLegs(ag)) {
-    const r = cachedRoute(leg.from, leg.to);
-    if (r && !r.error) lines.push(`Travel: about ${fmtDuration(r.durationMin)} by car from ${leg.from.name} to ${leg.to.name}.`);
-  }
-  return lines.join('\n');
-}
-
-async function runBrief(day) {
-  const k = briefKey(day);
-  if (liveBusy.has(k) || !aiOn()) return;
-  liveBusy.add(k); liveErr.delete(k);
-  const paint = () => {
-    const el = $(`[data-brief-day="${day}"]`, main);
-    if (el) { el.className = 'card brief'; el.innerHTML = briefHtml(day); }
-  };
-  paint();
-  try {
-    liveSet(k, await dayBrief(await aiAuth(), dayContext(day)));
-  } catch (err) {
-    liveErr.set(k, friendlyError(err));
-  } finally {
-    liveBusy.delete(k);
-    paint();
-  }
-}
-
-function addIdea(day, i) {
-  const x = liveGet(briefKey(day))?.data?.suggestions?.[i];
-  if (x) placeToPlan(x, { day });
-}
-
 // ---------- ideas (places to maybe do) ----------
 
 const PLACE_ICON = { attraction: '🏛️', restaurant: '🍽️', cafe: '☕', bar: '🍸', shopping: '🛍️', event: '🎟️', outdoors: '🌳', other: '📍' };
@@ -963,7 +880,7 @@ function renderIdeas() {
       </details>
       <button class="btn">Add</button>
     </form>` : ''}
-    ${aiOn() ? '<p class="muted small">Tip: ask in the 💬 chat, e.g. "where should we eat near the hotel?", then tap ☆ Save idea. The ✨ day summary on Today suggests places too.</p>' : ''}
+    ${aiOn() ? '<p class="muted small">Tip: ask in the 💬 chat, e.g. "where should we eat near the hotel?", then tap ☆ Save idea.</p>' : ''}
     ${ideas.length ? `<section class="card ideas-card" id="ideas"><ul class="ideas-list">${ideas.map((x) => `<li>
       <span class="idea-icon" aria-hidden="true">${PLACE_ICON[x.category] || '📍'}</span>
       <span class="idea-body"><strong>${esc(x.name)}</strong>${x.when ? ` <span class="muted small">· ${esc(x.when)}</span>` : ''}
@@ -1766,7 +1683,7 @@ function renderTripSettings() {
     <section class="card" id="reminders">${remindersCardHtml()}</section>
     <section class="card" id="scan-settings">
       <h2>AI features</h2>
-      <p>Scan bookings, live flight status, road delays, day summaries and the trip chat use Claude (by Anthropic).</p>
+      <p>Scan bookings, live flight status, road delays and the trip chat use Claude (by Anthropic).</p>
       ${S.settings.aiKey ? `<p>✅ On for this phone with its own key (ending …${esc(S.settings.aiKey.slice(-4))}).</p>
         <button type="button" class="btn ghost danger" id="ai-off">Remove key from this phone</button>`
         : sharedAi() ? `<p>✅ On for everyone on this trip. The app uses the trip's shared AI key, so nobody needs their own.</p>
@@ -2062,16 +1979,6 @@ main.addEventListener('click', (e) => {
   }
   const lc = e.target.closest('[data-live-check]');
   if (lc) { checkLive(lc.dataset.liveCheck, lc.dataset.item); return; }
-  const briefDay = e.target.closest('[data-brief-day]')?.dataset.briefDay || S.viewDay;
-  if (e.target.closest('[data-brief]')) { runBrief(briefDay); return; }
-  const idea = e.target.closest('[data-idea]');
-  if (idea) { addIdea(briefDay, Number(idea.dataset.idea)); return; }
-  const ideaSave = e.target.closest('[data-idea-save]');
-  if (ideaSave) {
-    const x = liveGet(briefKey(briefDay))?.data?.suggestions?.[Number(ideaSave.dataset.ideaSave)];
-    if (x) saveIdea(x, 'summary');
-    return;
-  }
   const todoDel = e.target.closest('[data-todo-del]');
   if (todoDel) { writeTodo((b, id) => b.deleteTodo(id, todoDel.dataset.todoDel)); return; }
   const todoEdit = e.target.closest('[data-todo-edit]');

@@ -359,7 +359,7 @@ test('scan: deposits and balance-due dates are read from confirmations', () => {
 });
 
 // ---------- live checks & day summary ----------
-import { FLIGHT_STATUS_TOOL, ROAD_TOOL, DAY_BRIEF_TOOL, guessTime } from '../../travel-planner/js/ai.js';
+import { FLIGHT_STATUS_TOOL, ROAD_TOOL, guessTime } from '../../travel-planner/js/ai.js';
 
 test('live checks: report tools are strict (every property required, no extras)', () => {
   const check = (s, path) => {
@@ -369,7 +369,7 @@ test('live checks: report tools are strict (every property required, no extras)'
       for (const [k, v] of Object.entries(s.properties)) check(v, `${path}.${k}`);
     } else if (s.type === 'array') check(s.items, `${path}[]`);
   };
-  for (const t of [FLIGHT_STATUS_TOOL, ROAD_TOOL, DAY_BRIEF_TOOL]) {
+  for (const t of [FLIGHT_STATUS_TOOL, ROAD_TOOL]) {
     assert.equal(t.strict, true);
     assert.match(t.name, /^report_/);
     check(t.input_schema, t.name);
