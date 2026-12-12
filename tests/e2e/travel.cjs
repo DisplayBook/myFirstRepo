@@ -838,7 +838,7 @@ async function main() {
       assert.equal(await page.locator('.ev', { hasText: 'Arrive London Heathrow' }).locator('.ev-icon').textContent(), '🛬', 'landing icon on arrival');
     });
 
-    await check('swipe left to delete a plan (with undo); a short swipe shows Delete', async () => {
+    await check('swipe left to delete a plan (asks first, with undo); a short swipe shows Delete', async () => {
       await page.goto(`${BASE}#/today/2026-12-05`);
       const tile = page.locator('.ev', { hasText: 'Fly New York JFK' });
       await tile.waitFor();
@@ -858,15 +858,27 @@ async function main() {
       await tile.locator('.ev-btn').dispatchEvent('click');
       assert.equal(await page.locator('#sheet').evaluate((d) => d.open), false, 'tap closes Delete, not opens the booking');
       await tile.locator('.swipe-del').waitFor({ state: 'hidden' });
-      // Short swipe, then tap Delete; Undo brings it back.
+      // Short swipe, then tap Delete: it asks first. Cancel keeps it (and slides back).
+      const asked = [];
       await swipeLeft(0.3);
       await tile.locator('.swipe-del').waitFor();
+      page.once('dialog', (d) => { asked.push(d.message()); d.dismiss(); });
+      await tile.locator('.swipe-del').dispatchEvent('click');
+      await tile.locator('.swipe-del').waitFor({ state: 'hidden' });
+      assert.match(asked[0], /^Delete "British Airways BA 178/);
+      assert.match(asked[0], /whole booking, on every day/, 'a flight arriving the next day');
+      assert.equal(await tile.count(), 1, 'not deleted');
+      // Confirm: deleted; Undo brings it back.
+      await swipeLeft(0.3);
+      await tile.locator('.swipe-del').waitFor();
+      page.once('dialog', (d) => d.accept());
       await tile.locator('.swipe-del').dispatchEvent('click');
       await page.getByText('Deleted BA 178').waitFor();
       await tile.waitFor({ state: 'detached' });
       await page.getByRole('button', { name: 'Undo' }).click();
       await tile.waitFor();
-      // Long swipe deletes straight away (the whole booking: the arrival goes too).
+      // Long swipe asks too, then deletes the whole booking (the arrival goes too).
+      page.once('dialog', (d) => { asked.push(d.message()); d.accept(); });
       await swipeLeft(0.8);
       await page.getByText('Deleted BA 178').waitFor();
       await tile.waitFor({ state: 'detached' });
