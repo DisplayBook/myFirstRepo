@@ -295,7 +295,7 @@ export function normalizeBookings(raw, { currency = 'USD' } = {}) {
 /** Places in a draft that still need map coordinates. */
 export const placesToLocate = (d) => ['place', 'from', 'to'].filter((k) => d[k] && d[k].name && !(isFinite(d[k].lat) && isFinite(d[k].lon)));
 
-// ---------- live checks with web search (flight status, road disruptions, day brief) ----------
+// ---------- live checks with web search (flight status, road disruptions) ----------
 //
 // Claude searches the web (server-side web_search tool), then reports through a
 // strict client tool, so the answer always has the shape the app expects.
@@ -339,27 +339,6 @@ export const ROAD_TOOL = {
     issues: {
       type: 'array',
       items: obj({ road: str('Road, e.g. "M4"'), issue: str('What and where, briefly'), when: str('When it applies, or empty') }),
-    },
-  }),
-};
-
-export const DAY_BRIEF_TOOL = {
-  name: 'report_day_brief',
-  description: 'Report the summary of the day and suggestions. Call this exactly once.',
-  strict: true,
-  input_schema: obj({
-    overview: str('2–4 friendly sentences summarising the day: what happens when, travel between plans, free time.'),
-    weather: str('Short weather outlook for the location and date if found, else empty.'),
-    tips: { type: 'array', items: str('One practical tip (timing, tickets, opening hours, transport, what to bring). Max 5 tips.') },
-    suggestions: {
-      type: 'array',
-      items: obj({
-        name: str('Name of the place or event'),
-        category: { type: 'string', enum: ['attraction', 'restaurant', 'cafe', 'bar', 'shopping', 'event', 'outdoors', 'other'] },
-        why: str('One sentence on why it suits this day'),
-        when: str('Best time, e.g. "Lunch", "After 16:00", or empty'),
-        address: str('Street address or area and city, good enough to find on a map'),
-      }),
     },
   }),
 };
@@ -513,17 +492,6 @@ export function roadConditions(apiKey, drive, opts = {}) {
     prompt: `Drive from ${drive.from} to ${drive.to} on ${drive.date}${drive.time ? `, leaving around ${drive.time}` : ''}. Main roads on the route: ${drive.roads.length ? drive.roads.join(', ') : 'unknown'}. Current time: ${drive.now}. Search for disruptions on these roads for that day and call report_road_conditions.`,
     tool: ROAD_TOOL,
     maxSearches: 4,
-  });
-}
-
-/** Summary of one day of the trip with suggestions. `day`: plain-text description built by the app. */
-export function dayBrief(apiKey, day, opts = {}) {
-  return searchAndReport(apiKey, {
-    ...opts,
-    system: 'You are a friendly, practical travel assistant. Summarise the traveller\'s day and suggest a few things nearby that fit around their plans (attractions, places to eat, events on that date). Prefer places close to where they will be and open at the suggested time. Do not suggest anything already in their plan. Keep it short.',
-    prompt: `${day}\n\nSearch for the weather and anything relevant on this date (events, closures, opening hours), then call report_day_brief with an overview, up to 5 tips and 3–6 suggestions.`,
-    tool: DAY_BRIEF_TOOL,
-    maxSearches: 5,
   });
 }
 

@@ -347,12 +347,6 @@ fieldset.plain:disabled .place-quick, fieldset.plain:disabled .place-chosen .lin
 .ev-go a { display: inline-flex; align-items: center; min-height: 36px; font-weight: 600; text-decoration: none; font-size: .9rem; }
 .place-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .place-actions a.link { text-decoration: none; font-size: .9rem; }
-.brief { margin-top: 18px; }
-.brief h3 { font-size: .95rem; margin: 12px 0 4px; }
-.brief-weather { background: var(--chip); border-radius: 10px; padding: 8px 12px; }
-.brief-tips { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
-.brief-ideas { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.brief-ideas li { display: flex; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 .idea-icon { font-size: 1.3rem; }
 .idea-body { display: grid; gap: 2px; min-width: 0; }
 .idea-actions { display: flex; flex-wrap: wrap; gap: 2px 16px; align-items: center; }
@@ -603,7 +597,6 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .day.is-past .day-h { color: var(--muted); }
 .day-empty { padding: 10px 0; margin: 0; }
 .day-empty p { margin: 0 0 8px; }
-.brief-mini { margin: 4px 0 6px; }
 .days-end { height: 45vh; }
 
 /* ---------- Plan: checklist and booking links ---------- */

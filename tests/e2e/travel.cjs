@@ -456,8 +456,8 @@ async function main() {
             { type: 'server_tool_use', id: `srvtoolu_${calls.length}`, name: 'web_search', input: { query: 'status' } },
             { type: 'web_search_tool_result', tool_use_id: `srvtoolu_${calls.length}`, content: [] },
           ];
-          // The day summary first pauses (server-side loop limit), then reports.
-          if (report === 'report_day_brief' && body.messages.length === 1) { await msg(search, 'pause_turn'); return; }
+          // The road check first pauses (server-side loop limit), then reports.
+          if (report === 'report_road_conditions' && body.messages.length === 1) { await msg(search, 'pause_turn'); return; }
           const inputs = {
             report_flight_status: { found: true, status: 'delayed', delayMinutes: 45, depScheduled: '08:25', depEstimated: '09:10', arrScheduled: '11:20', arrEstimated: '12:00', depTerminal: '5', depGate: 'B32', arrTerminal: '7', baggage: '', note: 'Late inbound aircraft.', source: 'FlightAware' },
             report_flight_details: { found: true, airline: 'British Airways', flightNumber: 'BA 178',
@@ -470,10 +470,6 @@ async function main() {
               { name: 'US plug adapter', category: 'electronics', who: 'shared', qty: 2 },
             ] },
             report_road_conditions: { level: 'minor', extraMinutes: 15, summary: 'Lane closures on I-95 near New Haven.', issues: [{ road: 'I-95', issue: 'Lane closures near New Haven', when: '10:00–15:00' }] },
-            report_day_brief: { overview: 'A relaxed day: MoMA in the morning, then pick up the car.', weather: 'Cold and sunny, 4°C.', tips: ['Book MoMA tickets online to skip the queue.'], suggestions: [
-              { name: 'Joe\'s Pizza', category: 'restaurant', why: 'Classic slice near Times Square.', when: 'Lunch', address: '1435 Broadway, New York' },
-              { name: 'Bryant Park Winter Village', category: 'event', why: 'Ice skating close by.', when: 'After 16:00', address: 'Bryant Park, New York' },
-            ] },
           };
           let input = inputs[report];
           // A date far ahead: the lookup falls back to the flight's usual schedule.
@@ -563,7 +559,7 @@ async function main() {
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
     });
 
-    await check('Today: live flight status, road delays and the AI day summary', async () => {
+    await check('Today: live flight status and road delays', async () => {
       const before = calls.length;
       // Flight status (flight was yesterday: still checkable).
       await page.goto(`${BASE}#/today/2026-12-01`);
@@ -588,27 +584,15 @@ async function main() {
       await dr.getByText('🟠 Some delays possible · allow ~15 min extra').waitFor();
       await dr.getByText('Lane closures near New Haven').waitFor();
 
-      // Day summary (pauses once, then reports).
+      const road = calls.filter((c) => c.body.tools?.some((t) => t.name === 'report_road_conditions'));
+      assert.equal(road.length, 2, 'resumed after pause_turn');
+      assert.equal(road[1].body.messages.length, 2, 'resent with the paused assistant turn');
+      // No AI day summary on Today.
       await page.goto(`${BASE}#/today/2026-12-02`);
-      await page.locator('#day-2026-12-02').getByRole('button', { name: /Day summary/ }).click();
-      await page.getByText('A relaxed day: MoMA in the morning').waitFor();
-      await page.getByText('Cold and sunny, 4°C.').waitFor();
-      await page.getByText('Book MoMA tickets online').waitFor();
-      const brief = calls.filter((c) => c.body.tools?.some((t) => t.name === 'report_day_brief'));
-      assert.equal(brief.length, 2, 'resumed after pause_turn');
-      assert.equal(brief[1].body.messages.length, 2, 'resent with the paused assistant turn');
-      assert.match(JSON.stringify(brief[0].body.messages), /MoMA/, 'the day plan is sent');
-      await shot(page, '13-day-summary');
-      // Add a suggestion to the plan.
-      await page.locator('.brief-ideas li', { hasText: 'Joe\'s Pizza' }).getByRole('button', { name: /Add to plan/ }).click();
-      await page.locator('#item-form').waitFor();
-      assert.equal(await page.locator('#item-form input[name=title]').inputValue(), 'Joe\'s Pizza');
-      assert.equal(await page.getByLabel('Reservation time').inputValue(), '2026-12-02T12:30');
-      await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      assert.equal(await page.getByRole('button', { name: /Day summary/ }).count(), 0);
 
       // Results are kept on the phone.
       await page.reload();
-      await page.getByText('A relaxed day: MoMA in the morning').waitFor();
       await page.goto(`${BASE}#/today/2026-12-01`);
       await page.getByText('🟠 Delayed 45 min · departs 09:10').waitFor();
     });
@@ -690,15 +674,6 @@ async function main() {
       await page.getByText('Added to the plan and removed from Ideas').waitFor();
       await page.locator('#ideas-empty').waitFor();
 
-      // Save from the day summary, then remove it.
-      await page.goto(`${BASE}#/today/2026-12-02`);
-      await page.locator('.brief-ideas li', { hasText: 'Bryant Park' }).getByRole('button', { name: /Save idea/ }).click();
-      await page.locator('.brief-ideas li', { hasText: 'Bryant Park' }).getByText('✓ In Ideas').waitFor();
-      await page.goto(`${BASE}#/ideas`);
-      await ideas.getByText('Bryant Park Winter Village').waitFor();
-      page.once('dialog', (d) => d.accept());
-      await ideas.getByRole('button', { name: 'Remove' }).click();
-      await page.locator('#ideas-empty').waitFor();
     });
 
     await check('voice: ask by voice; the question is sent as typed text, answers aren\'t read aloud', async () => {
