@@ -9,7 +9,7 @@ import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
 import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, currentPosition, routeRoads } from './geo.js';
 import { showMap, destroyMap } from './map.js';
-import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage } from './files.js';
+import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage, safeName } from './files.js';
 import { EMERGENCY, tripCountry, fcdoUrl, STATE_DEPT_URL, DOC_KINDS, telHref, bookingPhones, SAFETY_LEVELS } from './essentials.js';
 import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
 import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, travelSafety, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
@@ -1076,10 +1076,20 @@ const SAFETY_ADVISOR = () => {
   return cur === 'GBP' ? 'UK Foreign Office (FCDO) travel advice' : 'their own government\'s official travel advice (use the UK FCDO and US State Department if unsure)';
 };
 
+const ADVICE_OPEN_KEY = 'tp:adviceOpen';
+/** Open by default until there's advice to read; after that, as you left it. */
+function adviceOpen() {
+  try { const v = localStorage.getItem(ADVICE_OPEN_KEY); if (v) return v === '1'; } catch { /* ignore */ }
+  return !safetySaved();
+}
+function setAdviceOpen(on) { try { localStorage.setItem(ADVICE_OPEN_KEY, on ? '1' : '0'); } catch { /* ignore */ } }
+
 function safetyHtml(code) {
   const c = EMERGENCY[code];
   const links = `<p class="small safety-links">Official advice: <a href="${esc(fcdoUrl(code))}" target="_blank" rel="noopener">UK Foreign Office${c ? ` – ${esc(c.name)}` : ''}</a> · <a href="${esc(STATE_DEPT_URL)}" target="_blank" rel="noopener">US State Department</a></p>`;
-  const head = '<h2>🧭 Travel advice</h2>';
+  const sv = safetySaved();
+  const lvl = sv ? SAFETY_LEVELS[sv.data.level] || SAFETY_LEVELS.unknown : null;
+  const head = `<summary><h2>🧭 Travel advice</h2>${lvl ? `<span class="safety-badge ${lvl.cls}"><span aria-hidden="true">${lvl.icon}</span> ${esc(lvl.label)}</span>` : ''}<span class="chev" aria-hidden="true">⌄</span></summary>`;
   if (!aiOn()) return `${head}<p class="muted small">Check the official advice before you go and again shortly before you travel. With AI features on (<a href="#/trip">Settings</a>), the app can summarise the current advice for you.</p>${links}`;
   if (liveBusy.has(SAFETY_KEY())) return `${head}<p class="small" role="status">⏳ Reading the current official travel advice… (up to a minute)</p>${links}`;
   const err = liveErr.get(SAFETY_KEY());
@@ -1096,7 +1106,7 @@ function safetyHtml(code) {
   const list = (title, xs) => ((xs || []).length ? `<h3>${title}</h3><ul class="safety-list">${xs.slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
   const nums = !c && (d.emergency || []).length ? `<h3>Emergency numbers (from the advice)</h3><ul class="sos-list">${d.emergency.slice(0, 6).map((x) => `<li><span>${esc(x.label)}</span>${telHref(x.number) ? `<a href="${esc(telHref(x.number))}">${esc(x.number)}</a>` : esc(x.number)}</li>`).join('')}</ul>` : '';
   return `${head}
-    <p class="safety-level ${lv.cls}"><span aria-hidden="true">${lv.icon}</span> <strong>${esc(lv.label)}</strong>${d.country ? ` <span class="muted small">· ${esc(d.country)}</span>` : ''}</p>
+    ${d.country ? `<p class="muted small">For ${esc(d.country)}</p>` : ''}
     ${d.headline ? `<p>${esc(d.headline)}</p>` : ''}
     ${list('Safety', d.advice)}${list('Entry requirements', d.entry)}${list('Health', d.health)}${nums}
     ${err ? `<p class="error small">${esc(err)}</p>` : ''}
@@ -1109,6 +1119,7 @@ async function checkSafety() {
   if (liveBusy.has(k) || !aiOn()) return;
   if (!navigator.onLine) { toast('Checking travel advice needs an internet connection'); return; }
   liveBusy.add(k); liveErr.delete(k);
+  setAdviceOpen(true);
   const paint = () => { const el = $('#safety-advice', main); if (el) el.innerHTML = safetyHtml(tripCountry(S.meta, S.items)); };
   paint();
   try {
@@ -1139,7 +1150,8 @@ function essentialRow(x) {
       ${x.ref ? `<span class="small">${esc(k.ref)}: <span class="ess-ref">${esc(x.ref)}</span></span>` : ''}
       ${x.phone ? `<span class="small">${tel ? `<a href="${esc(tel)}">📞 ${esc(x.phone)}</a>` : esc(x.phone)}${k.phone && x.kind !== 'contact' ? ` <span class="muted">· ${esc(k.phone)}</span>` : ''}</span>` : ''}
       ${x.notes ? `<span class="small ess-notes">${esc(x.notes)}</span>` : ''}
-      ${files ? `<span class="small muted">📎 ${files} attached</span>` : ''}</span>
+      ${files ? `<span class="small muted">📎 ${files} attached</span>` : ''}
+      ${S.files.some((f) => f.itemId === x.id && isImage(f.type)) ? `<span class="ess-thumbs" data-thumbs="${esc(x.id)}"></span>` : ''}</span>
     <button type="button" class="btn small ghost" data-ess-open="${esc(x.id)}" aria-label="Open ${esc(x.title || k.label)}">${canEdit() ? 'Edit' : 'Open'}</button></li>`;
 }
 
@@ -1167,7 +1179,7 @@ function renderSafety() {
         ${countries.map(([k, v]) => `<option value="${k}" ${S.meta.country === k ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>` : ''}
       <p class="muted small">From the app's built-in list: check locally when you arrive. In Europe, 112 works from any mobile, even without a SIM.</p>
     </section>
-    <section class="card safety" id="safety-advice">${safetyHtml(code)}</section>
+    <details class="card safety" id="safety-advice" ${adviceOpen() ? 'open' : ''}>${safetyHtml(code)}</details>
     <section class="card ess-card" id="ess-docs">
       <h2>📄 Documents</h2>
       ${docs.length ? `<ul class="ess-list">${docs.map(essentialRow).join('')}</ul>` : '<p class="muted small">Travel insurance, passports, health cards (GHIC / EHIC), visas, driving licences… Add the numbers and attach a photo or PDF.</p>'}
@@ -1180,6 +1192,19 @@ function renderSafety() {
       ${fromBookings.length ? `<h3>From your bookings</h3><ul class="sos-list">${fromBookings.map((b) => `<li><span>${TYPES[b.type]?.icon || '📌'} ${esc(b.title)}</span><a href="${esc(telHref(b.phone))}">${esc(b.phone)}</a></li>`).join('')}</ul>` : ''}
       ${canEdit() ? '<button type="button" class="btn small ghost" data-ess-add="contact">＋ Add contact</button>' : ''}
     </section>`;
+  // Small previews of photos (passport page, cards…); tap to open the document.
+  $$('[data-thumbs]', main).forEach(async (box) => {
+    const id = box.dataset.thumbs;
+    for (const f of S.files.filter((y) => y.itemId === id && isImage(y.type)).slice(0, 3)) {
+      try {
+        const url = urlFor(f, await loadDoc(f));
+        if (!box.isConnected) return;
+        box.insertAdjacentHTML('beforeend', `<button type="button" class="ess-thumb" data-ess-open="${esc(id)}" aria-label="Open ${esc(f.name)}"><img src="${url}" alt=""></button>`);
+      } catch { /* not on this phone yet */ }
+    }
+  });
+  const adv = $('#safety-advice');
+  adv.ontoggle = () => setAdviceOpen(adv.open);
   const sel = $('#sos-country');
   if (sel) sel.onchange = () => write((b, id) => b.saveMeta(id, { country: sel.value })).catch(() => {});
 }
@@ -1213,7 +1238,11 @@ function openEssential(existing, kind = 'other') {
   };
   labels();
   form.kind.onchange = labels;
-  mountDocs($('#ess-docs-box'), { itemId: x.id, pending });
+  mountDocs($('#ess-docs-box'), {
+    itemId: x.id, pending, photoFirst: x.kind !== 'contact',
+    photoName: () => form.title.value.trim() || k().label,
+    hint: { passport: 'Take a photo of the photo page (and any visa pages).', licence: 'Take a photo of the front and back.', health: 'Take a photo of the front of the card.', insurance: 'Attach the policy document, or take a photo of the certificate.', visa: 'Attach the approval, or take a photo of it.' }[x.kind] || 'Take a photo or attach a PDF.',
+  });
   if (!editable) return;
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -3270,7 +3299,7 @@ function renderDocText(view, f, blob) {
 }
 
 /** Documents section inside a booking form. */
-function mountDocs(el, { itemId, pending }) {
+function mountDocs(el, { itemId, pending, photoName = '', photoFirst = false, hint = '' }) {
   let lastSig = null;
   const draw = () => {
     const sig = JSON.stringify([S.files.filter((f) => f.itemId === itemId).map((f) => f.id), (pending || []).map((p) => p.id)]);
@@ -3278,15 +3307,19 @@ function mountDocs(el, { itemId, pending }) {
     lastSig = sig;
     const saved = S.files.filter((f) => f.itemId === itemId).sort((a, b) => (a.addedAt || '').localeCompare(b.addedAt || ''));
     const list = [...saved, ...(pending || []).map((p) => ({ ...p, pending: true }))];
+    // On a phone, "Take photo" opens the camera straight away.
+    const camBtn = `<label class="btn ${photoFirst ? '' : 'ghost'} small filebtn">📷 Take photo<input type="file" accept="image/*" capture="environment" data-camera aria-label="Take photo"></label>`;
+    const fileBtn = `<label class="btn ghost small filebtn">📎 ${photoFirst ? 'Choose file' : 'Add document'}<input type="file" multiple accept="${ACCEPT}" aria-label="Add document"></label>`;
     el.innerHTML = `<h3>Documents</h3>
-      ${list.length ? '<ul class="doclist"></ul>' : '<p class="muted small">Attach tickets, booking confirmations or photos (PDF, images and more, up to 10 MB each).</p>'}
+      ${list.length ? '<ul class="doclist"></ul>' : `<p class="muted small">${esc(hint || 'Attach tickets, booking confirmations or photos (PDF, images and more, up to 10 MB each).')}</p>`}
       <p class="muted small" data-busy role="status" hidden>Preparing…</p>
-      ${canEdit() ? `<label class="btn ghost small filebtn">📎 Add document<input type="file" multiple accept="${ACCEPT}" aria-label="Add document"></label>` : ''}`;
+      ${canEdit() ? `<div class="row doc-add">${photoFirst ? camBtn + fileBtn : fileBtn + camBtn}</div>` : ''}`;
     const ul = $('.doclist', el);
     if (ul) renderDocList(ul, list, { onRemovePending: (f) => { pending.splice(pending.findIndex((p) => p.id === f.id), 1); draw(); } });
-    const picker = $('input[type=file]', el);
-    if (!picker) return; // view only
-    picker.onchange = async (e) => {
+    const pickers = $$('input[type=file]', el);
+    if (!pickers.length) return; // view only
+    const onPick = async (e) => {
+      const fromCamera = 'camera' in e.target.dataset;
       const picked = [...e.target.files];
       e.target.value = '';
       if (!picked.length) return;
@@ -3294,12 +3327,19 @@ function mountDocs(el, { itemId, pending }) {
       for (const file of picked) {
         try {
           const p = await prepareFile(file);
+          if (fromCamera) {
+            // Camera shots arrive as "image.jpg": name them after what they are.
+            const base = (typeof photoName === 'function' ? photoName() : photoName) || 'Photo';
+            const n = list.filter((f) => f.name.startsWith(base)).length + 1;
+            p.name = safeName(`${base}${n > 1 ? ` ${n}` : ''} ${localDate()}.jpg`);
+          }
           if (pending) pending.push({ ...p, id: uid(8) });
           else { uploadDoc(itemId, p); toast(`Added ${p.name}`); }
         } catch (err) { toast(err.message); }
       }
       draw();
     };
+    pickers.forEach((pk) => { pk.onchange = onPick; });
   };
   S.onFiles = draw;
   draw();

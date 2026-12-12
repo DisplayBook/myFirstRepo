@@ -242,7 +242,7 @@ async function main() {
     await check('documents attached by an admin can be opened by the viewer', async () => {
       await alice.goto(`${BASE}#/today/2026-12-02`);
       await alice.getByRole('button', { name: /Colosseum tour/ }).click();
-      await alice.locator('#docs input[type=file]').setInputFiles({ name: 'tickets.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 tickets') });
+      await alice.locator('#docs input[type=file]:not([data-camera])').setInputFiles({ name: 'tickets.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 tickets') });
       await alice.locator('#docs').getByText('tickets.pdf').waitFor();
       await alice.getByRole('button', { name: 'Cancel' }).click();
       await viewer.goto(`${BASE}#/today/2026-12-02`);
