@@ -2456,6 +2456,13 @@ async function deleteWithUndo(item) {
 
 // ---------- swipe left to delete (timeline tiles) ----------
 
+/** Ask before a swipe deletes a booking; if not, slide the tile back. */
+function confirmSwipeDelete(it, li) {
+  const days = new Set(eventsForItem(it).map((e) => datePart(e.at))).size;
+  if (confirm(`Delete "${itemTitle(it)}"?${days > 1 ? ' This removes the whole booking, on every day it appears.' : ''}`)) { deleteWithUndo(it); return; }
+  if (li?.isConnected) setSwipe(li, 0, true);
+}
+
 const SWIPE_OPEN = 96; // px the Delete button needs
 let swipe = null; // { li, x0, y0, dx, horizontal, pointerId }
 let swipeOpen = null; // li currently showing Delete
@@ -2501,7 +2508,7 @@ function endSwipe(e) {
     setSwipe(li, -width, true);
     const it = S.items.find((i) => i.id === li.dataset.item);
     swipeOpen = null;
-    if (it) setTimeout(() => deleteWithUndo(it), 150);
+    if (it) setTimeout(() => confirmSwipeDelete(it, li), 150);
   } else if (dx < -SWIPE_OPEN / 2) {
     setSwipe(li, -SWIPE_OPEN, true);
     swipeOpen = li;
@@ -2523,7 +2530,7 @@ main.addEventListener('click', (e) => {
     e.stopImmediatePropagation();
     const it = S.items.find((i) => i.id === d.dataset.item);
     swipeOpen = null;
-    if (it) deleteWithUndo(it);
+    if (it) confirmSwipeDelete(it, d.closest('.ev'));
     return;
   }
   if (swipeOpen) {
