@@ -40,7 +40,10 @@ export function rememberTrip(entry) {
   list.unshift({ ...myTrips().find((t) => t.id === entry.id), ...entry });
   writeJSON(MY_TRIPS, list);
 }
-export function forgetTrip(id) { writeJSON(MY_TRIPS, myTrips().filter((t) => t.id !== id)); }
+export function forgetTrip(id) {
+  writeJSON(MY_TRIPS, myTrips().filter((t) => t.id !== id));
+  try { localStorage.removeItem(`tp:snap:${id}`); } catch { /* ignore */ }
+}
 
 export const cloudConfigured = () => !!(firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId);
 
@@ -206,22 +209,56 @@ function newCode() {
   return Array.from(b, (x) => a[x % 62]).join('');
 }
 
+// A plain copy of each shared trip, kept on the phone: shown if sync can't start
+// at all (e.g. opening the app with no signal), until it reconnects.
+const SNAP = (id) => `tp:snap:${id}`;
+const snapTimers = new Map();
+function saveSnapshot(id, data) {
+  clearTimeout(snapTimers.get(id));
+  snapTimers.set(id, setTimeout(() => {
+    // Document text (scanned emails, photos) can be long: keep only what the screens need.
+    const files = (data.files || []).map(({ text, ...f }) => f);
+    writeJSON(SNAP(id), { at: new Date().toISOString(), data: { ...data, files } });
+  }, 800));
+}
+export const readSnapshot = (id) => readJSON(SNAP(id), null);
+
 const cloud = {
   kind: 'cloud',
   open(id, onData, onStatus) {
     let stopped = false;
+    let live = false;
     const unsubs = [];
     let meta = null, metaExists = null, items = null, files = null, role = null, packing = null, todos = null;
     let metaMeta = null, itemsMeta = null;
     const send = () => {
       if (items === null || metaExists === null || files === null || role === null || packing === null || todos === null) return;
-      onData({ meta: meta || {}, items, files, role, packing, todos, exists: metaExists || items.length > 0 });
+      const data = { meta: meta || {}, items, files, role, packing, todos, exists: metaExists || items.length > 0 };
+      live = true;
+      onData(data);
+      if (data.exists) saveSnapshot(id, data);
       const fromCache = metaMeta?.fromCache || itemsMeta?.fromCache;
       const pending = metaMeta?.hasPendingWrites || itemsMeta?.hasPendingWrites;
       onStatus({ state: pending ? 'pending' : fromCache ? 'offline' : 'synced' });
     };
     onStatus({ state: 'connecting' });
-    loadCloud().then(async ({ fs, db, auth, signedIn }) => {
+    // If sync can't start (no signal and nothing cached yet), show the saved copy
+    // and try again as soon as the phone is back online (and every 30 s).
+    let retryTimer = null;
+    const retry = () => { window.removeEventListener('online', retry); clearTimeout(retryTimer); if (!stopped && !live) start(); };
+    const fallBack = (err) => {
+      if (stopped) return;
+      const snap = readSnapshot(id);
+      if (snap && !live) {
+        onData({ ...snap.data, exists: true });
+        onStatus({ state: 'copy', at: snap.at });
+      } else if (!live) {
+        onStatus({ state: 'error', message: `Could not load sync (${err.message}). Are you online?` });
+      }
+      window.addEventListener('online', retry);
+      retryTimer = setTimeout(retry, 30000);
+    };
+    const start = () => loadCloud().then(async ({ fs, db, auth, signedIn }) => {
       // Wait briefly for sign-in so the first read isn't refused; carry on offline.
       await Promise.race([signedIn, new Promise((r) => setTimeout(r, 4000))]);
       if (stopped) return;
@@ -250,8 +287,9 @@ const cloud = {
       unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'files'), (snap) => {
         files = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
       }, (err) => { files = []; send(); onErr(err); }));
-    }).catch((err) => onStatus({ state: 'error', message: `Could not load sync (${err.message}). Are you online?` }));
-    return () => { stopped = true; unsubs.forEach((u) => u()); };
+    }).catch(fallBack);
+    start();
+    return () => { stopped = true; clearTimeout(retryTimer); window.removeEventListener('online', retry); unsubs.forEach((u) => u()); };
   },
   // Writes resolve when the server confirms. Offline they are queued by Firestore,
   // so callers shouldn't wait for them before updating the screen.
