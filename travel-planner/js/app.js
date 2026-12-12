@@ -11,12 +11,12 @@ import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, c
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage } from './files.js';
 import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
-import { extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, dayBrief, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
+import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, dayBrief, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
 import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expandItems, templateItems, progress as packProgress, groupByCategory, resolveWho, packingTripContext } from './packing.js';
 import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
 import * as notify from './notify.js';
 import { tripDestination, travellers, stayCoverage, travelCoverage, isSkiTrip, bookingLinks } from './plan.js';
-import { buildTripContext, CHAT_SYSTEM, PLAN_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, isSavedIdea } from './chat.js';
+import { buildTripContext, CHAT_SYSTEM, PLAN_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, repliesFrom, isSavedIdea } from './chat.js';
 import { sortTodos, todoProgress, dueInfo, hasTodo } from './todos.js';
 import * as voice from './voice.js';
 
@@ -2095,7 +2095,12 @@ function closeSheet() { if (sheet.open) sheet.close(); }
 sheet.addEventListener('click', (e) => {
   if (e.target === sheet || e.target.closest('[data-close]')) closeSheet();
 });
-sheet.addEventListener('close', () => { sheetBody.innerHTML = ''; S.onFiles = null; chatAbort?.abort(); chatAbort = null; chatVoiceOff(); });
+sheet.addEventListener('close', () => {
+  const wasChat = sheetBody.classList.contains('chat-mode');
+  sheetBody.innerHTML = ''; S.onFiles = null; chatAbort?.abort(); chatAbort = null; chatVoiceOff();
+  // The Plan tab's planning card shows how far the chat has got.
+  if (wasChat && parseRoute().name === 'plan') render({ fromData: true });
+});
 
 $('#fab').onclick = () => openAddChooser();
 
@@ -2773,6 +2778,7 @@ const CHAT_STARTERS = [
 
 function planStarters() {
   return [
+    'Help us plan this trip',
     'Suggest a day-by-day plan for the trip',
     'What should we book in advance, and by when?',
     ...(isSkiTrip(S.meta, S.items, S.packing) ? ['Ski lessons, hire and lift passes: what do we need?'] : []),
@@ -2796,8 +2802,8 @@ function planningNotes() {
 }
 
 const CHAT_MODES = {
-  trip: { title: '💬 Ask about this trip', label: 'Ask about this trip', placeholder: 'Ask about your trip…', starters: () => CHAT_STARTERS, system: () => CHAT_SYSTEM, notes: () => '' },
-  plan: { title: '✨ Plan with AI', label: 'Plan with AI', placeholder: 'Ask for ideas or a plan…', starters: planStarters, system: () => PLAN_SYSTEM, notes: () => `\n\n## Planning status\n${planningNotes()}` },
+  trip: { title: '💬 Ask about this trip', label: 'Ask about this trip', placeholder: 'Ask about your trip…', starters: () => CHAT_STARTERS, system: () => CHAT_SYSTEM, notes: () => '', tools: [] },
+  plan: { title: '✨ Plan with AI', label: 'Plan with AI', placeholder: 'Reply, or ask for ideas…', starters: planStarters, system: () => PLAN_SYSTEM, notes: () => `\n\n## Planning status\n${planningNotes()}`, tools: [REPLIES_TOOL] },
 };
 
 /** Short notes from the latest live checks, so the chat can mention them. */
@@ -2815,7 +2821,7 @@ function liveNotes() {
   return notes;
 }
 
-function chatBubble(m, mi) {
+function chatBubble(m, mi, last = false) {
   if (m.role === 'user') return `<li class="msg me"><div class="bubble">${esc(m.text)}</div></li>`;
   const places = (m.places || []).length ? `<div class="places">${m.places.map((p, pi) => `<div class="place-card">
       <span class="idea-icon" aria-hidden="true">${PLACE_ICON[p.category] || '📍'}</span>
@@ -2833,6 +2839,7 @@ function chatBubble(m, mi) {
           : `<button type="button" class="link small" data-chat-todo="${mi}:${ti}">＋ Add to to-do</button>`}</span></span></div>`).join('')}</div>` : '';
   return `<li class="msg bot"><div class="bubble">${m.error ? `<p class="error">${esc(m.text)}</p>` : renderMarkdown(m.text)}
     ${places}${todos}
+    ${last && (m.replies || []).length ? `<div class="quick-replies">${m.replies.map((r) => `<button type="button" class="chip" data-q="${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}
     ${(m.sources || []).length ? `<div class="sources"><span class="muted small">Sources:</span> ${m.sources.map((x) => `<a class="small" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(' · ')}</div>` : ''}</div></li>`;
 }
 
@@ -2896,7 +2903,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
   };
   const draw = () => {
     const msgs = chatLoad();
-    log.innerHTML = msgs.map((m, i) => chatBubble(m, i)).join('');
+    log.innerHTML = msgs.map((m, i) => chatBubble(m, i, i === msgs.length - 1 && m.role === 'assistant')).join('');
     $('#chat-starters').innerHTML = msgs.length ? '' : M.starters().map((t) => `<button type="button" class="chip" data-q="${esc(t)}">${esc(t)}</button>`).join('');
     log.scrollTop = log.scrollHeight;
   };
@@ -2925,6 +2932,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
     }
   });
   $('#chat-starters').onclick = (e) => { const b = e.target.closest('[data-q]'); if (b) send(b.dataset.q); };
+  log.addEventListener('click', (e) => { const b = e.target.closest('.quick-replies [data-q]'); if (b) send(b.dataset.q); });
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chat-form').requestSubmit(); } });
   q.addEventListener('input', () => { q.style.height = 'auto'; q.style.height = `${Math.min(q.scrollHeight, 140)}px`; });
   $('#chat-form').onsubmit = (e) => { e.preventDefault(); send(q.value); };
@@ -2953,6 +2961,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
         context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }) + M.notes(),
         history: before.filter((m) => !m.error).slice(-20).map((m) => ({ role: m.role, text: m.text })),
         question: text,
+        extraTools: M.tools,
         signal: chatAbort.signal,
         onText: (t) => { if (li.isConnected) { $('.bubble', li).innerHTML = renderMarkdown(t); log.scrollTop = log.scrollHeight; } },
       });
@@ -2960,7 +2969,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
       const places = placesFrom(content);
       const todos = todosFrom(content);
       const answer = answerText(content) || (places.length ? 'Here are some ideas:' : todos.length ? 'Here\'s what to add:' : 'Sorry, I don\'t have an answer for that.');
-      chatSave([...msgs, { role: 'assistant', text: answer, sources: sourcesFrom(content), places, todos, at: Date.now() }], mode);
+      chatSave([...msgs, { role: 'assistant', text: answer, sources: sourcesFrom(content), places, todos, replies: repliesFrom(content), at: Date.now() }], mode);
     } catch (err) {
       if (err?.name === 'AbortError' || chatAbort?.signal.aborted) return;
       if (S.trip?.id === tripId) chatSave([...msgs, { role: 'assistant', text: friendlyError(err), error: true, at: Date.now() }], mode);

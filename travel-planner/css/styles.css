@@ -628,3 +628,5 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .plan-ai p { margin: 0; }
 .plan-ai-starters { display: flex; flex-wrap: wrap; gap: 6px; }
 .plan-ai .btn { justify-self: start; }
+.quick-replies { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.quick-replies .chip { background: var(--card); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); font-weight: 600; }

@@ -593,7 +593,15 @@ export const TODOS_TOOL = {
  * `context` is the trip as text. Streams the answer through onText(fullTextSoFar).
  * Resolves the final message content (text blocks carry web citations).
  */
-export async function askTrip(apiKey, { system, context, history, question, onText, signal }) {
+/** Quick replies the traveller can tap next (the planning chat). */
+export const REPLIES_TOOL = {
+  name: 'report_replies',
+  description: 'After your message, offer 2 to 4 short replies the traveller might tap next: answers to a question you asked, or natural next steps. Written as the traveller would say them, each under 40 characters. Call it at most once, at the end.',
+  strict: true,
+  input_schema: obj({ replies: { type: 'array', items: { type: 'string' } } }),
+};
+
+export async function askTrip(apiKey, { system, context, history, question, onText, signal, extraTools = [] }) {
   const client = await makeClient(apiKey);
   const messages = [
     ...history.map((m) => ({ role: m.role, content: m.text })),
@@ -613,7 +621,7 @@ export async function askTrip(apiKey, { system, context, history, question, onTe
         { type: 'text', text: system },
         { type: 'text', text: `# Trip data\n\n${context}`, cache_control: { type: 'ephemeral' } },
       ],
-      tools: [{ ...WEB_SEARCH, max_uses: 3 }, PLACES_TOOL, TODOS_TOOL],
+      tools: [{ ...WEB_SEARCH, max_uses: 3 }, PLACES_TOOL, TODOS_TOOL, ...extraTools],
       tool_choice: { type: 'auto' },
       messages,
     }, { signal });

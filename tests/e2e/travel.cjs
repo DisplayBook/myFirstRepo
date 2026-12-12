@@ -403,7 +403,7 @@ async function main() {
           const n = calls.filter((c) => c.body.stream).length;
           const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
           const asksTodo = /to-?do|still need to/i.test(JSON.stringify(body.messages.at(-1).content));
-          const planning = /trip-planning assistant/.test(JSON.stringify(body.system));
+          const planning = /travel planner chatting/.test(JSON.stringify(body.system));
           const answer = planning ? 'Here is a plan:\n\n- Wed 2 Dec: MoMA, then sunset at the top of Rockefeller Center.'
             : asksTodo ? 'Two things to sort out before you go:'
             : n === 1 ? 'Your hotel booking reference is **HP-778**.\n\n- Check-in from 15:00'
@@ -424,6 +424,9 @@ async function main() {
               + ev('content_block_start', { index: 2, content_block: { type: 'tool_use', id: 'toolu_pt', name: 'report_todos', input: {} } })
               + ev('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ todos: [{ text: 'Book Top of the Rock sunset tickets', due: '2026-11-30', note: 'Sunset slots sell out' }] }) } })
               + ev('content_block_stop', { index: 2 })
+              + ev('content_block_start', { index: 3, content_block: { type: 'tool_use', id: 'toolu_pr', name: 'report_replies', input: {} } })
+              + ev('content_block_delta', { index: 3, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ replies: ['Relaxed pace', 'Kids are 8 and 11', 'Show me restaurants'] }) } })
+              + ev('content_block_stop', { index: 3 })
             : '';
           const toolBlock = planning ? planBlocks : asksTodo
             ? ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_todos', name: 'report_todos', input: {} } })
@@ -1099,7 +1102,8 @@ async function main() {
       const place = page.locator('#chat-log .place-card:not(.todo-card-chat)', { hasText: 'Top of the Rock' });
       await place.waitFor();
       const req = calls.filter((c) => c.body.stream).at(-1).body;
-      assert.match(JSON.stringify(req.system), /trip-planning assistant/);
+      assert.match(JSON.stringify(req.system), /travel planner chatting/);
+      assert.ok(req.tools.some((t) => t.name === 'report_replies'), 'planning chat offers quick replies');
       assert.match(JSON.stringify(req.system), /## Planning status[\s\S]*Destination: New York, USA[\s\S]*Travellers: 3/, 'knows what is still to plan');
       assert.ok(req.tools.some((t) => t.name === 'report_todos') && req.tools.some((t) => t.name === 'report_places'));
       assert.match(await place.getByRole('link', { name: 'Find tickets ↗' }).getAttribute('href'), /getyourguide\.com\/s\/\?q=Top%20of%20the%20Rock%20New%20York/);
@@ -1107,6 +1111,15 @@ async function main() {
       await todo.getByRole('button', { name: /Add to to-do/ }).click();
       await todo.getByText('✓ On the to-do list').waitFor();
       await shot(page, '29-plan-ai');
+      // Quick replies under the latest answer: tap one to carry on the conversation.
+      const replies = page.locator('#chat-log .quick-replies');
+      await replies.getByRole('button', { name: 'Kids are 8 and 11' }).click();
+      await page.locator('#chat-log .msg.me', { hasText: 'Kids are 8 and 11' }).waitFor();
+      await page.locator('#chat-send:not([disabled])').waitFor();
+      assert.equal(await page.locator('#chat-log .quick-replies').count(), 1, 'only under the latest answer');
+      const follow = calls.filter((c) => c.body.stream).at(-1).body;
+      assert.equal(follow.messages.at(-1).content, 'Kids are 8 and 11');
+      assert.equal(follow.messages.length, 3, 'earlier turns sent too');
       await page.locator('#sheet').getByRole('button', { name: 'Close' }).click();
       // The trip chat (💬) keeps its own conversation.
       await page.getByRole('button', { name: 'Ask about this trip' }).click();
@@ -1114,7 +1127,7 @@ async function main() {
       assert.equal(await page.locator('#chat-log .msg').count(), tripChatBefore);
       assert.equal(await page.locator('#chat-log', { hasText: 'Here is a plan' }).count(), 0);
       await page.locator('#sheet').getByRole('button', { name: 'Close' }).click();
-      await page.locator('.plan-ai').getByRole('button', { name: 'Continue planning (1 question)' }).waitFor();
+      await page.locator('.plan-ai').getByRole('button', { name: 'Continue planning (2 questions)' }).waitFor();
     });
 
     await check('layout fits a phone screen (no sideways scroll)', async () => {
