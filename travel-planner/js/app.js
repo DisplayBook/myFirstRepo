@@ -293,8 +293,11 @@ function render({ fromData = false } = {}) {
     default: renderToday(r.arg);
   }
   renderStatus();
-  if (fromData) window.scrollTo(0, keepScroll);
-  else if (!sheet.open) { window.scrollTo(0, 0); }
+  if (name !== 'today' && daySpy) { window.removeEventListener('scroll', daySpy); daySpy = null; }
+  if (fromData) { window.scrollTo(0, keepScroll); if (daySpy) daySpy(); }
+  else if (!sheet.open) {
+    if (name === 'today' && S.viewDay) scrollToDay(S.viewDay); else window.scrollTo(0, 0);
+  }
 }
 
 function loadingOrMissing() {
@@ -466,73 +469,148 @@ function nowPanel(nn, now, today, ag) {
   </section>`;
 }
 
+// ---------- Today: the whole trip, one day after another ----------
+// The day strip stays at the top; it follows the day you're reading as you
+// scroll, and tapping a day glides there. The address (#/today/<day>) and
+// S.viewDay follow along, so new bookings default to the day in view.
+
+const dayLabel = (d, days, today) => `${d === today ? 'Today · ' : ''}${fmtDate(d)}${days.includes(d) ? ` · Day ${days.indexOf(d) + 1} of ${days.length}` : ''}`;
+
+/** One day of the trip: its plans, and for today the Now panel and Now line. */
+function daySection(d, { today, now, nn, days }) {
+  const ag = dayAgenda(S.items, d, bufferPct());
+  const isToday = d === today;
+  const nowKeys = new Set((isToday ? nn?.current || [] : []).map((c) => evKey(c.ev)));
+  const nowLine = `<li class="now-line" aria-label="Now ${esc(t12(timePart(now)))}"><span>Now · ${esc(t12(timePart(now)))}</span></li>`;
+  let lineDone = !isToday;
+  let rows = '';
+  for (const ev of ag.events) {
+    const state = d < today ? 'past' : !isToday ? '' : nowKeys.has(evKey(ev)) ? 'now' : eventSpan(ev)[1] <= now ? 'past' : '';
+    if (!lineDone && ev.at > now) { rows += nowLine; lineDone = true; }
+    rows += eventRow(ev, { live: true, state });
+  }
+  if (!lineDone && ag.events.length) rows += nowLine;
+  const k = briefKey(d);
+  const briefOpen = aiOn() && (liveGet(k) || liveBusy.has(k) || liveErr.has(k));
+  return `<section class="day ${isToday ? 'is-today' : ''} ${d < today ? 'is-past' : ''}" id="day-${d}" data-day="${d}">
+    <h2 class="day-h"><span>${isToday ? '<span class="day-today">Today</span> ' : ''}${esc(fmtDate(d))}</span>${days.includes(d) ? `<span class="muted small">Day ${days.indexOf(d) + 1}</span>` : ''}</h2>
+    ${isToday ? nowPanel(nn, now, today, ag) : ''}
+    ${isToday ? todosDueHtml(today) : ''}
+    ${ag.events.length ? `<ol class="timeline">${rows}</ol>`
+      : `<div class="empty day-empty"><p>Nothing planned for this day.</p>${canEdit() ? `<button type="button" class="btn small ghost" data-add data-add-day="${d}">Add something</button>` : ''}</div>`}
+    ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Settings).</p>` : ''}
+    ${briefOpen ? `<section class="card brief" data-brief-day="${d}">${briefHtml(d)}</section>`
+      : aiOn() ? `<div class="brief-mini" data-brief-day="${d}"><button type="button" class="link small" data-brief>✨ Day summary: weather, tips and ideas</button></div>` : ''}
+  </section>`;
+}
+
 function renderToday(arg) {
   if (loadingOrMissing()) return;
   const span = tripSpan(S.meta, S.items);
   const today = localDate();
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(arg) ? arg : defaultDay(span, today);
-  S.viewDay = day;
   const days = dateRange(span.start, span.end);
-  const ag = dayAgenda(S.items, day, bufferPct());
-  const dayNo = days.indexOf(day) + 1;
+  const focus = /^\d{4}-\d{2}-\d{2}$/.test(arg) ? arg : defaultDay(span, today);
+  // Days shown: the trip, plus a day you asked for outside it.
+  const shown = days.includes(focus) || !focus ? days : [...days, focus].sort();
+  S.viewDay = focus;
+  const now = localDateTime();
+  const nn = shown.includes(today) ? nowAndNext(S.items, now, bufferPct()) : null;
 
   let banner = '';
-  if (span.start && day === span.start && today < span.start) {
+  if (span.start && today < span.start) {
     const n = daysBetween(today, span.start);
-    banner = `<p class="banner">Trip starts in ${n} day${n === 1 ? '' : 's'}. Showing the first day.</p>`;
-  } else if (span.end && day === span.end && today > span.end) {
-    banner = '<p class="banner">This trip is over. Showing the last day.</p>';
+    banner = `<p class="banner">Trip starts in ${n} day${n === 1 ? '' : 's'}.</p>`;
+  } else if (span.end && today > span.end) {
+    banner = '<p class="banner">This trip is over.</p>';
   }
 
-  const isToday = day === today;
-  const now = localDateTime();
-  const nn = isToday ? nowAndNext(S.items, now, bufferPct()) : null;
-  const nowKeys = new Set((nn?.current || []).map((c) => evKey(c.ev)));
-  const next = isToday ? nowPanel(nn, now, today, ag) : '';
-
-
-  // Where you are in the day: a "Now" line before the first plan still to come;
-  // finished plans fade, the current one is highlighted.
-  const nowLine = `<li class="now-line" aria-label="Now ${esc(t12(timePart(now)))}"><span>Now · ${esc(t12(timePart(now)))}</span></li>`;
-  let lineDone = !isToday;
-  let rows = '';
-  ag.events.forEach((ev) => {
-    const state = !isToday ? '' : nowKeys.has(evKey(ev)) ? 'now' : eventSpan(ev)[1] <= now ? 'past' : '';
-    if (!lineDone && ev.at > now) { rows += nowLine; lineDone = true; }
-    rows += eventRow(ev, { live: true, state });
-  });
-  if (!lineDone && ag.events.length) rows += nowLine;
-
-  const strip = days.length > 1 && days.length <= 90 ? `<nav class="daystrip" aria-label="Trip days">${days.map((d, i) => `
-      <a href="#/today/${d}" class="${d === day ? 'sel' : ''} ${d === today ? 'today' : ''}" ${d === day ? 'aria-current="date"' : ''}>
-        <small>${esc(fmtDate(d).split(' ')[0])}</small><b>${Number(d.slice(8))}</b><small>Day ${i + 1}</small></a>`).join('')}</nav>` : '';
+  const strip = shown.length > 1 && shown.length <= 90 ? `<nav class="daystrip" aria-label="Trip days">${shown.map((d) => `
+      <a href="#/today/${d}" data-day="${d}" class="${d === focus ? 'sel' : ''} ${d === today ? 'today' : ''}" ${d === focus ? 'aria-current="date"' : ''}>
+        <small>${esc(fmtDate(d).split(' ')[0])}</small><b>${Number(d.slice(8))}</b><small>${days.includes(d) ? `Day ${days.indexOf(d) + 1}` : '&nbsp;'}</small></a>`).join('')}</nav>` : '';
 
   main.innerHTML = `
-    <div class="dayhead">
-      <a class="iconbtn" href="#/today/${addDays(day, -1)}" aria-label="Previous day">‹</a>
-      <div><h1>${day === today ? 'Today' : esc(fmtDate(day))}</h1>
-        <p class="muted">${day === today ? esc(fmtDate(day, { long: true })) : esc(String(new Date(day).getUTCFullYear()))}${dayNo ? ` · Day ${dayNo} of ${days.length}` : ''}</p></div>
-      <a class="iconbtn" href="#/today/${addDays(day, 1)}" aria-label="Next day">›</a>
+    <div class="today-head">
+      <h1 class="day-label" id="day-label">${esc(dayLabel(focus, days, today))}</h1>
+      ${strip}
     </div>
-    ${strip}
     ${banner}
-    ${next}
-    ${day === today ? todosDueHtml(today) : ''}
-    ${ag.events.length ? tilesToggle({ refresh: true }) : ''}
-    ${ag.events.length ? `<ol class="timeline">${rows}</ol>` : `<div class="empty"><p>Nothing planned for this day.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
-    ${ag.events.some((e) => e.kind === 'drive') ? `<p class="hint muted">Drive times are estimates without live traffic, plus ${bufferPct()}% buffer (change in Settings).</p>` : ''}
-    <section class="card brief" id="brief" data-day="${esc(day)}">${briefHtml(day)}</section>`;
-  centerDayStrip($('.daystrip', main));
+    ${S.items.length ? tilesToggle({ refresh: true }) : ''}
+    ${shown.length ? shown.map((d) => daySection(d, { today, now, nn, days })).join('')
+      : `<div class="empty"><p>Nothing planned yet.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
+    <div class="days-end" aria-hidden="true"></div>`;
+  wireDayScroll(days, today);
+}
+
+let daySpy = null;
+const headerBottom = () => ($('.topbar')?.offsetHeight || 0) + ($('.today-head', main)?.offsetHeight || 0);
+
+/** Scroll so a day's heading sits just under the sticky day strip. */
+function scrollToDay(d, smooth = false) {
+  const sec = $(`#day-${d}`, main);
+  if (!sec) return;
+  const y = sec.getBoundingClientRect().top + window.scrollY - headerBottom() - 6;
+  window.scrollTo({ top: Math.max(0, y), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+/** The day strip follows the day being read; tapping a day glides to it. */
+function wireDayScroll(days, today) {
+  // The day strip sticks just under the app's top bar.
+  const head = $('.today-head', main);
+  if (head) head.style.setProperty('--head-top', `${$('.topbar')?.offsetHeight || 0}px`);
+  const strip = $('.daystrip', main);
+  const label = $('#day-label', main);
+  const select = (d) => {
+    if (!d) return;
+    S.viewDay = d;
+    if (label) label.textContent = dayLabel(d, days, today);
+    if (strip) {
+      const cur = $('a.sel', strip);
+      if (cur?.dataset.day !== d) {
+        cur?.classList.remove('sel'); cur?.removeAttribute('aria-current');
+        const next = $(`a[data-day="${d}"]`, strip);
+        next?.classList.add('sel'); next?.setAttribute('aria-current', 'date');
+        centerDayStrip(strip, { smooth: true });
+      }
+    }
+    const hash = `#/today/${d}`;
+    if (location.hash !== hash) history.replaceState(null, '', `${location.pathname}${location.search}${hash}`);
+  };
+  const spy = () => {
+    if ((parseRoute().name || 'today') !== 'today') return;
+    const sections = $$('.day', main);
+    if (!sections.length) return;
+    const line = headerBottom() + 12;
+    let cur = sections[0];
+    for (const sec of sections) { if (sec.getBoundingClientRect().top <= line) cur = sec; else break; }
+    select(cur.dataset.day);
+  };
+  if (daySpy) window.removeEventListener('scroll', daySpy);
+  let ticking = false;
+  daySpy = () => { if (!ticking) { ticking = true; requestAnimationFrame(() => { ticking = false; spy(); }); } };
+  window.addEventListener('scroll', daySpy, { passive: true });
+  if (strip) {
+    centerDayStrip(strip);
+    strip.onclick = (e) => {
+      const a = e.target.closest('a[data-day]');
+      if (!a) return;
+      e.preventDefault();
+      scrollToDay(a.dataset.day, true);
+      select(a.dataset.day);
+    };
+  }
 }
 
 /** Keep the selected day in view in the day strip (centred), and let a mouse wheel scroll it sideways. */
-function centerDayStrip(strip) {
+function centerDayStrip(strip, { smooth = false } = {}) {
   if (!strip) return;
   const sel = $('a.sel', strip);
   if (sel) {
     const offset = sel.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-    strip.scrollLeft = Math.max(0, strip.scrollLeft + offset - (strip.clientWidth - sel.offsetWidth) / 2);
+    const left = Math.max(0, strip.scrollLeft + offset - (strip.clientWidth - sel.offsetWidth) / 2);
+    if (smooth && strip.scrollTo) strip.scrollTo({ left, behavior: 'smooth' }); else strip.scrollLeft = left;
   }
+  if (strip.dataset.wheel) return;
+  strip.dataset.wheel = '1';
   strip.addEventListener('wheel', (e) => {
     if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || strip.scrollWidth <= strip.clientWidth) return;
     const max = strip.scrollWidth - strip.clientWidth;
@@ -789,7 +867,10 @@ async function runBrief(day) {
   const k = briefKey(day);
   if (liveBusy.has(k) || !aiOn()) return;
   liveBusy.add(k); liveErr.delete(k);
-  const paint = () => { const el = $('#brief'); if (el && el.dataset.day === day) el.innerHTML = briefHtml(day); };
+  const paint = () => {
+    const el = $(`[data-brief-day="${day}"]`, main);
+    if (el) { el.className = 'card brief'; el.innerHTML = briefHtml(day); }
+  };
   paint();
   try {
     liveSet(k, await dayBrief(await aiAuth(), dayContext(day)));
@@ -1783,7 +1864,8 @@ main.addEventListener('click', (e) => {
   if (open) { openTrip(open.dataset.open, open.dataset.kind); go('#/today'); return; }
   const edit = e.target.closest('[data-edit]');
   if (edit) { const it = S.items.find((i) => i.id === edit.dataset.edit); if (it) openItemForm(it.type, it); return; }
-  if (e.target.closest('[data-add]')) { openAddChooser(); return; }
+  const addBtn = e.target.closest('[data-add]');
+  if (addBtn) { if (addBtn.dataset.addDay) S.viewDay = addBtn.dataset.addDay; openAddChooser(); return; }
   const ex = e.target.closest('[data-expand]');
   if (ex) {
     const k = ex.dataset.expand;
@@ -1834,12 +1916,13 @@ main.addEventListener('click', (e) => {
   }
   const lc = e.target.closest('[data-live-check]');
   if (lc) { checkLive(lc.dataset.liveCheck, lc.dataset.item); return; }
-  if (e.target.closest('[data-brief]')) { runBrief(S.viewDay); return; }
+  const briefDay = e.target.closest('[data-brief-day]')?.dataset.briefDay || S.viewDay;
+  if (e.target.closest('[data-brief]')) { runBrief(briefDay); return; }
   const idea = e.target.closest('[data-idea]');
-  if (idea) { addIdea(S.viewDay, Number(idea.dataset.idea)); return; }
+  if (idea) { addIdea(briefDay, Number(idea.dataset.idea)); return; }
   const ideaSave = e.target.closest('[data-idea-save]');
   if (ideaSave) {
-    const x = liveGet(briefKey(S.viewDay))?.data?.suggestions?.[Number(ideaSave.dataset.ideaSave)];
+    const x = liveGet(briefKey(briefDay))?.data?.suggestions?.[Number(ideaSave.dataset.ideaSave)];
     if (x) saveIdea(x, 'summary');
     return;
   }
@@ -2890,13 +2973,13 @@ function start() {
 // Keep Today's "Now" up to date: re-draw when the minute changes, unless the
 // screen was just touched (so taps, swipes and typing are never interrupted).
 let lastTouch = 0;
-for (const ev of ['pointerdown', 'keydown', 'touchstart', 'focusin']) window.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true, capture: true });
+for (const ev of ['pointerdown', 'keydown', 'touchstart', 'focusin', 'scroll', 'wheel']) window.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true, capture: true });
 let lastMinute = localDateTime();
 setInterval(() => {
   const m = localDateTime();
   if (m === lastMinute) return;
   if (document.visibilityState !== 'visible' || sheet.open || swipe || pull || refreshing || Date.now() - lastTouch < 15000) return;
-  if ((parseRoute().name || 'today') !== 'today' || !S.trip || S.viewDay !== localDate()) { lastMinute = m; return; }
+  if ((parseRoute().name || 'today') !== 'today' || !S.trip || !$(`#day-${localDate()}`, main)) { lastMinute = m; return; }
   lastMinute = m;
   render({ fromData: true });
 }, 10000);

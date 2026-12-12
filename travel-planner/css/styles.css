@@ -591,3 +591,17 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .ev:has(.ev-less) .ev-go, .ev:has(.ev-less) .live { border-radius: 0; }
 .ev.swipe-anim > .ev-less { transition: transform .2s ease; }
 .timeline.compact .ev-notes-more { display: none; }
+
+/* ---------- Today: all days, one after another ---------- */
+.today-head { position: sticky; top: var(--head-top, 0px); z-index: 15; background: var(--bg); margin: 0 -16px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); }
+.today-head .day-label { font-size: .85rem; font-weight: 600; color: var(--muted); margin: 2px 0 0; text-align: center; }
+.today-head .daystrip { padding-top: 8px; padding-bottom: 8px; }
+.day { padding: 4px 0 10px; }
+.day + .day { border-top: 1px solid var(--line); }
+.day-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 1.05rem; margin: 14px 0 6px; }
+.day-today { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; vertical-align: 2px; }
+.day.is-past .day-h { color: var(--muted); }
+.day-empty { padding: 10px 0; margin: 0; }
+.day-empty p { margin: 0 0 8px; }
+.brief-mini { margin: 4px 0 6px; }
+.days-end { height: 45vh; }
