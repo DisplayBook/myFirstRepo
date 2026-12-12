@@ -644,10 +644,6 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .sos-country { display: block; margin-top: 12px; }
 .sos-line { margin: 6px 0 10px; }
 .safety h3, .ess-card h3 { font-size: .95rem; margin: 12px 0 4px; }
-.safety-level { padding: 8px 12px; border-radius: 10px; background: var(--chip); }
-.safety-level.ok { color: var(--ok); }
-.safety-level.warn { color: var(--warn); background: var(--warn-bg); }
-.safety-level.bad { color: var(--bad); background: var(--warn-bg); }
 .safety-list { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
 .safety-links { margin-top: 10px; }
 .ess-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; }
@@ -656,3 +652,20 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .ess-body { flex: 1; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .ess-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; user-select: all; -webkit-user-select: all; }
 .ess-notes { white-space: pre-line; }
+
+/* Collapsible travel advice */
+details.safety > summary { list-style: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; cursor: pointer; }
+details.safety > summary::-webkit-details-marker { display: none; }
+details.safety > summary h2 { margin: 0; }
+details.safety > summary .chev { margin-left: auto; transition: transform .15s; font-size: 1.2rem; color: var(--muted); }
+details.safety[open] > summary .chev { transform: rotate(180deg); }
+details.safety[open] > summary { margin-bottom: 10px; }
+.safety-badge { padding: 3px 10px; border-radius: 999px; background: var(--chip); font-size: .85rem; font-weight: 600; }
+.safety-badge.ok { color: var(--ok); }
+.safety-badge.warn { color: var(--warn); background: var(--warn-bg); }
+.safety-badge.bad { color: var(--bad); background: var(--warn-bg); }
+/* Document photos */
+.doc-add { margin-top: 6px; }
+.ess-thumbs { display: flex; gap: 6px; margin-top: 4px; }
+.ess-thumb { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; width: 64px; height: 48px; background: var(--bg); cursor: pointer; }
+.ess-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }

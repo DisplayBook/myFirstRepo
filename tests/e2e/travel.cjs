@@ -204,7 +204,7 @@ async function main() {
       await add('Activity');
       await page.getByLabel('What').fill('Broadway show');
       await page.getByLabel('Starts').fill('2026-12-02T19:30');
-      await page.locator('#docs input[type=file]').setInputFiles([
+      await page.locator('#docs input[type=file]:not([data-camera])').setInputFiles([
         { name: 'tickets.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 fake ticket') },
         { name: 'seat-map.png', mimeType: 'image/png', buffer: PNG },
       ]);
@@ -219,7 +219,7 @@ async function main() {
       await page.locator('.doc-view img').waitFor();
       assert.match(await page.locator('.doc-view a', { hasText: 'Open' }).getAttribute('href'), /^blob:/);
       await shot(page, '03b-docs');
-      await page.locator('#docs input[type=file]').setInputFiles({ name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('paid') });
+      await page.locator('#docs input[type=file]:not([data-camera])').setInputFiles({ name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('paid') });
       await page.locator('#docs').getByText('receipt.txt').waitFor();
       page.once('dialog', (d) => d.accept());
       await page.getByRole('button', { name: 'Remove tickets.pdf' }).click();
@@ -229,7 +229,7 @@ async function main() {
       await ev.getByText('📎 2 documents').waitFor();
       // Files over the limit are refused.
       await ev.click();
-      await page.locator('#docs input[type=file]').setInputFiles({ name: 'huge.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(11 * 1024 * 1024) });
+      await page.locator('#docs input[type=file]:not([data-camera])').setInputFiles({ name: 'huge.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(11 * 1024 * 1024) });
       await page.getByText(/The limit is 10 MB/).waitFor();
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
     });
@@ -1137,19 +1137,38 @@ async function main() {
       assert.match(JSON.stringify(req.messages), /New York/);
       assert.match(JSON.stringify(req.messages), /FCDO|Foreign Office|State Department|official/);
       assert.equal(await page.locator('#safety-advice a[href="https://www.gov.uk/foreign-travel-advice/usa"]').count() >= 1, true);
+      // The advice tile folds away to its level, and stays folded.
+      const advice = page.locator('#safety-advice');
+      await advice.locator('summary .safety-badge', { hasText: 'Take extra care' }).waitFor();
+      await advice.locator('summary').click();
+      await page.getByText('You need an ESTA before you travel.').waitFor({ state: 'hidden' });
+      await page.reload();
+      await advice.locator('summary .safety-badge').waitFor();
+      assert.equal(await advice.evaluate((d) => d.open), false, 'still folded after a reload');
+      await advice.locator('summary').click();
+      await page.getByText('You need an ESTA before you travel.').waitFor();
       // Travel insurance with a policy number, a phone and an attached PDF.
       await page.getByRole('button', { name: '＋ Travel insurance' }).click();
       await page.getByLabel('Name').fill('Allianz Travel');
       await page.getByLabel('Policy number').fill('POL-778899');
       await page.getByLabel('24-hour emergency line').fill('+44 (0)20 7946 0000');
-      await page.locator('#ess-docs-box input[type=file]').setInputFiles({ name: 'policy.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 policy') });
+      // "Take photo" comes first and opens the camera on a phone.
+      const cam = page.locator('#ess-docs-box input[data-camera]');
+      assert.equal(await cam.getAttribute('capture'), 'environment');
+      assert.equal(await cam.getAttribute('accept'), 'image/*');
+      await page.locator('#ess-docs-box').getByText('Attach the policy document, or take a photo of the certificate.').waitFor();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+      await cam.setInputFiles({ name: 'image.jpg', mimeType: 'image/png', buffer: png });
+      await page.locator('#ess-docs-box').getByText('Allianz Travel 2026-12-02.jpg').waitFor();
+      await page.locator('#ess-docs-box input[type=file]:not([data-camera])').setInputFiles({ name: 'policy.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 policy') });
       await page.locator('#ess-docs-box').getByText('policy.pdf').waitFor();
       await page.locator('#ess-form').getByRole('button', { name: 'Save' }).click();
       await page.locator('#sheet').waitFor({ state: 'hidden' });
       const ins = page.locator('#ess-docs .ess', { hasText: 'Allianz Travel' });
       await ins.getByText('POL-778899').waitFor();
       assert.equal(await ins.getByRole('link', { name: /7946/ }).getAttribute('href'), 'tel:+442079460000');
-      await ins.getByText('📎 1 attached').waitFor();
+      await ins.getByText('📎 2 attached').waitFor();
+      await ins.locator('.ess-thumb img').waitFor();
       assert.equal(await page.getByRole('button', { name: '＋ Travel insurance' }).count(), 0, 'offered only until there is one');
       // A contact.
       await page.getByRole('button', { name: '＋ Add contact' }).click();
@@ -1179,7 +1198,8 @@ async function main() {
       // Kept after a reload, and the insurance document is listed in Settings.
       await page.reload();
       await page.goto(`${BASE}#/trip`);
-      await page.locator('#all-docs').getByText('Allianz Travel').waitFor();
+      await page.locator('#all-docs h3', { hasText: 'Allianz Travel' }).waitFor();
+      await page.locator('#all-docs').getByText('Allianz Travel 2026-12-02.jpg').waitFor();
     });
 
     await check('offline: the AI chat says so plainly and takes no questions', async () => {
