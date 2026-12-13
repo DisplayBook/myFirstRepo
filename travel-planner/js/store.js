@@ -242,6 +242,10 @@ const cloud = {
       onStatus({ state: pending ? 'pending' : fromCache ? 'offline' : 'synced' });
     };
     onStatus({ state: 'connecting' });
+    // Show the copy kept on this phone straight away; the live data replaces it as
+    // soon as sync has started (usually a second or two).
+    const early = readSnapshot(id);
+    if (early?.data) queueMicrotask(() => { if (!stopped && !live) onData({ ...early.data, exists: true }); });
     // If sync can't start (no signal and nothing cached yet), show the saved copy
     // and try again as soon as the phone is back online (and every 30 s).
     let retryTimer = null;

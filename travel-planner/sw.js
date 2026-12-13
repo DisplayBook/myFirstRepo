@@ -1,7 +1,7 @@
 // Trip Planner service worker: offline cache for the app shell. Bump VERSION after changing files.
 // Trip data is not handled here: shared trips are cached by Firestore itself,
 // device-only trips live in localStorage.
-const VERSION = 'trips-v1.55.0';
+const VERSION = 'trips-v1.56.0';
 const SHELL = [
   './',
   './index.html',
@@ -94,17 +94,24 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.origin !== self.location.origin) return;
 
-  // App files: network first, always checking with the server (not the 10-minute
-  // HTTP cache) so every file comes from the same version. Cache when offline.
-  const fresh = req.mode === 'navigate'
-    ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
-    : fetch(new Request(req, { cache: 'no-cache' }));
-  event.respondWith(
-    fresh.then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
+  // App files: straight from the phone, so the app opens instantly even with a weak
+  // signal. Each version's files are downloaded together when it installs, so they
+  // always match; the page checks for a new version on every start (sw.js is never
+  // cached) and switches to it once it's ready. Anything not stored yet comes from
+  // the network (and is kept for next time).
+  event.respondWith((async () => {
+    const cache = await caches.open(VERSION);
+    const hit = await cache.match(req, { ignoreSearch: true })
+      || (req.mode === 'navigate' ? await cache.match('./index.html') || await cache.match('./') : null);
+    if (hit) return hit;
+    try {
+      const res = await fetch(new Request(req, { cache: 'no-cache' }));
+      if (res.ok && req.mode !== 'navigate') cache.put(req, res.clone());
       return res;
-    }).catch(() => caches.open(VERSION).then((c) => c.match(req, { ignoreSearch: true })).then((r) => r || caches.match('./index.html'))),
-  );
+    } catch (err) {
+      return (await caches.match('./index.html')) || Response.error();
+    }
+  })());
 });
 
 // ---------- reminders (push notifications from the trip server) ----------

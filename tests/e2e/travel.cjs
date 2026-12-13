@@ -1092,6 +1092,7 @@ async function main() {
       await page.locator('.plan-to-today').getByRole('link', { name: 'Today' }).waitFor();
       // Rows stay as you left them.
       await sec('Where you\'re staying').locator('summary').click();
+      await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('tp:planopen:') && /"stay":false/.test(localStorage.getItem(k))));
       await page.reload();
       await sec('Eating out').waitFor();
       assert.equal(await isOpen('Eating out'), true, 'still open after a reload');
@@ -1164,6 +1165,7 @@ async function main() {
       await advice.locator('summary .safety-badge', { hasText: 'Take extra care' }).waitFor();
       await advice.locator('summary').click();
       await page.getByText('You need an ESTA before you travel.').waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => localStorage.getItem('tp:adviceOpen') === '0');
       await page.reload();
       await advice.locator('summary .safety-badge').waitFor();
       assert.equal(await advice.evaluate((d) => d.open), false, 'still folded after a reload');
