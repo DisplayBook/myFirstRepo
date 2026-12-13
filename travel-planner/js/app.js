@@ -3454,13 +3454,23 @@ navigator.serviceWorker?.addEventListener?.('message', (e) => {
 if ('serviceWorker' in navigator && location.protocol !== 'file:' && !navigator.webdriver) {
   // Check for a new version on every launch, bypassing the HTTP cache.
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
-  // When a new version takes over, reload once so the page and its code match.
+  // When a new version takes over, reload once so the page and its code match:
+  // straight away if you're not in the middle of something, else when you next
+  // leave the app or stop for a moment.
   if (navigator.serviceWorker.controller) {
     let reloaded = false;
+    const reloadSoon = () => {
+      if (reloaded) return;
+      if (document.visibilityState === 'hidden' || (!sheet.open && Date.now() - lastTouch > 5000)) {
+        reloaded = true;
+        location.reload();
+        return;
+      }
+      setTimeout(reloadSoon, 3000);
+    };
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloaded || sheet.open) return;
-      reloaded = true;
-      location.reload();
+      reloadSoon();
+      document.addEventListener('visibilitychange', reloadSoon);
     });
   }
 }
