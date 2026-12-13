@@ -669,3 +669,12 @@ details.safety[open] > summary { margin-bottom: 10px; }
 .ess-thumbs { display: flex; gap: 6px; margin-top: 4px; }
 .ess-thumb { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; width: 64px; height: 48px; background: var(--bg); cursor: pointer; }
 .ess-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* Countdown to the trip */
+.countdown { background: linear-gradient(135deg, var(--accent, #1f6feb), #6a4cd8); color: #fff; border-radius: 16px; padding: 14px 16px 12px; text-align: center; margin-bottom: 12px; }
+.cd-label { margin: 0 0 8px; font-weight: 600; opacity: .95; }
+.cd-units { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cd-unit { background: rgba(255, 255, 255, .16); border-radius: 12px; padding: 8px 2px 6px; display: grid; }
+.cd-unit b { font-size: 1.9rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.cd-unit small { font-size: .75rem; opacity: .9; text-transform: uppercase; letter-spacing: .04em; }
+.cd-sub { margin: 10px 0 0; opacity: .95; }

@@ -1233,6 +1233,14 @@ async function main() {
       await shot(page, '31-new-trip-people');
       await page.getByRole('button', { name: 'Create trip' }).click();
       await page.locator('#day-2026-12-19').waitFor();
+      // A live countdown to the trip (2 Dec 09:00 → 19 Dec 00:00, no bookings yet).
+      const cd = page.locator('.countdown');
+      await cd.getByText('Ski week starts in').waitFor();
+      assert.equal(await cd.locator('[data-u=d]').textContent(), '16');
+      assert.equal(await cd.locator('[data-l=d]').textContent(), 'days');
+      assert.equal(await cd.locator('[data-u=h]').textContent(), '15');
+      assert.match(await cd.locator('[data-u=s]').textContent(), /^\d\d$/);
+      await shot(page, '34-countdown');
       await page.goto(`${BASE}#/packing`);
       for (const n of ['Alex', 'Sam', 'Ella']) await page.locator('.pk-people').getByRole('button', { name: new RegExp(`^${n}`) }).waitFor();
       await page.goto(`${BASE}#/todo`);

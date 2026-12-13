@@ -2,7 +2,7 @@
 import {
   TYPES, TYPE_GROUPS, shapeOf, uid, isTripId, datePart, timePart, addDays, daysBetween, dateRange, localDate, localDateTime,
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
-  haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, driveMinutes, itemEnd, validateItem,
+  haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, countdownTarget, splitDuration, driveMinutes, itemEnd, validateItem,
   cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule, bendLine, placesOffMap,
 } from './logic.js';
 import * as store from './store.js';
@@ -310,7 +310,8 @@ function render({ fromData = false } = {}) {
   if (name !== 'today' && daySpy) { window.removeEventListener('scroll', daySpy); daySpy = null; }
   if (fromData) { window.scrollTo(0, keepScroll); if (daySpy) daySpy(); }
   else if (!sheet.open) {
-    if (name === 'today' && S.viewDay) scrollToDay(S.viewDay); else window.scrollTo(0, 0);
+    // Before the trip, Today opens at the top so the countdown is the first thing you see.
+    if (name === 'today' && S.viewDay && !(!r.arg && $('.countdown', main))) scrollToDay(S.viewDay); else window.scrollTo(0, 0);
   }
 }
 
@@ -515,6 +516,37 @@ function daySection(d, { today, now, nn, days }) {
   </section>`;
 }
 
+// ---------- countdown to the trip ----------
+
+const CD_UNITS = [['d', 'day', 'days'], ['h', 'hour', 'hours'], ['m', 'min', 'mins'], ['s', 'sec', 'secs']];
+const cdValue = (u, v) => (u === 'd' ? String(v) : String(v).padStart(2, '0'));
+function countdownHtml({ at, item }) {
+  const t = TYPES[item?.type];
+  const parts = splitDuration(new Date(at).getTime() - Date.now());
+  const what = item ? `${t?.icon || '📌'} ${esc(itemTitle(item))} · ${esc(fmtDate(datePart(at)))}, ${esc(timePart(at))}` : `${esc(fmtDate(datePart(at)))}`;
+  return `<section class="countdown" data-countdown="${esc(at)}" role="timer" aria-live="off">
+    <p class="cd-label">${esc(S.meta.name || 'Your trip')} starts in</p>
+    <div class="cd-units">${CD_UNITS.map(([u, one, many]) => `<span class="cd-unit"><b data-u="${u}">${cdValue(u, parts[u])}</b><small data-l="${u}">${parts[u] === 1 ? one : many}</small></span>`).join('')}</div>
+    <p class="cd-sub small">${what}</p>
+  </section>`;
+}
+/** Update the numbers in place every second (no re-render). */
+function tickCountdown() {
+  const box = $('[data-countdown]', main);
+  if (!box) return;
+  const left = new Date(box.dataset.countdown).getTime() - Date.now();
+  if (left <= 0) { render({ fromData: true }); return; }
+  const parts = splitDuration(left);
+  for (const [u, one, many] of CD_UNITS) {
+    const b = $(`[data-u="${u}"]`, box);
+    const v = cdValue(u, parts[u]);
+    if (b.textContent !== v) b.textContent = v;
+    $(`[data-l="${u}"]`, box).textContent = parts[u] === 1 ? one : many;
+  }
+  box.setAttribute('aria-label', `${parts.d} days, ${parts.h} hours, ${parts.m} minutes to go`);
+}
+setInterval(tickCountdown, 1000);
+
 function renderToday(arg) {
   if (loadingOrMissing()) return;
   const span = tripSpan(S.meta, S.items);
@@ -528,7 +560,10 @@ function renderToday(arg) {
   const nn = shown.includes(today) ? nowAndNext(S.items, now, bufferPct()) : null;
 
   let banner = '';
-  if (span.start && today < span.start) {
+  const cd = span.start && today <= span.start ? countdownTarget(S.meta, S.items) : null;
+  if (cd && new Date(cd.at).getTime() > Date.now()) {
+    banner = countdownHtml(cd);
+  } else if (span.start && today < span.start) {
     const n = daysBetween(today, span.start);
     banner = `<p class="banner">Trip starts in ${n} day${n === 1 ? '' : 's'}.</p>`;
   } else if (span.end && today > span.end) {

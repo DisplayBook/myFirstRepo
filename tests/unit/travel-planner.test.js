@@ -733,3 +733,17 @@ test('quick place picks: duplicates merged, the right kind first, a few only', a
   assert.ok(!/LGW|LYS/.test(stay[0].name), 'not an airport first when adding a hotel');
   assert.equal(all.find((p) => /RIDGE/.test(p.name)).gid, 'ChIJridge', 'keeps the Google place id');
 });
+
+import { countdownTarget, splitDuration } from '../../travel-planner/js/logic.js';
+
+test('countdown: counts to the first timed booking, else the first day', () => {
+  const meta = { start: '2026-12-19', end: '2026-12-26' };
+  const flight = { id: 'f', type: 'flight', start: '2026-12-19T07:20', end: '2026-12-19T10:25' };
+  const hotel = { id: 'h', type: 'hotel', start: '2026-12-19T16:00', end: '2026-12-24T10:00' };
+  assert.equal(countdownTarget(meta, [hotel, flight]).at, '2026-12-19T07:20');
+  assert.equal(countdownTarget(meta, [hotel, flight]).item.id, 'f');
+  assert.deepEqual(countdownTarget(meta, []), { at: '2026-12-19T00:00', item: null });
+  assert.equal(countdownTarget({}, []), null);
+  assert.deepEqual(splitDuration(((6 * 24 + 22) * 3600 + 20 * 60 + 5) * 1000 + 999), { d: 6, h: 22, m: 20, s: 5 });
+  assert.deepEqual(splitDuration(-5), { d: 0, h: 0, m: 0, s: 0 });
+});
