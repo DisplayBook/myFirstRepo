@@ -678,3 +678,30 @@ details.safety[open] > summary { margin-bottom: 10px; }
 .cd-unit b { font-size: 1.9rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .cd-unit small { font-size: .75rem; opacity: .9; text-transform: uppercase; letter-spacing: .04em; }
 .cd-sub { margin: 10px 0 0; opacity: .95; }
+
+/* Plan: tidier layout */
+.plan-lists { grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 4px; }
+.plan-lists .pack-card { margin: 0; padding: 12px; align-items: flex-start; flex-direction: column; gap: 6px; min-height: 84px; }
+.plan-lists .pack-card .chev { display: none; }
+.plan-lists .pack-card-title { gap: 4px; flex: 0 0 auto; align-content: start; width: 100%; }
+.plan-lists .pack-card-title .small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.plan-lists .small-meter { width: 100%; }
+.plan-ai-starters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px; }
+.plan-ai-starters::-webkit-scrollbar { display: none; }
+.plan-ai-starters .chip { flex: 0 0 auto; }
+.plan-checklist { padding: 4px 16px; }
+details.plan-sec { display: block; border-bottom: 1px solid var(--line); }
+details.plan-sec:last-child { border-bottom: 0; }
+details.plan-sec > summary { list-style: none; cursor: pointer; padding: 14px 0; align-items: center; }
+details.plan-sec > summary::-webkit-details-marker { display: none; }
+.plan-sec-t { flex: 1; min-width: 0; font-weight: 700; }
+.plan-sec-h .chev { color: var(--muted); transition: transform .15s; font-size: 1.1rem; }
+details.plan-sec[open] .plan-sec-h .chev { transform: rotate(180deg); }
+.plan-none { color: var(--muted); font-size: .85rem; font-weight: 400; white-space: nowrap; }
+.plan-sec-body { display: grid; gap: 8px; padding: 0 0 14px; }
+.plan-list li { flex-wrap: nowrap; justify-content: space-between; gap: 10px; }
+.plan-booked { display: flex; gap: 4px; min-width: 0; flex: 1; }
+.plan-booked-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-when { white-space: nowrap; flex: 0 0 auto; }
+.plan-sec-body { grid-template-columns: minmax(0, 1fr); }
+.plan-list, .plan-list li { min-width: 0; }
