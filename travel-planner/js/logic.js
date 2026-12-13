@@ -681,6 +681,28 @@ export function tripSpan(meta = {}, items = []) {
   return { start, end };
 }
 
+/**
+ * What the countdown counts to: the first booking with a time (e.g. the
+ * outbound flight), else midnight at the start of the first day.
+ * Returns { at: 'YYYY-MM-DDTHH:MM', item } or null.
+ */
+export function countdownTarget(meta = {}, items = []) {
+  const span = tripSpan(meta, items);
+  if (!span.start) return null;
+  const first = items.filter((i) => /T\d{2}:\d{2}/.test(i.start || '') && datePart(i.start) >= span.start)
+    .sort((a, b) => a.start.localeCompare(b.start))[0];
+  return first ? { at: first.start.slice(0, 16), item: first } : { at: `${span.start}T00:00`, item: null };
+}
+
+/** Milliseconds split into whole days, hours, minutes and seconds (never negative). */
+export function splitDuration(ms) {
+  let t = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(t / 86400); t -= d * 86400;
+  const h = Math.floor(t / 3600); t -= h * 3600;
+  const m = Math.floor(t / 60);
+  return { d, h, m, s: t - m * 60 };
+}
+
 /** The day to show on "Today": today if within the trip, else the nearest trip day. */
 export function defaultDay(span, today) {
   if (!span.start) return today;
