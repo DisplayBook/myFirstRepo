@@ -894,7 +894,7 @@ function ideasCard() {
   const n = ideasList().length;
   return `<a class="card pack-card ideas-link" href="#/ideas">
     <span class="pack-card-title"><strong>💡 Ideas</strong>
-      <span class="muted small">${n ? `${n} saved` : 'Restaurants, activities and places you might do'}</span></span>
+      <span class="muted small">${n ? `${n} saved` : 'Places you might go'}</span></span>
     <span aria-hidden="true" class="chev">›</span></a>`;
 }
 
@@ -969,7 +969,7 @@ function todoCard() {
   const due = S.todos.filter((t) => !t.done && t.due && t.due <= today).length;
   return `<a class="card pack-card todo-card" href="#/todo">
     <span class="pack-card-title"><strong>✅ To do</strong>
-      <span class="muted small">${pr.total ? `${pr.done} of ${pr.total} done${due ? ` · <span class="warn-text">${due} due</span>` : ''}` : 'Things to book, buy or sort out before you go'}</span></span>
+      <span class="muted small">${pr.total ? `${pr.done} of ${pr.total} done${due ? ` · <span class="warn-text">${due} due</span>` : ''}` : 'Things to sort out'}</span></span>
     ${pr.total ? `<span class="meter small-meter"><span style="width:${Math.round((pr.done / pr.total) * 100)}%"></span></span>` : ''}
     <span aria-hidden="true" class="chev">›</span></a>`;
 }
@@ -1095,8 +1095,8 @@ function safetyCard() {
   const c = EMERGENCY[tripCountry(S.meta, S.items)];
   const bits = [c && `Emergency ${c.main}`, docs && `${docs} document${docs === 1 ? '' : 's'}`].filter(Boolean);
   return `<a class="card pack-card safety-link" href="#/safety">
-    <span class="pack-card-title"><strong>🛟 Safety &amp; documents</strong>
-      <span class="muted small">${bits.length ? esc(bits.join(' · ')) : 'Insurance, emergency numbers and travel advice'}</span></span>
+    <span class="pack-card-title"><strong>🛟 Safety &amp; docs</strong>
+      <span class="muted small">${bits.length ? esc(bits.join(' · ')) : 'Insurance &amp; emergency numbers'}</span></span>
     <span aria-hidden="true" class="chev">›</span></a>`;
 }
 
@@ -1333,7 +1333,7 @@ function packingCard() {
   const pr = packProgress(items);
   return `<a class="card pack-card" href="#/packing">
     <span class="pack-card-title"><strong>🎒 Packing list</strong>
-      <span class="muted small">${pr.total ? `${pr.done} of ${pr.total} packed` : 'Make a list of what everyone needs to take'}</span></span>
+      <span class="muted small">${pr.total ? `${pr.done} of ${pr.total} packed` : 'Who takes what'}</span></span>
     ${pr.total ? `<span class="meter small-meter"><span style="width:${Math.round((pr.done / pr.total) * 100)}%"></span></span>` : ''}
     <span aria-hidden="true" class="chev">›</span></a>`;
 }
@@ -1481,21 +1481,54 @@ async function openPackSuggest() {
 // ---------- Plan: plan the trip (what's booked, what's missing, where to book) ----------
 
 const linkRow = (links) => (links.length ? `<div class="plan-links">${links.map((l) => `<a class="chip plan-link" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : '');
-const bookedRow = (it, extra = '') => `<li><button type="button" class="link plan-booked" data-edit="${esc(it.id)}">${TYPES[it.type].icon} ${esc(itemTitle(it))}</button>
-  <span class="muted small">${esc([it.start && fmtDate(datePart(it.start)), extra].filter(Boolean).join(' · '))}</span></li>`;
+/** "London Gatwick (LGW)" → "LGW"; otherwise the short place name. */
+const placeCode = (p) => (/\(([A-Z]{3})\)/.exec(p?.name || '') || [])[1] || shortName(p);
+/** The booking's usual title, with airport codes instead of long airport names. */
+const bookedTitle = (it) => (it.from?.name && it.to?.name
+  ? itemTitle(it).replace(`${shortName(it.from)} → ${shortName(it.to)}`, `${placeCode(it.from)} → ${placeCode(it.to)}`)
+  : itemTitle(it));
+/** "19 Dec", or "19–26 Dec" / "30 Dec – 2 Jan" for a stay or hire. */
+function shortWhen(it, range) {
+  const day = (d) => fmtDate(d).split(' ').slice(1).join(' ');
+  const a = datePart(it.start);
+  const b = range ? datePart(it.end) : '';
+  if (!a) return '';
+  if (!b || b === a) return day(a);
+  return a.slice(0, 7) === b.slice(0, 7) ? `${Number(a.slice(8))}–${day(b)}` : `${day(a)} – ${day(b)}`;
+}
+const bookedRow = (it, extra = '', range = false) => `<li><button type="button" class="link plan-booked" data-edit="${esc(it.id)}"><span aria-hidden="true">${TYPES[it.type].icon}</span> <span class="plan-booked-t">${esc(bookedTitle(it))}</span></button>
+  <span class="muted small plan-when">${esc([shortWhen(it, range), extra].filter(Boolean).join(' · '))}</span></li>`;
 
-function planSection({ icon, title, status = '', booked = [], note = '', links = [], add = '' }) {
-  return `<section class="card plan-sec">
-    <h2 class="plan-sec-h"><span>${icon} ${esc(title)}</span>${status}</h2>
-    ${booked.length ? `<ul class="plan-list">${booked.join('')}</ul>` : ''}
-    ${note}
-    ${linkRow(links)}
-    ${add && canEdit() ? `<button type="button" class="link small plan-add" data-add-type="${add}">＋ Add ${esc(TYPES[add].label.toLowerCase())}</button>` : ''}
-  </section>`;
+// Which checklist rows you've opened or closed (per trip, on this phone).
+const planOpenKey = () => `tp:planopen:${S.trip?.id}`;
+function planOpenPrefs() { try { return JSON.parse(localStorage.getItem(planOpenKey())) || {}; } catch { return {}; } }
+function setPlanOpen(key, on) {
+  try { localStorage.setItem(planOpenKey(), JSON.stringify({ ...planOpenPrefs(), [key]: on })); } catch { /* ignore */ }
+}
+
+/** One row of the checklist: icon, title and status; tap to open what's booked, booking links and Add. */
+function planSection({ key, icon, title, status = '', booked = [], note = '', links = [], add = '' }) {
+  const pref = planOpenPrefs()[key];
+  // Rows that need something open by themselves, until you close them.
+  const open = pref ?? /plan-warn/.test(status);
+  return `<details class="plan-sec" data-plan-sec="${esc(key)}" ${open ? 'open' : ''}>
+    <summary class="plan-sec-h"><span class="plan-sec-t">${icon} ${esc(title)}</span>${status || '<span class="plan-none">Nothing yet</span>'}<span class="chev" aria-hidden="true">⌄</span></summary>
+    <div class="plan-sec-body">
+      ${booked.length ? `<ul class="plan-list">${booked.join('')}</ul>` : ''}
+      ${note}
+      ${linkRow(links)}
+      ${add && canEdit() ? `<button type="button" class="link small plan-add" data-add-type="${add}">＋ Add ${esc(TYPES[add].label.toLowerCase())}</button>` : ''}
+    </div>
+  </details>`;
 }
 
 function renderPlan() {
   if (loadingOrMissing()) return;
+  renderPlanPage();
+  $$('details.plan-sec', main).forEach((d) => { d.ontoggle = () => setPlanOpen(d.dataset.planSec, d.open); });
+}
+
+function renderPlanPage() {
   const span = tripSpan(S.meta, S.items);
   const days = dateRange(span.start, span.end);
   const dest = tripDestination(S.meta, S.items);
@@ -1511,7 +1544,7 @@ function renderPlan() {
     ? bookingLinks('flight', { ...ctx, from: tv.out.to, to: tv.out.from, start: span.end, end: '' })
     : tv.needOut ? bookingLinks('flight', { ...ctx, to: { name: dest } }) : [];
   const travel = planSection({
-    icon: '✈️', title: 'Getting there & back',
+    key: 'travel', icon: '✈️', title: 'Getting there & back',
     status: tv.needOut ? warn('Nothing booked') : tv.needBack ? warn('No way back yet') : ok(`${tv.journeys.length} booked`),
     booked: tv.journeys.map((j) => bookedRow(j, j.type === 'flight' && j.terminal ? `Terminal ${j.terminal}` : '')),
     note: tv.needBack ? `<p class="small">Find a return from <strong>${esc(shortName(tv.out.to))}</strong> on ${esc(fmtDate(span.end))}:</p>` : '',
@@ -1521,9 +1554,9 @@ function renderPlan() {
   // Where you're staying
   const sc = stayCoverage(S.meta, S.items);
   const stay = planSection({
-    icon: '🛏️', title: 'Where you\'re staying',
+    key: 'stay', icon: '🛏️', title: 'Where you\'re staying',
     status: !sc.nights ? '' : sc.covered === sc.nights ? ok(`All ${sc.nights} nights`) : warn(`${sc.covered} of ${sc.nights} nights`),
-    booked: of(['hotel']).map((h) => bookedRow(h, h.end ? `to ${fmtDate(datePart(h.end))}` : '')),
+    booked: of(['hotel']).map((h) => bookedRow(h, '', true)),
     note: sc.gaps.map((g) => `<div class="plan-gap"><p class="small"><strong>${g.nights} night${g.nights === 1 ? '' : 's'} without a booking:</strong> ${esc(fmtDate(g.from))} – ${esc(fmtDate(g.to))}</p>
       ${linkRow(bookingLinks('stay', { ...ctx, start: g.from, end: g.to }))}</div>`).join(''),
     links: sc.gaps.length ? [] : bookingLinks('stay', ctx), add: 'hotel',
@@ -1532,16 +1565,16 @@ function renderPlan() {
   // Getting around
   const cars = of(['car', 'parking', 'rail', 'transport', 'ferry']).filter((c) => !tv.journeys.includes(c));
   const around = planSection({
-    icon: '🚗', title: 'Getting around',
+    key: 'around', icon: '🚗', title: 'Getting around',
     status: cars.length ? ok(`${cars.length} booked`) : '',
-    booked: cars.map((c) => bookedRow(c, c.end ? `to ${fmtDate(datePart(c.end))}` : '')),
+    booked: cars.map((c) => bookedRow(c, '', true)),
     links: of(['car']).length ? [] : bookingLinks('car', ctx), add: 'car',
   });
 
   // Things to do, eating out
   const todo = of(['activity', 'tour', 'concert', 'theater']);
   const things = planSection({
-    icon: '🎟️', title: 'Things to do',
+    key: 'things', icon: '🎟️', title: 'Things to do',
     status: todo.length ? ok(`${todo.length} booked`) : '',
     booked: todo.map((t) => bookedRow(t)),
     note: ideasList().length ? `<p class="small"><a href="#/ideas">💡 ${ideasList().length} saved idea${ideasList().length === 1 ? '' : 's'}</a> to choose from</p>` : '',
@@ -1549,19 +1582,20 @@ function renderPlan() {
   });
   const eat = of(['restaurant']);
   const eating = planSection({
-    icon: '🍽️', title: 'Eating out',
+    key: 'eating', icon: '🍽️', title: 'Eating out',
     status: eat.length ? ok(`${eat.length} booked`) : '',
     booked: eat.map((r) => bookedRow(r, r.start ? t12(timePart(r.start)) : '')),
     links: bookingLinks('restaurant', ctx), add: 'restaurant',
   });
   const ski = isSkiTrip(S.meta, S.items, S.packing) ? planSection({
-    icon: '⛷️', title: 'Ski extras', note: '<p class="muted small">Ski or board hire, lift passes and lessons are cheaper booked ahead.</p>',
+    key: 'ski', icon: '⛷️', title: 'Ski extras', status: '<span class="plan-none">Hire, passes, lessons</span>', note: '<p class="muted small">Ski or board hire, lift passes and lessons are cheaper booked ahead.</p>',
     links: bookingLinks('ski', ctx), add: 'activity',
   }) : '';
   const flying = S.items.some((i) => i.type === 'flight');
   const before = planSection({
-    icon: '🧳', title: 'Before you go',
-    note: '<p class="muted small">Travel insurance, and airport parking if you\'re driving to the airport.</p>',
+    key: 'before', icon: '🧳', title: 'Before you go',
+    status: essentialsList().some((x) => x.kind === 'insurance') ? ok('Insurance saved') : '<span class="plan-none">Insurance</span>',
+    note: `<p class="muted small">Travel insurance, and airport parking if you're driving to the airport. Keep policy details in <a href="#/safety">🛟 Safety &amp; documents</a>.</p>`,
     links: [...bookingLinks('insurance', ctx), ...(flying && !of(['parking']).length ? bookingLinks('parking', ctx) : [])],
   });
 
@@ -1574,7 +1608,7 @@ function renderPlan() {
   const planChats = chatLoad('plan').filter((m) => m.role === 'user').length;
   const aiCard = `<section class="card plan-ai">
     <h2>✨ Plan with AI</h2>
-    <p class="muted small">Ideas for things to do and places to eat, a day-by-day plan, and what to book and when. Suggestions come with buttons to save them as ideas, add them to the plan or the to-do list.</p>
+    <p class="muted small">Ideas, a day-by-day plan, and what to book when.</p>
     ${navigator.onLine ? '' : '<p class="chat-offline">📵 <strong>You\'re offline.</strong> Planning with AI needs an internet connection.</p>'}
     <div class="plan-ai-starters">${planStarters().slice(0, 3).map((t) => `<button type="button" class="chip" data-plan-ask="${esc(t)}" ${navigator.onLine ? '' : 'disabled'}>${esc(t)}</button>`).join('')}</div>
     <button type="button" class="btn" data-plan-chat>${planChats ? `💬 Continue planning (${planChats} question${planChats === 1 ? '' : 's'})` : '💬 Open the planning chat'}</button>
@@ -1584,8 +1618,8 @@ function renderPlan() {
     ${aiCard}
     <div class="plan-lists">${todoCard()}${packingCard()}${ideasCard()}${safetyCard()}</div>
     <h2 class="plan-h2">Checklist</h2>
-    <p class="muted small">What's booked, what's missing, and where to book. Links open the site with your destination, dates and travellers filled in where it can.</p>
-    ${travel}${stay}${around}${things}${eating}${ski}${before}
+    <p class="muted small">What's booked and what's missing. Open a row for booking links with your dates and travellers filled in.</p>
+    <div class="card plan-checklist">${travel}${stay}${around}${things}${eating}${ski}${before}</div>
     ${days.length ? '<p class="muted small center plan-to-today">Your plans day by day are on <a href="#/today">Today</a>.</p>' : ''}`;
 }
 

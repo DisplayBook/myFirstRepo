@@ -245,7 +245,11 @@ async function main() {
       await save();
       await page.getByRole('link', { name: 'Plan' }).click();
       await page.getByRole('heading', { name: 'Plan', exact: true }).waitFor();
-      await page.locator('.plan-sec', { hasText: 'Getting there & back' }).getByRole('button', { name: /BA 117/ }).waitFor();
+      // Booked, so the row is folded: open it to see the flight.
+      const travelRow = page.locator('.plan-sec', { hasText: 'Getting there & back' });
+      await travelRow.locator('.plan-warn', { hasText: 'No way back yet' }).waitFor();
+      if (!(await travelRow.evaluate((d) => d.open))) await travelRow.locator('summary').click();
+      await travelRow.getByRole('button', { name: /BA 117 · .+ → / }).waitFor();
       assert.equal(await page.locator('.plan-day').count(), 0, 'no day-by-day list on Plan (that is Today)');
       await shot(page, '05-plan');
       await page.getByRole('link', { name: 'Today' }).last().click();
@@ -1056,11 +1060,17 @@ async function main() {
       await page.goto(`${BASE}#/plan`);
       await page.getByRole('heading', { name: 'Checklist' }).waitFor();
       const sec = (t) => page.locator('.plan-sec', { has: page.locator('.plan-sec-h', { hasText: t }) });
+      const isOpen = (t) => sec(t).evaluate((d) => d.open);
+      const openRow = async (t) => { if (!(await isOpen(t))) await sec(t).locator('summary').click(); };
+      // One tidy list: rows needing something open by themselves; the rest are folded.
       await sec('Getting there & back').locator('.plan-ok').waitFor();
+      await openRow('Getting there & back');
       await sec('Getting there & back').getByRole('button', { name: /BA 117/ }).waitFor();
       // Nights after the hotel have no booking: say so, with links for those dates.
       const stay = sec('Where you\'re staying');
       await stay.locator('.plan-warn', { hasText: /of \d+ nights/ }).waitFor();
+      assert.equal(await isOpen('Where you\'re staying'), true, 'a row that needs something is open');
+      assert.equal(await isOpen('Eating out'), false, 'others are folded');
       const gapLink = await stay.locator('.plan-gap a', { hasText: 'Booking.com' }).first().getAttribute('href');
       assert.match(gapLink, /checkin=2026-12-04&checkout=2026-12-0[5-6]/);
       // Trip basics feed every link.
@@ -1075,10 +1085,22 @@ async function main() {
       assert.match(await stay.locator('.plan-gap a', { hasText: 'Booking.com' }).first().getAttribute('href'), /group_adults=3/);
       assert.equal(await sec('Things to do').locator('a', { hasText: 'GetYourGuide' }).getAttribute('target'), '_blank');
       // Add straight from a section; the day-by-day overview is still there.
+      await openRow('Eating out');
       await sec('Eating out').getByRole('button', { name: '＋ Add restaurant' }).click();
       await page.locator('#item-form').waitFor();
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
       await page.locator('.plan-to-today').getByRole('link', { name: 'Today' }).waitFor();
+      // Rows stay as you left them.
+      await sec('Where you\'re staying').locator('summary').click();
+      await page.reload();
+      await sec('Eating out').waitFor();
+      assert.equal(await isOpen('Eating out'), true, 'still open after a reload');
+      assert.equal(await isOpen('Where you\'re staying'), false, 'still closed after a reload');
+      // The lists sit in a 2 × 2 grid.
+      const tiles = await page.locator('.plan-lists > a').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+      assert.equal(tiles.length, 4);
+      assert.equal(tiles[0], tiles[1], 'two tiles a row');
+      assert.equal(tiles[2], tiles[3], 'two tiles a row');
       await shot(page, '28-plan');
     });
 
