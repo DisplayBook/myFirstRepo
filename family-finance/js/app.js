@@ -542,7 +542,7 @@ function viewRetire() {
   const lumpAgeOf = (p) => Number(w.lumpAge[p.id]) || Math.max(w.retireAges[p.id], Number(a.accessAge) || 57, earliestPensionAge(p.dob));
   const sel = (key, label, opts, hint) => `<label class="field"><span>${label}</span><select data-w="${key}">${opts.map(([v, l]) => `<option value="${v}" ${w[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint ? `<small>${hint}</small>` : ''}</label>`;
   const tab = state.retireTab || 'overview';
-  const tabs = [['overview', 'Overview'], ['tax', 'Income & tax'], ['adviser', 'Adviser'], ['bucket', 'Bucket list']];
+  const tabs = [['overview', 'Overview'], ['assets', 'Assets'], ['tax', 'Income & tax'], ['adviser', 'Adviser'], ['bucket', 'Bucket list']];
   return `<h1>Retirement planner</h1>
   <div id="retire-summary"></div>
   <div class="retire-layout">
@@ -590,6 +590,7 @@ function viewRetire() {
   <div class="rpanel" data-panel="overview" ${tab === 'overview' ? '' : 'hidden'}>
   <div id="retire-results"></div>
   </div>
+  <div class="rpanel" data-panel="assets" ${tab === 'assets' ? '' : 'hidden'}><div id="assets-card"></div></div>
   <div class="rpanel" data-panel="tax" ${tab === 'tax' ? '' : 'hidden'}><div id="tax-card"></div></div>
   <div class="rpanel" data-panel="adviser" ${tab === 'adviser' ? '' : 'hidden'}><div id="adviser"></div></div>
   <div class="rpanel" data-panel="bucket" ${tab === 'bucket' ? '' : 'hidden'}>
@@ -727,24 +728,79 @@ function renderRetireResults() {
       <details><summary>Table</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${series.map((x) => `<th>${x.label}</th>`).join('')}<th>Total</th><th>Taken out</th><th>Tax</th></tr></thead><tbody>
       ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(val(y, y.total))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td><td>${y.tax ? money(val(y, y.tax)) : ''}</td></tr>`).join('')}
       </tbody></table></div></details>
+    </section>`;
+  if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
+  renderAssets(proj, a, { pts, markers: markers.filter((m) => m.kind === 'retire'), val });
+  renderTaxCard(proj, a);
+  scheduleAdviser();
+}
+
+// Everything you own, personal and business, now and as the plan goes on.
+function renderAssets(proj, a, { pts, markers, val }) {
+  const host = $('#assets-card');
+  if (!host) return;
+  const s = proj.summary;
+  const A = s.assets;
+  const real = state.realMoney;
+  const ppl = proj.people;
+  const pick = (o) => (real ? o.real : o);
+  const cols = [['Now', A.now], ['When you’ve both retired', A.atRetire], ['End of the plan', A.atEnd]];
+  const agesIn = (yr) => ppl.map((p) => `${esc(p.name)} ${Math.floor(proj.years.find((y) => y.year === yr)?.ages[p.id] ?? 0)}`).join(', ');
+  const any = (k) => cols.some(([, o]) => Math.abs(o[k]) > 0.5);
+  const line = (label, k, { minus = false, cls = '', note = '' } = {}) => (any(k) || cls ? `<tr class="${cls}"><td>${label}${note ? `<small class="muted note">${note}</small>` : ''}</td>${cols.map(([, o]) => `<td>${minus && pick(o)[k] > 0.5 ? '−' : ''}${money(pick(o)[k])}</td>`).join('')}</tr>` : '');
+  const ageRows = ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) }));
+  const series = [
+    { key: 'pensions', label: 'Pensions', cls: 's1', values: proj.years.map((y) => val(y, y.assets.pensions)) },
+    { key: 'savings', label: 'Savings & investments', cls: 's3', values: proj.years.map((y) => val(y, y.assets.savings + y.assets.otherSavings + y.assets.businessCash)) },
+    { key: 'home', label: 'Home & cars, after mortgages and debts', cls: 's6', values: proj.years.map((y) => val(y, Math.max(0, y.assets.home + y.assets.vehicles - y.assets.debts))) },
+    { key: 'property', label: 'Rental property equity', cls: 's4', values: proj.years.map((y) => val(y, Math.max(0, y.assets.propertyValue - y.assets.propertyDebt))) },
+  ].filter((x) => x.values.some((v) => v > 0.5));
+  const rows = proj.years.filter((y, i) => i === 0 || i === proj.years.length - 1 || (y.year - proj.years[0].year) % 5 === 0 || y.year === A.atRetire.year);
+  host.innerHTML = `<div class="tiles">
+      ${cols.map(([l, o]) => tile(l === 'Now' ? 'Net worth now' : `Net worth ${l === 'End of the plan' ? 'at the end of the plan' : 'when you’ve both retired'}`, money(pick(o).total), `${o.year} (${agesIn(o.year)}) · personal ${money(pick(o).personal)} · business ${money(pick(o).business)}`)).join('')}
+    </div>
+    <section class="card assets-card">
+      <h2>Everything you own</h2>
+      <p class="muted small">Personal and business, as the plan goes on${real ? ', in today’s money' : ''}: pensions and savings as in the projection (after what you spend), your home and rental properties rising ${a.propertyGrowth ?? 3}% a year, cars losing value, mortgages and debts paid down.</p>
+      <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}</div>
+      <div class="chart-wrap" id="assets-chart"></div>
+      <div class="assets-wrap"><table class="tbl assets-tbl"><thead><tr><th></th>${cols.map(([l, o]) => `<th>${l}<br><small class="muted">${o.year}</small></th>`).join('')}</tr></thead><tbody>
+        <tr class="grp"><th colspan="4">Personal</th></tr>
+        ${line('Pensions', 'pensions')}
+        ${line('Savings counted in the plan', 'savings')}
+        ${line('Other savings &amp; investments', 'otherSavings', { note: 'not counted towards retirement' })}
+        ${line('Home', 'home')}
+        ${line('Cars', 'vehicles')}
+        ${line('Owed to you by the company', 'dla', { note: 'director’s loan, tax-free to take out' })}
+        ${line('Mortgages &amp; debts', 'debts', { minus: true })}
+        ${line('<b>Personal total</b>', 'personal', { cls: 'sum' })}
+        <tr class="grp"><th colspan="4">Business</th></tr>
+        ${line('Rental properties', 'propertyValue')}
+        ${line('Buy-to-let mortgages', 'propertyDebt', { minus: true })}
+        ${line('Business cash &amp; investments', 'businessCash', { note: 'not counted towards retirement' })}
+        ${line('Director’s loans owed', 'dla', { minus: true })}
+        ${line('<b>Business total</b>', 'business', { cls: 'sum' })}
+        ${line('<b>Net worth</b>', 'total', { cls: 'sum total' })}
+      </tbody></table></div>
+      <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}<th>Personal</th><th>Business</th><th>Net worth</th></tr></thead><tbody>
+        ${rows.map((y) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}<td>${money(val(y, y.assets.personal))}</td><td>${money(val(y, y.assets.business))}</td><td>${money(val(y, y.assets.total))}</td></tr>`).join('')}
+      </tbody></table></div></details>
+      <p class="muted small">Values are before selling costs and tax (Capital Gains Tax on rental property and investments outside ISAs). Pensions, property and savings all count towards your estate for inheritance tax.</p>
     </section>
     ${propertyCard(proj, a)}`;
-  if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
+  if (host.closest('[hidden]')) return;
+  if (series.length) stackedArea($('#assets-chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows, title: 'Projected net worth by year' });
   const pc = $('#prop-chart');
-  if (pc && !host.closest('[hidden]')) {
+  if (pc) {
     stackedArea(pc, {
       points: pts,
       series: [
         { key: 'equity', label: 'Your equity', cls: 's4', values: proj.years.map((y) => val(y, y.property.equity)) },
         { key: 'debt', label: 'Mortgages', cls: 's5', values: proj.years.map((y) => val(y, y.property.debt)) },
       ],
-      markers: markers.filter((m) => m.kind === 'retire'),
-      fmt: (v) => money(v), fmtShort: moneyShort, title: 'Projected property values by year',
-      ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })),
+      markers, fmt: (v) => money(v), fmtShort: moneyShort, title: 'Projected property values by year', ageRows,
     });
   }
-  renderTaxCard(proj, a);
-  scheduleAdviser();
 }
 
 // The property business over time: what it's worth, the mortgages left and the cash
@@ -973,7 +1029,7 @@ function bindRetire() {
     state.retireTab = t;
     main.querySelectorAll('[data-rtab]').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
     main.querySelectorAll('.rpanel').forEach((x) => { x.hidden = x.dataset.panel !== t; });
-    if (t === 'overview') renderRetireResults(); // the chart needs to be visible to draw
+    if (t === 'overview' || t === 'assets') renderRetireResults(); // charts need to be visible to draw
   }));
   renderRetireResults();
   main.querySelectorAll('input[type=range][data-w]').forEach((r) => r.addEventListener('input', () => {
@@ -1468,7 +1524,7 @@ function route() {
   const view = VIEWS[name] ? name : 'home';
   // #/retire/<tab> opens a tab of the retirement page (e.g. the bucket list).
   const sub = hash.split('/')[1];
-  if (view === 'retire' && ['overview', 'tax', 'adviser', 'bucket'].includes(sub)) { state.retireTab = sub; history.replaceState(null, '', '#/retire'); }
+  if (view === 'retire' && ['overview', 'assets', 'tax', 'adviser', 'bucket'].includes(sub)) { state.retireTab = sub; history.replaceState(null, '', '#/retire'); }
   const y = view === route.last ? window.scrollY : 0;
   // Keep the what-if sliders' focus smooth: don't redraw the retirement screen
   // on remote updates while someone is dragging.

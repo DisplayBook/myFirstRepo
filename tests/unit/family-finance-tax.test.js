@@ -278,3 +278,35 @@ test("director's loan: money taken from the company repays it tax-free first, on
   const t2 = drawdownTax(people, [co, { ...dla, balance: 40000 }], a, { business: 30000, now: NOW });
   near(t2.sources.business.tax, 0, 0.5);
 });
+
+test('assets: personal and business net worth projected, now / retired / end', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60, salary: 40000 }];
+  const recs = [
+    { kind: 'pension', owner: 'a', type: 'sipp', value: 100000 },
+    { kind: 'account', type: 'home', balance: 400000 },
+    { kind: 'account', type: 'vehicle', balance: 20000, depreciation: 10 },
+    { kind: 'account', type: 'isa', balance: 10000, inRetirement: false, growth: 4 },
+    { kind: 'account', scope: 'business', type: 'biz_cash', balance: 30000, inRetirement: false, growth: 0 },
+    { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 5000 },
+    { kind: 'liability', balance: 50000, rate: 0, payment: 500 },
+    { kind: 'property', value: 200000, mortgageBalance: 100000, mortgageRate: 5, rent: 1000, heldBy: 'a' },
+  ];
+  const proj = project(people, recs, { propertyGrowth: 3 }, NOW);
+  const n = proj.summary.assets.now;
+  assert.equal(n.home, 400000);
+  assert.equal(n.vehicles, 20000);
+  assert.equal(n.otherSavings, 10000);
+  assert.equal(n.businessCash, 30000);
+  assert.equal(n.dla, 5000);
+  assert.equal(n.debts, 50000);
+  assert.equal(n.personal, 100000 + 400000 + 20000 + 10000 + 5000 - 50000);
+  assert.equal(n.business, 200000 - 100000 + 30000 - 5000);
+  assert.equal(n.total, n.personal + n.business);
+  const y5 = proj.years[5].assets;
+  near(y5.home, 400000 * 1.03 ** 5, 1);
+  near(y5.vehicles, 20000 * 0.9 ** 5, 1);
+  assert.ok(y5.debts < 50000);
+  const e = proj.summary.assets.atEnd;
+  assert.ok(e.home > n.home && e.year === proj.years[proj.years.length - 1].year);
+  near(e.real.total, e.total / proj.years[proj.years.length - 1].deflate, 1);
+});

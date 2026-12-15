@@ -273,6 +273,14 @@ async function main() {
       await alex.locator('.adv summary b', { hasText: /tax-free cash in/ }).first().waitFor();
       await alex.locator('[data-rtab=overview]').click();
       // The property business over time: values, mortgages, equity and income.
+      // Assets: everything you own, personal and business, projected.
+      await alex.locator('[data-rtab=assets]').click();
+      await alex.locator('.assets-card h2', { hasText: 'Everything you own' }).waitFor();
+      await alex.locator('#assets-chart svg').waitFor();
+      await alex.locator('.assets-tbl tr', { hasText: 'Personal total' }).waitFor();
+      await alex.locator('.assets-tbl tr', { hasText: 'Business total' }).waitFor();
+      await alex.locator('.tile', { hasText: 'Net worth when you’ve both retired' }).waitFor();
+      await shot(alex, 'retirement-assets');
       const propCard = alex.locator('.prop-card');
       await propCard.locator('h2', { hasText: 'Your property business' }).waitFor();
       await propCard.locator('#prop-chart svg').waitFor();
@@ -282,8 +290,11 @@ async function main() {
       await alex.locator('input[data-w=propertyGrowth]').locator('xpath=..').locator('output', { hasText: '6%' }).waitFor();
       if ((await endTile.textContent()) === endBefore) throw new Error('property growth should change what the properties are worth');
       await alex.locator('input[data-w=propertyGrowth]').fill('3');
-      await propCard.scrollIntoViewIfNeeded();
+      await alex.locator('input[data-w=propertyGrowth]').locator('xpath=..').locator('output', { hasText: /^3%$/ }).waitFor();
+      await alex.waitForTimeout(300);
+      await alex.locator('.prop-card h2').scrollIntoViewIfNeeded();
       await shot(alex, 'retirement-property');
+      await alex.locator('[data-rtab=overview]').click();
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
       await alex.locator('#chart .tip').waitFor();
       await shot(alex, 'retirement');
