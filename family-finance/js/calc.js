@@ -330,7 +330,13 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const bucket = records.filter((r) => r.kind === 'bucket' && !r.done && num(r.year) >= year0);
   // Mortgage and loan payments still running once you've both retired, and lump sums
   // due on interest-only mortgages (paid from savings and pensions).
-  const debts = a.includeDebts === false ? {} : debtSchedule(records, now, year0 + 80);
+  const debtList = a.includeDebts === false ? [] : records.filter((r) => r.kind === 'liability' && num(r.balance) > 0)
+    .map((d) => ({ d, sched: debtSchedule([d], now, year0 + 80), cleared: false }));
+  // Tax-free lump sums: a % of each person's pots, taken when they retire (or when
+  // they reach the pension access age, if later), capped at the lump sum allowance.
+  const lumpPct = a.lumpPct || {};
+  const lumpCap = num(a.lumpSumCap) || 268275;
+  const lumps = {};
 
   const ageIn = (p, y) => p.age0 + (y - year0);
   const lastRetireYear = Math.max(...ppl.map((p) => year0 + Math.max(0, Math.ceil(p.retireAge - p.age0))));
@@ -408,7 +414,39 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     if (allRetired) need += Math.max(0, num(a.targetIncome) * phase * deflate - fixedIncome);
     const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
     need += bucketCost;
-    const debt = debts[yEnd] || { payments: 0, lumpSum: 0 };
+    // Tax-free lump sums this year.
+    let lumpThisYear = 0;
+    for (const p of ppl) {
+      const share = Math.min(25, Math.max(0, num(lumpPct[p.id]))) / 100;
+      if (!share || lumps[p.id] || ageIn(p, yEnd) < p.retireAge || ageIn(p, yEnd) < num(a.accessAge)) continue;
+      const own = pots.filter((x) => x.owner === p.id);
+      const total = own.reduce((t, x) => t + x.balance, 0);
+      const amount = Math.min(total * share, lumpCap); // the allowance is a fixed sum, not raised with inflation
+      if (amount <= 0) continue;
+      for (const pot of own) pot.balance -= amount * (pot.balance / total);
+      // What is left of the 25% tax-free entitlement for later withdrawals.
+      lumps[p.id] = { year: yEnd, amount, real: amount / deflate, taxFreeLeft: Math.max(0, 0.25 - amount / total) / (1 - amount / total || 1) };
+      lumpThisYear += amount;
+    }
+    let lumpToDebts = 0;
+    if (lumpThisYear > 0) {
+      let left = lumpThisYear;
+      if (a.lumpUse === 'debts') {
+        // Clear whole debts, highest interest rate first, as far as the lump sums go.
+        const on = new Date(`${yEnd}-01-01T00:00:00`);
+        for (const x of debtList.filter((x) => !x.cleared).sort((p, q) => num(q.d.rate) - num(p.d.rate))) {
+          const bal = debtBalanceOn(x.d, on, now);
+          if (bal > 0 && bal <= left) { left -= bal; lumpToDebts += bal; x.cleared = true; }
+        }
+      }
+      if (a.lumpUse !== 'spend') saved += left; // the rest goes into savings
+    }
+    const debt = { payments: 0, lumpSum: 0 };
+    for (const x of debtList) {
+      if (x.cleared) continue;
+      const row = x.sched[yEnd];
+      if (row) { debt.payments += row.payments; debt.lumpSum += row.lumpSum; }
+    }
     const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum;
     need += debtCost;
     let drawn = 0;
@@ -440,10 +478,10 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     for (const p of ppl) {
       let inc = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
       for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) inc += d.income * deflate;
-      inc += (pensionDrawn[p.id] || 0) * 0.75;
+      inc += (pensionDrawn[p.id] || 0) * (1 - (lumps[p.id] ? lumps[p.id].taxFreeLeft : 0.25));
       taxable[p.id] = ageIn(p, yEnd) >= p.retireAge ? inc : null;
     }
-    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, pensionDrawn, taxable, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, pensionDrawn, taxable, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -462,6 +500,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     ranOut,
     ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
     shortfallYears,
+    lumps,
     // What is left at the end of the plan, in today's money.
     leftAtEnd: years[years.length - 1].real,
     leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,

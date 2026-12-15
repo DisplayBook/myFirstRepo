@@ -218,3 +218,35 @@ test('mortgages in the plan: an interest-only lump sum and payments after retire
   const res = advise({ people, records: [...recs, io], assumptions: a, now: NOW, money });
   assert.ok(ids(res).includes(`io-${io.id}`) || res.items.some((i) => /due in 2030/.test(i.title)));
 });
+
+test('tax-free cash: taken at retirement, capped, and moved to savings, used on debts or spent', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1966-01-01', retireAge: 61, statePension: 0 }];
+  const pot = { kind: 'pension', owner: 'a', value: 400000, contribMode: 'fixed', monthly: 0 };
+  const a = { growth: 0, inflation: 0, targetIncome: 0, accessAge: 57 };
+  const none = project(people, [pot], a, NOW);
+  assert.deepEqual(none.summary.lumps, {});
+  const sav = project(people, [pot], { ...a, lumpPct: { a: 25 }, lumpUse: 'savings' }, NOW);
+  const l = sav.summary.lumps.a;
+  near(l.amount, 100000, 1);
+  assert.equal(l.year, 2027);
+  const y = sav.years.find((x) => x.year === 2027);
+  near(y.byPerson.a, 300000, 1);
+  near(y.savings, 100000, 1);
+  near(y.total, none.years.find((x) => x.year === 2027).total, 1); // moved, not lost
+  assert.equal(l.taxFreeLeft, 0);
+  // Capped at the lump sum allowance.
+  near(project(people, [{ ...pot, value: 2000000 }], { ...a, lumpPct: { a: 25 } }, NOW).summary.lumps.a.amount, 268275, 1);
+  // Spent: gone from the plan.
+  near(project(people, [pot], { ...a, lumpPct: { a: 25 }, lumpUse: 'spend' }, NOW).years.find((x) => x.year === 2027).total, 300000, 1);
+  // Debts: clears the mortgage, so no later payments or lump sum; the rest into savings.
+  const io = { kind: 'liability', type: 'mortgage', repayType: 'interest', balance: 60000, rate: 5, endDate: '2032-06-01', repayFrom: 'savings' };
+  const deb = project(people, [pot, io], { ...a, lumpPct: { a: 25 }, lumpUse: 'debts' }, NOW);
+  near(deb.years.find((x) => x.year === 2027).lumpToDebts, 60000, 1);
+  near(deb.years.find((x) => x.year === 2027).savings, 40000, 1);
+  assert.ok(!deb.years.some((x) => x.debtCost > 0 && x.year > 2027));
+  // 10% taken: later withdrawals keep (25-10)/(100-10) ≈ 16.7% tax-free.
+  near(project(people, [pot], { ...a, lumpPct: { a: 10 } }, NOW).summary.lumps.a.taxFreeLeft, 0.15 / 0.9, 0.001);
+  const res = advise({ people, records: [pot, io], assumptions: { ...a, lumpPct: { a: 25 }, lumpUse: 'debts' }, now: NOW, money });
+  assert.ok(ids(res).includes('lump-a'));
+  assert.ok(ids(advise({ people, records: [pot, io], assumptions: a, now: NOW, money })).includes('lump-debts'));
+});

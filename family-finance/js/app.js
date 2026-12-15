@@ -526,7 +526,9 @@ function viewRetire() {
     extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
     includeBusiness: a.includeBusiness !== false,
+    lumpPct: { ...(a.lumpPct || {}) }, lumpUse: a.lumpUse || 'savings',
   });
+  w.lumpPct ||= {};
   for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
   const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
   const bucket = ofKind('bucket').sort((x, y) => (x.done - y.done) || ((Number(x.year) || 9999) - (Number(y.year) || 9999)));
@@ -540,6 +542,12 @@ function viewRetire() {
         const age = Math.floor(ageOn(p.dob) ?? 40);
         return slider(`age:${p.id}`, `${esc(p.name)} retires at`, Math.max(age + 1, 50), 75, 1, w.retireAges[p.id], (v) => `${v}`);
       }).join('')}
+      ${ppl.map((p) => slider(`lump:${p.id}`, `${esc(p.name)} takes tax-free cash at retirement (% of pension)`, 0, 25, 1, Number(w.lumpPct[p.id]) || 0, (v) => `${v}%`)).join('')}
+      <label class="field"><span>Use the tax-free cash to</span><select data-w="lumpUse">
+        <option value="savings" ${w.lumpUse === 'savings' ? 'selected' : ''}>Move it into savings</option>
+        <option value="debts" ${w.lumpUse === 'debts' ? 'selected' : ''}>Pay off mortgages and debts (rest into savings)</option>
+        <option value="spend" ${w.lumpUse === 'spend' ? 'selected' : ''}>Spend it straight away (a big trip, gifts, a new car…)</option></select>
+        <small>Up to 25% of each pension can be taken tax-free (at most ${money(RULES.lumpSumAllowance)} each in total), from age ${a.accessAge || 57}. What stays in the pension keeps growing; once taken, later withdrawals are fully taxed.</small></label>
       ${slider('extraPct', 'Extra pension contribution (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
       ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
       ${slider('targetIncome', 'Spending in retirement (a year, today’s money)', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
@@ -576,6 +584,7 @@ function viewRetire() {
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
       <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85). State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
       <li>Bucket-list items with a year are paid that year the same way.</li>
+      <li>Tax-free cash: the % you choose of each person’s pensions is taken in the year they retire (or reach ${a.accessAge || 57}, if later), capped at ${money(RULES.lumpSumAllowance)}. It goes into savings, pays off whole debts (highest interest rate first, the rest into savings), or is spent. Later pension withdrawals then carry only what’s left of the 25% tax-free part.</li>
       <li>Mortgages and loans: payments still running once you have both retired are paid on top of your spending (repayment mortgages until the end of the term; interest-only mortgages pay just the interest). An interest-only mortgage you plan to repay from savings is paid off in one go in its end year, from savings and pensions.</li>
       <li>With “Include rental income”, the business’s cash flow after mortgage payments, costs and estimated tax (worked out on retirement incomes) is counted every year once you have both retired, rising with inflation. Business accounts count only if you tick “Count towards retirement”; a director’s loan is shown in the adviser.</li>
       <li>The adviser uses UK rules for the ${RULES.taxYear} tax year and changes already announced (checked ${dateFmt(RULES.checked)}). Income tax uses the rates for England, Wales and Northern Ireland.</li>
@@ -586,7 +595,7 @@ function viewRetire() {
 function whatIfAssumptions() {
   const w = state.whatIf;
   const biz = w.includeBusiness && ofKind('property').length ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, lumpPct: w.lumpPct, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance };
 }
 
 // ----- the adviser -----
@@ -664,6 +673,7 @@ function renderRetireResults() {
   }).join('');
   host.innerHTML = `<div class="tiles">
       ${potTiles}
+      ${ppl.filter((p) => s.lumps[p.id]).map((p) => { const l = s.lumps[p.id]; return tile(`${esc(p.name)}’s tax-free cash`, money(real ? l.real : l.amount), `in ${l.year}${real ? ', today’s money' : ''} · ${{ savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || ''}${w.lumpUse === 'debts' ? ` (${money(proj.years.find((y) => y.year === l.year)?.lumpToDebts || 0)})` : ''}`); }).join('')}
       ${tile('All pots & savings when both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}`)}
       ${tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
       ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : 'To age 95 ✓', s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)}/yr`, s.ranOut ? 'neg' : 'pos')}
@@ -686,9 +696,10 @@ function bindRetire() {
     const v = Number(r.value);
     const k = r.dataset.w;
     if (k.startsWith('age:')) state.whatIf.retireAges[k.slice(4)] = v;
+    else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else state.whatIf[k] = v;
     const out = r.parentElement.querySelector('output');
-    out.textContent = k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' ? `${v}%` : `${v}`;
+    out.textContent = k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
@@ -699,7 +710,7 @@ function bindRetire() {
     const w = state.whatIf;
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpUse: w.lumpUse },
     });
     toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
   });
