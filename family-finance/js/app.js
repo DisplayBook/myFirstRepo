@@ -713,9 +713,16 @@ function renderTaxCard(proj, a) {
   const first = rows[0];
   const firstDraw = ppl.reduce((t, p) => t + (first.pensionDrawn[p.id] || 0), 0) / first.deflate;
   const tc = state.taxCalc || (state.taxCalc = {});
+  const hasBiz = ofKind('property').length > 0;
+  const calcA = { ...a, business: hasBiz ? a.business || businessFlows(people(), state.records) : null };
+  const bizDefault = hasBiz ? Math.max(0, calcA.business.cash) : 0;
   if (tc.gross === undefined) tc.gross = Math.round(firstDraw / 1000) * 1000;
+  if (tc.savings === undefined) tc.savings = Math.round((first.fromSavings || 0) / first.deflate / 1000) * 1000;
+  if (tc.business === undefined) tc.business = a.business ? Math.round(bizDefault / 500) * 500 : 0;
   if (tc.withState === undefined) tc.withState = ppl.every((p) => p.retireAge >= p.spa);
   const max = Math.max(150000, Math.ceil((tc.gross * 1.5) / 10000) * 10000);
+  const savMax = Math.max(50000, Math.ceil((tc.savings * 1.5) / 10000) * 10000);
+  const bizMax = Math.max(50000, Math.ceil((Math.max(bizDefault, tc.business) * 2) / 10000) * 10000);
   host.innerHTML = `<section class="card tax-card">
     <h2>Income &amp; tax in retirement</h2>
     <p class="muted small">In ${first.year}, the first year you’ve both retired${real ? ' (today’s money)' : ''}. Your spending target is after tax; the plan draws enough extra to pay it.</p>
@@ -729,8 +736,12 @@ function renderTaxCard(proj, a) {
       ${ppl.map((p) => { const t = first.taxBy[p.id]; const taxable = first.taxable[p.id] || 0; return `<tr><td><b>${esc(p.name)}</b></td><td>${money(v(first, t.pension))}</td><td>${money(v(first, taxable))}</td><td>${money(v(first, t.tax))}</td><td>${pctFmt(t.effective)}</td><td>${rateText(t.marginal)}</td></tr>`; }).join('')}
     </tbody></table></div>
     <h3>Tax calculator</h3>
-    <p class="muted small">How much tax you’d pay, depending on how much you take out of your pensions a year (today’s money and today’s tax bands). It’s shared between you to use both allowances${ofKind('property').length && a.business ? ', on top of your rental income' : ''}.</p>
-    <label class="slider"><span>Take from pensions a year<output id="tc-out">${money(tc.gross)}</output></span><input type="range" id="tc-gross" min="0" max="${max}" step="1000" value="${tc.gross}"></label>
+    <p class="muted small">Choose how much you take a year from each place to see the tax on each, the total and what’s left (today’s money and today’s tax bands). Pension withdrawals are shared between you to use both allowances.</p>
+    <div class="tc-sliders">
+      <label class="slider"><span>From pensions<output data-tc-out="gross">${money(tc.gross)}</output></span><input type="range" data-tc="gross" min="0" max="${max}" step="1000" value="${tc.gross}"></label>
+      <label class="slider"><span>From savings &amp; ISAs<output data-tc-out="savings">${money(tc.savings)}</output></span><input type="range" data-tc="savings" min="0" max="${savMax}" step="1000" value="${tc.savings}"></label>
+      ${hasBiz ? `<label class="slider"><span>From the business<output data-tc-out="business">${money(tc.business)}</output></span><input type="range" data-tc="business" min="0" max="${bizMax}" step="500" value="${tc.business}"></label>` : ''}
+    </div>
     <label class="check"><input type="checkbox" id="tc-state" ${tc.withState ? 'checked' : ''}> Include State Pensions${ppl.some((p) => p.retireAge < p.spa) ? ' (from 67 or your State Pension age)' : ''}</label>
     <div id="tc-result"></div>
     <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th><th>Coming in</th><th>Tax</th><th>After tax</th>${ppl.map((p) => `<th>${esc(p.name)} rate</th>`).join('')}</tr></thead><tbody>
@@ -738,18 +749,33 @@ function renderTaxCard(proj, a) {
     </tbody></table></div></details>
   </section>`;
   const draw = () => {
-    const r = drawdownTax(people(), state.records, a, { gross: tc.gross, statePension: tc.withState });
+    const r = drawdownTax(people(), state.records, calcA, { gross: tc.gross, savings: tc.savings, business: hasBiz ? tc.business : 0, statePension: tc.withState });
+    const src = [
+      ['State & final-salary pensions', r.sources.state, tc.withState ? 'taxed first, using your personal allowances' : 'not included'],
+      ['Pensions', r.sources.pension, '25% of each withdrawal is tax-free (less after taking tax-free cash)'],
+      ['Savings & ISAs', r.sources.savings, r.savingsInterest > 0 ? `taking money out isn’t taxed; this is tax on about ${money(r.savingsInterest)} a year of interest on savings outside ISAs` : 'ISAs and Premium Bonds are tax-free'],
+      ...(hasBiz ? [['Business', r.sources.business, calcA.business.companyCash > 0 && calcA.business.cash > calcA.business.companyCash ? 'rental profit taxed as property income; company money as dividends' : calcA.business.companyCash > 0 ? 'taken as dividends, shared between you' : 'rental profit, taxed as property income']].map(([l, x, note]) => [l, x, calcA.business.cash > calcA.business.companyCash && x.gross > 0 && x.tax / x.gross > 0.3 ? `${note}. Tax is on the profit before mortgage interest (which only gets a 22% credit), so it can be high compared with the cash you take` : note]) : []),
+    ].filter(([, x]) => x.gross > 0 || x.tax > 0);
     $('#tc-result').innerHTML = `<div class="tiles">
-        ${tile('Tax a year', money(r.tax), `${pctFmt(r.effective)} of ${money(r.income)} income`, r.tax > 0 ? 'neg' : 'pos')}
-        ${tile('After tax', `${money(r.net)}<small>/yr</small>`, `${money(r.net / 12)} a month`)}
-        ${tile('Next £1,000 you take', `${pctFmt(r.marginal, 0)} tax`, r.marginal > 0.3 ? 'over a band threshold: consider taking less or from ISAs' : '25% of each withdrawal is tax-free', r.marginal > 0.3 ? 'neg' : '')}
+        ${tile('Total taken', `${money(r.gross)}<small>/yr</small>`, 'before tax')}
+        ${tile('Total tax', money(r.tax), `${pctFmt(r.effective)} of what you take`, r.tax > 0 ? 'neg' : 'pos')}
+        ${tile('Left after tax', `${money(r.net)}<small>/yr</small>`, `${money(r.net / 12)} a month`, 'pos')}
+        ${tile('Next £1,000 from pensions', `${pctFmt(r.marginal, 0)} tax`, r.marginal > 0.3 ? 'over a band threshold: consider taking more from ISAs instead' : 'still in the lower band', r.marginal > 0.3 ? 'neg' : '')}
       </div>
+      <div class="tscroll"><table class="tbl tax-sources"><thead><tr><th>Taken from</th><th>Before tax</th><th>Tax</th><th>After tax</th><th>Rate</th></tr></thead><tbody>
+        ${src.map(([label, x, note]) => `<tr><td><b>${label}</b><small class="muted">${note}</small></td><td>${money(x.gross)}</td><td>${money(x.tax)}</td><td>${money(x.net)}</td><td>${x.gross > 0 ? pctFmt(x.tax / x.gross) : '—'}</td></tr>`).join('')}
+        <tr class="sum"><td><b>Total</b></td><td><b>${money(r.gross)}</b></td><td><b>${money(r.tax)}</b></td><td><b>${money(r.net)}</b></td><td><b>${pctFmt(r.effective)}</b></td></tr>
+      </tbody></table></div>
       <div class="tscroll"><table class="tbl tax-people"><thead><tr><th></th><th>From pensions</th><th>Taxable income</th><th>Tax</th><th>Average rate</th><th>Band</th></tr></thead><tbody>
         ${people().map((p) => { const t = r.byPerson[p.id]; return `<tr><td><b>${esc(p.name)}</b></td><td>${money(t.pension)}</td><td>${money(t.taxable)}</td><td>${money(t.tax)}</td><td>${pctFmt(t.effective)}</td><td>${BAND[t.band]} · ${rateText(t.marginal)}</td></tr>`; }).join('')}
       </tbody></table></div>`;
   };
   draw();
-  $('#tc-gross').addEventListener('input', (e) => { tc.gross = Number(e.target.value); $('#tc-out').textContent = money(tc.gross); draw(); });
+  host.querySelectorAll('input[data-tc]').forEach((el) => el.addEventListener('input', () => {
+    tc[el.dataset.tc] = Number(el.value);
+    host.querySelector(`[data-tc-out="${el.dataset.tc}"]`).textContent = money(tc[el.dataset.tc]);
+    draw();
+  }));
   $('#tc-state').addEventListener('change', (e) => { tc.withState = e.target.checked; draw(); });
 }
 

@@ -682,14 +682,23 @@ export function splitDraw(W, people) {
 }
 
 /**
- * Tax calculator: the income tax on taking `gross` a year (today's money) from your
- * pensions in retirement, shared between you to use both allowances, on top of
- * State Pensions (if `statePension`), DB pensions and the rental business
- * (`a.business`). Uses today's thresholds and the property rates from April 2027.
- * Returns { gross, tax, net, income, effective, marginal (on the next £1,000 drawn),
- * byPerson: { id: { pension, taxable, income, tax, effective, marginal, band } } }.
+ * Tax calculator: the income tax on what you take a year in retirement (today's money,
+ * today's thresholds, property rates from April 2027):
+ * - `gross` from pensions, shared between you to use both allowances (25% tax-free,
+ *   or what's left of it after tax-free cash);
+ * - `savings` taken from savings and ISAs: the withdrawal isn't taxed, but the
+ *   interest on savings outside ISAs and Premium Bonds is (after the savings allowances);
+ * - `business` taken from the rental business (null = its whole cash flow): from
+ *   personally owned rentals it's taxed as property income, from a company as dividends
+ *   (shared equally), in proportion to where the cash comes from;
+ * - State Pensions (if `statePension`) and DB pensions.
+ * Tax is put against each source in the UK order: pensions, then rentals, savings
+ * interest, dividends. Returns { gross, tax, net, income, effective, marginal (on the
+ * next £1,000 from pensions), sources: { state, pension, savings, business: { gross,
+ * tax, net } }, savingsInterest, byPerson: { id: { pension, taxable, income, tax,
+ * effective, marginal, band, sources } } }.
  */
-export function drawdownTax(people, records, a = {}, { gross = 0, statePension = true, now = new Date() } = {}) {
+export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, business = null, statePension = true, now = new Date() } = {}) {
   const date = new Date(Math.max(now, new Date(`${RULES.propertyRates.from}T00:00:00`)));
   const n = people.length || 1;
   const biz = a.business || null;
@@ -700,6 +709,22 @@ export function drawdownTax(people, records, a = {}, { gross = 0, statePension =
     potsBy[id] = (potsBy[id] || 0) + num(r.value);
   }
   const anyPots = Object.values(potsBy).some((v) => v > 0);
+  // Interest on savings outside ISAs, by owner (joint accounts shared equally).
+  const interestBy = Object.fromEntries(people.map((p) => [p.id, 0]));
+  for (const r of records.filter((x) => x.kind === 'account' && x.inRetirement && !BELONGINGS.includes(x.type) && x.scope !== 'business' && !TAX_FREE_ACCOUNTS.includes(x.type))) {
+    const g = r.growth !== undefined && r.growth !== '' ? num(r.growth) : Math.min(num(a.growth ?? DEFAULT_ASSUMPTIONS.growth), 3);
+    const amt = Math.max(0, num(r.balance)) * pct(g);
+    const owners = people.some((p) => p.id === r.owner) ? [r.owner] : people.map((p) => p.id);
+    for (const id of owners) interestBy[id] += amt / owners.length;
+  }
+  // Where business money comes from: personally owned rentals or the company.
+  const bizCash = biz ? num(biz.cash) : 0;
+  const coCash = biz ? Math.max(0, num(biz.companyCash)) : 0;
+  const personalCash = Math.max(0, bizCash - coCash);
+  const B = business === null || business === undefined ? Math.max(0, bizCash) : Math.max(0, num(business));
+  const fromCo = personalCash + coCash > 0 ? coCash / (personalCash + coCash) : 1;
+  const scaleP = personalCash > 0 ? (B * (1 - fromCo)) / personalCash : 0;
+  const divEach = (B * fromCo) / n;
   const info = people.map((p) => {
     const retireAge = num(a.retireAges?.[p.id]) || num(p.retireAge) || 67;
     let earned = statePension ? (p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension)) : 0;
@@ -709,29 +734,51 @@ export function drawdownTax(people, records, a = {}, { gross = 0, statePension =
     const bp = biz?.byPerson?.[p.id] || {};
     const s = Math.min(25, Math.max(0, num(lumpPct[p.id]))) / 100;
     const taxFree = s ? Math.max(0, 0.25 - s) / (1 - s) : 0.25;
-    const b = { earned, property: num(bp.profit), interest: num(bp.interest), dividends: biz ? num(biz.companyCash) / n : 0 };
+    const b = { earned, property: Math.max(0, num(bp.profit)) * scaleP, interest: Math.max(0, num(bp.interest)) * scaleP, savings: interestBy[p.id], dividends: divEach };
     return { p, b, f: 1 - taxFree, avail: anyPots ? potsBy[p.id] || 0 : Infinity };
   });
-  const cash = info.reduce((s, x) => s + x.b.earned, 0) + (biz ? num(biz.cash) : 0);
+  const stateGross = info.reduce((t, x) => t + x.b.earned, 0);
+  const sav = Math.max(0, num(savings));
   const run = (W) => {
-    const draws = splitDraw(W, info.map((x) => ({ id: x.p.id, avail: x.avail === Infinity ? W : x.avail, level: x.b.earned + x.b.property + x.b.dividends, f: x.f })));
+    const draws = splitDraw(W, info.map((x) => ({ id: x.p.id, avail: x.avail === Infinity ? W : x.avail, level: x.b.earned + x.b.property + x.b.dividends + x.b.savings, f: x.f })));
     const byPerson = {};
+    const src = { state: 0, pension: 0, savings: 0, business: 0 };
     let tax = 0, income = 0;
     for (const x of info) {
       const w = draws[x.p.id] || 0;
-      const r = personIncomeTax({ ...x.b, earned: x.b.earned + w * x.f, date });
+      const e = x.b.earned + w * x.f;
+      // Tax put against each source in turn.
+      const t1 = personIncomeTax({ earned: x.b.earned, date }).tax;
+      const t2 = personIncomeTax({ earned: e, date }).tax;
+      const t3 = personIncomeTax({ earned: e, property: x.b.property, interest: x.b.interest, date }).tax;
+      const t4 = personIncomeTax({ earned: e, property: x.b.property, interest: x.b.interest, savings: x.b.savings, date }).tax;
+      const r = personIncomeTax({ ...x.b, earned: e, date });
+      const sources = { state: t1, pension: t2 - t1, business: t3 - t2 + (r.tax - t4), savings: t4 - t3 };
+      for (const k of Object.keys(src)) src[k] += sources[k];
       const taxable = r.income;
+      const all = taxable + w * (1 - x.f);
       const band = taxable > RULES.additionalRateStart ? 'additional' : taxable > RULES.higherRateStart ? 'higher' : taxable > RULES.personalAllowance ? 'basic' : 'none';
-      byPerson[x.p.id] = { pension: w, taxable, income: taxable + w * (1 - x.f), tax: r.tax, effective: taxable + w * (1 - x.f) > 0 ? r.tax / (taxable + w * (1 - x.f)) : 0, marginal: r.marginal, band };
-      tax += r.tax; income += taxable + w * (1 - x.f);
+      byPerson[x.p.id] = { pension: w, taxable, income: all, tax: r.tax, effective: all > 0 ? r.tax / all : 0, marginal: r.marginal, band, sources };
+      tax += r.tax; income += all;
     }
-    return { tax, income, byPerson };
+    return { tax, income, byPerson, src };
   };
   const g = Math.max(0, num(gross));
   const r = run(g);
   const next = run(g + 1000);
-  const total = cash + g;
-  return { gross: total, drawn: g, tax: r.tax, net: total - r.tax, income: r.income, effective: r.income > 0 ? r.tax / r.income : 0, marginal: (next.tax - r.tax) / 1000, byPerson: r.byPerson };
+  const row = (grossAmt, t) => ({ gross: grossAmt, tax: t, net: grossAmt - t });
+  const sources = {
+    state: row(stateGross, r.src.state),
+    pension: row(g, r.src.pension),
+    savings: row(sav, r.src.savings),
+    business: row(B, r.src.business),
+  };
+  const total = stateGross + g + sav + B;
+  return {
+    gross: total, drawn: g, tax: r.tax, net: total - r.tax, income: r.income,
+    effective: total > 0 ? r.tax / total : 0, marginal: (next.tax - r.tax) / 1000,
+    sources, savingsInterest: Object.values(interestBy).reduce((t, v) => t + v, 0), businessDefault: Math.max(0, bizCash), byPerson: r.byPerson,
+  };
 }
 
 /**
