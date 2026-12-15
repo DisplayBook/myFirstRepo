@@ -387,7 +387,7 @@ function viewHome() {
     ${ren.length > soon.length ? `<details><summary>Later (${ren.length - soon.length})</summary><ul class="list">${ren.filter((r) => r.days > 90).map(renewalRow).join('')}</ul></details>` : ''}
     ${!ren.length ? '<p class="muted small">Add insurance policies and mortgage deal-end dates to see them here.</p>' : ''}
   </section>
-  <a class="card link" href="#/retire"><h2>Bucket list</h2><p>${bucket.length ? `${done} of ${bucket.length} done · still to do ${money(bucket.filter((b) => !b.done).reduce((t, b) => t + (Number(b.cost) || 0), 0))}` : 'Start your list of things you’d love to do.'}</p><span class="more">See the list →</span></a>`;
+  <a class="card link" href="#/retire/bucket"><h2>Bucket list</h2><p>${bucket.length ? `${done} of ${bucket.length} done · still to do ${money(bucket.filter((b) => !b.done).reduce((t, b) => t + (Number(b.cost) || 0), 0))}` : 'Start your list of things you’d love to do.'}</p><span class="more">See the list →</span></a>`;
 }
 
 function listRows(items, rowFn) { return items.length ? `<ul class="list">${items.map(rowFn).join('')}</ul>` : ''; }
@@ -538,12 +538,16 @@ function viewRetire() {
   const prioLabel = { must: 'Must do', want: 'Would love to', maybe: 'Maybe' };
   const lumpAgeOf = (p) => Number(w.lumpAge[p.id]) || Math.max(w.retireAges[p.id], Number(a.accessAge) || 57, earliestPensionAge(p.dob));
   const sel = (key, label, opts, hint) => `<label class="field"><span>${label}</span><select data-w="${key}">${opts.map(([v, l]) => `<option value="${v}" ${w[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint ? `<small>${hint}</small>` : ''}</label>`;
+  const tab = state.retireTab || 'overview';
+  const tabs = [['overview', 'Overview'], ['tax', 'Income & tax'], ['adviser', 'Adviser'], ['bucket', 'Bucket list']];
   return `<h1>Retirement planner</h1>
-  <section class="card plan">
-    <div class="plan-head">
-      <div><h2>What if…</h2><p class="muted small">Move the sliders to see how your money lasts. Nothing changes until you tap “Save as our plan”.</p></div>
-      <div class="plan-actions"><button class="btn small" data-reset-whatif>Reset</button><button class="btn small primary" data-save-plan>Save as our plan</button></div>
-    </div>
+  <div id="retire-summary"></div>
+  <div class="retire-layout">
+  <aside class="plan-side">
+  <details class="card plan" id="plan-panel" ${state.planOpen === false ? '' : 'open'}>
+    <summary class="plan-sum"><h2>Your plan</h2><span class="muted small">Ages, spending, growth</span></summary>
+    <p class="muted small plan-intro">Move the sliders to see what changes. Nothing is saved until you tap “Save as our plan”.</p>
+    <div class="plan-actions"><button class="btn small" data-reset-whatif>Reset</button><button class="btn small primary" data-save-plan>Save as our plan</button></div>
     <div class="plan-people">
       ${ppl.map((p, i) => {
         const age = Math.floor(ageOn(p.dob) ?? 40);
@@ -564,17 +568,27 @@ function viewRetire() {
         ${slider('extraPct', 'Extra pension saving (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
         ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
         ${ofKind('property').length ? slider('rentGrowth', 'Rent increases (a year)', 0, 8, 0.5, w.rentGrowth, (v) => `${v}%`) : ''}
-        ${sel('lumpUse', 'Tax-free cash goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each. You can take it from 55 (57 from April 2028), even before you retire. Later withdrawals then carry less tax-free.`)}
+      </fieldset>
+      <fieldset class="plan-group"><legend>Tax-free cash</legend>
+        ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each. You can take it from 55 (57 from April 2028), even before you retire. Later withdrawals then carry less tax-free.`)}
       </fieldset>
     </div>
     <div class="toggle-row plan-foot">
       <label class="check"><input type="checkbox" id="real" ${state.realMoney ? 'checked' : ''}> Show in today’s money (after ${a.inflation}% inflation)</label>
       ${ofKind('property').length ? `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Include rental income after tax (${money(businessIncome(ppl, state.records, { retired: true }).net)} a year)</label>` : ''}
     </div>
-  </section>
+  </details>
+  </aside>
+  <div class="retire-main">
+  <nav class="subtabs" role="tablist" aria-label="Retirement">
+    ${tabs.map(([k, l]) => `<button role="tab" class="subtab" data-rtab="${k}" aria-selected="${tab === k}">${l}<span class="tab-count" data-count="${k}"></span></button>`).join('')}
+  </nav>
+  <div class="rpanel" data-panel="overview" ${tab === 'overview' ? '' : 'hidden'}>
   <div id="retire-results"></div>
-  <div id="tax-card"></div>
-  <div id="adviser"></div>
+  </div>
+  <div class="rpanel" data-panel="tax" ${tab === 'tax' ? '' : 'hidden'}><div id="tax-card"></div></div>
+  <div class="rpanel" data-panel="adviser" ${tab === 'adviser' ? '' : 'hidden'}><div id="adviser"></div></div>
+  <div class="rpanel" data-panel="bucket" ${tab === 'bucket' ? '' : 'hidden'}>
   <section class="card">${sectionHead('Bucket list', 'bucket')}
     ${bucket.length ? `<ul class="list">${bucket.map((b) => `<li class="row bucket ${b.done ? 'done' : ''}" data-edit="${b.id}">
       <button class="tick" data-tick="${b.id}" aria-label="${b.done ? 'Mark not done' : 'Mark done'}">${b.done ? '✓' : ''}</button>
@@ -583,7 +597,8 @@ function viewRetire() {
       <p class="muted small right">Still to do: ${money(bucket.filter((b) => !b.done).reduce((s, b) => s + (Number(b.cost) || 0), 0))} · items with a year are paid from savings in the projection (★ on the chart).</p>`
       : empty('What would you love to do? Add trips, experiences and big purchases, with a rough cost and year.')}
   </section>
-  <details class="card"><summary><h2>How this is worked out</h2></summary>
+  </div>
+  <details class="card how"><summary><h2>How this is worked out</h2></summary>
     <ul class="small">
       <li>Each pension grows at the growth rate minus its fees. Contributions are added monthly until that person retires; ones based on % of salary rise ${a.salaryGrowth}% a year with salary.</li>
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
@@ -594,8 +609,10 @@ function viewRetire() {
       <li>Mortgages and loans: payments still running once you have both retired are paid on top of your spending (repayment mortgages until the end of the term; interest-only mortgages pay just the interest). An interest-only mortgage you plan to repay from savings is paid off in one go in its end year, from savings and pensions.</li>
       <li>With “Include rental income”, the business’s cash flow after mortgage payments and costs (and corporation tax for a company) is counted every year once you have both retired. Rents rise by the “Rent increases” rate (${state.whatIf?.rentGrowth ?? a.rentGrowth ?? a.inflation}% a year), running costs with inflation, and mortgage payments stay the same until a repayment mortgage is paid off (interest-only ones carry on); the personal tax on it is worked out with your other income each year. Business accounts count only if you tick “Count towards retirement”; a director’s loan is shown in the adviser.</li>
       <li>The adviser uses UK rules for the ${RULES.taxYear} tax year and changes already announced (checked ${dateFmt(RULES.checked)}). Income tax uses the rates for England, Wales and Northern Ireland.</li>
-      <li>Pots and savings are shown before any tax due when they’re eventually drawn. Income tax uses the rates for England, Wales and Northern Ireland. This is an estimate to help you plan, not financial advice.</li>
-    </ul></details>`;
+      <li>Pots and savings are shown before any tax due when they’re eventually drawn. This is an estimate to help you plan, not financial advice.</li>
+    </ul></details>
+  </div>
+  </div>`;
 }
 
 function whatIfAssumptions() {
@@ -618,6 +635,9 @@ function renderAdviser() {
   const ihtTile = estate.now.tax > 0
     ? tile('Inheritance tax if you both died today', money(estate.now.tax), estate.now.fromPensions > 0 ? `${money(estate.now.fromPensions)} of it from pensions (rules from Apr 2027)` : `estate ${moneyShort(estate.now.total)} · allowances ${moneyShort(estate.now.threshold)}`, 'neg')
     : tile('Inheritance tax today', money(0), `estate ${moneyShort(estate.now.total)} within ${moneyShort(estate.now.threshold)} allowances`, 'pos');
+  const acts = res.items.filter((i) => i.level === 'act').length;
+  const badge = $('[data-count="adviser"]');
+  if (badge) badge.textContent = acts ? String(acts) : '';
   host.innerHTML = `<section class="card adviser">
     <h2>Your adviser</h2>
     <p class="muted small">Recommendations from your figures and the current UK rules (${RULES.taxYear}, checked ${dateFmt(RULES.checked)}), guided by <i>Die with Zero</i>: enjoy your money while you can, give when it helps most, and leave as little as possible to tax. They follow the sliders above.</p>
@@ -682,12 +702,13 @@ function renderRetireResults() {
     const cash = l ? ` · ${money(real ? l.real : l.amount)} tax-free cash at ${lAge} ${useLabel}` : '';
     return tile(`${esc(p.name)}’s pensions at ${p.retireAge}`, money(real ? r.real : r.pot), `in ${r.year}${cash}`);
   }).join('');
-  host.innerHTML = `<div class="tiles">
+  const sumHost = $('#retire-summary');
+  if (sumHost) sumHost.innerHTML = `<div class="tiles summary-tiles">
       ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)} a year`, s.ranOut ? 'neg' : 'pos')}
       ${s.retiredTax ? tile('Net income in retirement', `${money(s.retiredTax.netReal)}<small>/yr</small>`, `after ${money(s.retiredTax.taxReal)} tax (${pctFmt(s.retiredTax.effective)} of your income) in ${s.retiredTax.year}, today’s money`) : tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
       ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}${real ? ', today’s money' : ''}`)}
-    </div>
-    ${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
+    </div>`;
+  host.innerHTML = `${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
     <section class="card">
       <h2>Pots over time</h2>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}<span><i class="sw star">★</i>Bucket list</span></div>
@@ -696,7 +717,7 @@ function renderRetireResults() {
       ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(val(y, y.total))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td><td>${y.tax ? money(val(y, y.tax)) : ''}</td></tr>`).join('')}
       </tbody></table></div></details>
     </section>`;
-  stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
+  if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
   renderTaxCard(proj, a);
   scheduleAdviser();
 }
@@ -767,7 +788,7 @@ function renderTaxCard(proj, a) {
   const max = tc.limit ? cap : Math.max(150000, Math.ceil((tc.gross * 1.5) / 10000) * 10000);
   const savMax = tc.limit ? cap : Math.max(50000, Math.ceil((tc.savings * 1.5) / 10000) * 10000);
   const bizMax = tc.limit ? cap : Math.max(50000, Math.ceil((Math.max(bizDefault, tc.business) * 2) / 10000) * 10000);
-  host.innerHTML = `<section class="card tax-card">
+  host.innerHTML = `<section class="card tax-summary">
     <h2>Income &amp; tax in retirement</h2>
     <p class="muted small">In ${first.year}, the first year you’ve both retired${real ? ' (today’s money)' : ''}. Your spending target is after tax; the plan draws enough extra to pay it.</p>
     <div class="tiles">
@@ -776,10 +797,16 @@ function renderTaxCard(proj, a) {
       ${tile('To spend after tax', money(v(first, first.net)), `you planned ${money(v(first, first.spend))}`, first.net + 1 < first.spend ? 'neg' : 'pos')}
       ${tile('Tax over your retirement', money(s.lifetimeTax), `all years to ${a.endAge || 95}, today’s money`)}
     </div>
+    <h3>Each of you in ${first.year}</h3>
     <div class="tscroll"><table class="tbl tax-people"><thead><tr><th></th><th>From pensions</th><th>Taxable income</th><th>Tax</th><th>Average rate</th><th>Top rate</th></tr></thead><tbody>
       ${ppl.map((p) => { const t = first.taxBy[p.id]; const taxable = first.taxable[p.id] || 0; return `<tr><td><b>${esc(p.name)}</b></td><td>${money(v(first, t.pension))}</td><td>${money(v(first, taxable))}</td><td>${money(v(first, t.tax))}</td><td>${pctFmt(t.effective)}</td><td>${rateText(t.marginal)}</td></tr>`; }).join('')}
     </tbody></table></div>
-    <h3>Tax calculator</h3>
+    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th><th>Coming in</th><th>Tax</th><th>After tax</th>${ppl.map((p) => `<th>${esc(p.name)} rate</th>`).join('')}</tr></thead><tbody>
+      ${rows.map((y) => `<tr><td>${y.year}</td><td>${money(v(y, y.gross))}</td><td>${money(v(y, y.tax))}</td><td>${money(v(y, y.net))}</td>${ppl.map((p) => `<td>${pctFmt(y.taxBy[p.id].effective)} · top ${pctFmt(y.taxBy[p.id].marginal, 0)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div></details>
+  </section>
+  <section class="card tax-card">
+    <h2>Tax calculator</h2>
     <p class="muted small">Choose how much you take a year from each place to see the tax on each, the total and what’s left (today’s money and today’s tax bands).</p>
     <div class="seg" role="radiogroup" aria-label="Who takes what">
       <label><input type="radio" name="tc-mode" value="auto" ${tc.mode === 'auto' ? 'checked' : ''}> Share it for least tax</label>
@@ -799,9 +826,6 @@ function renderTaxCard(proj, a) {
     <p class="small tc-budget" id="tc-budget"></p>
     <label class="check"><input type="checkbox" id="tc-state" ${tc.withState ? 'checked' : ''}> Include State Pensions${ppl.some((p) => p.retireAge < p.spa) ? ' (from 67 or your State Pension age)' : ''}</label>
     <div id="tc-result"></div>
-    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th><th>Coming in</th><th>Tax</th><th>After tax</th>${ppl.map((p) => `<th>${esc(p.name)} rate</th>`).join('')}</tr></thead><tbody>
-      ${rows.map((y) => `<tr><td>${y.year}</td><td>${money(v(y, y.gross))}</td><td>${money(v(y, y.tax))}</td><td>${money(v(y, y.net))}</td>${ppl.map((p) => `<td>${pctFmt(y.taxBy[p.id].effective)} · top ${pctFmt(y.taxBy[p.id].marginal, 0)}</td>`).join('')}</tr>`).join('')}
-    </tbody></table></div></details>
   </section>`;
   const potWarn = () => {
     if (tc.mode !== 'manual') return '';
@@ -877,6 +901,19 @@ function renderTaxCard(proj, a) {
 }
 
 function bindRetire() {
+  const panel = $('#plan-panel');
+  // On phones the plan starts folded so the results come first.
+  const wideScreen = window.matchMedia('(min-width: 1100px)').matches;
+  if (panel && wideScreen) panel.open = true; // always shown beside the results
+  else if (panel && state.planOpen === undefined) panel.open = false;
+  panel?.addEventListener('toggle', () => { if (!wideScreen) state.planOpen = panel.open; });
+  main.querySelectorAll('[data-rtab]').forEach((b) => b.addEventListener('click', () => {
+    const t = b.dataset.rtab;
+    state.retireTab = t;
+    main.querySelectorAll('[data-rtab]').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    main.querySelectorAll('.rpanel').forEach((x) => { x.hidden = x.dataset.panel !== t; });
+    if (t === 'overview') renderRetireResults(); // the chart needs to be visible to draw
+  }));
   renderRetireResults();
   main.querySelectorAll('input[type=range][data-w]').forEach((r) => r.addEventListener('input', () => {
     const v = Number(r.value);
@@ -1346,6 +1383,9 @@ function route() {
   }
   const name = (hash.split('/')[0] || 'home');
   const view = VIEWS[name] ? name : 'home';
+  // #/retire/<tab> opens a tab of the retirement page (e.g. the bucket list).
+  const sub = hash.split('/')[1];
+  if (view === 'retire' && ['overview', 'tax', 'adviser', 'bucket'].includes(sub)) { state.retireTab = sub; history.replaceState(null, '', '#/retire'); }
   const y = view === route.last ? window.scrollY : 0;
   // Keep the what-if sliders' focus smooth: don't redraw the retirement screen
   // on remote updates while someone is dragging.
@@ -1353,6 +1393,7 @@ function route() {
   // The chat keeps what is being typed and the answer streaming in: synced changes
   // don't redraw it (each question is sent with the latest figures anyway).
   if (view === 'ask' && route.last === 'ask') return;
+  main.classList.toggle('wide', view === 'retire');
   main.innerHTML = VIEWS[view]();
   route.last = view;
   document.querySelectorAll('.tabbar a').forEach((a) => a.toggleAttribute('aria-current', a.dataset.tab === view));
