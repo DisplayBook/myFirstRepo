@@ -260,3 +260,5 @@ h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
 .seg label:has(input:checked) { background: var(--accent, #1f6f5c); color: #fff; }
 .seg label:has(input:focus-visible) { outline: 2px solid var(--accent, #1f6f5c); outline-offset: 2px; }
 .tc-person h4 { margin: .25rem 0; display: flex; align-items: center; gap: .4rem; }
+.neg-text { color: var(--warn); }
+.tc-budget { margin: .1rem 0 .4rem; }
