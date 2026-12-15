@@ -209,3 +209,43 @@ test('spending later in life: gradually less, and care costs in the last years',
   assert.ok(last.every((y) => Math.abs(y.careCost - 70000) < 1 && Math.abs(y.spend - 90000) < 1), JSON.stringify(last.map((y) => [y.year, y.careCost])));
   assert.equal(c.years[c.years.length - 4].careCost, 0);
 });
+
+test('life insurance: premiums in retirement, and the survivor if one of you dies', async () => {
+  const { lifePolicies, lifeRunning } = await import('../../family-finance/js/calc.js');
+  const people = [
+    { id: 'a', name: 'A', dob: '1966-12-15', retireAge: 61, spa: 67, statePension: 10000 },
+    { id: 'b', name: 'B', dob: '1966-12-15', retireAge: 61, spa: 67, statePension: 10000 },
+  ];
+  const recs = [
+    { kind: 'pension', owner: 'a', value: 400000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'pension', owner: 'b', value: 100000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'pension', type: 'db', owner: 'a', dbIncome: 8000, dbAge: 60 },
+    { kind: 'policy', scope: 'personal', type: 'life', covered: 'a', cover: 250000, premium: 40, frequency: 'monthly', lifeTerm: 'term', lifeEnd: '2035-06-01' },
+    { kind: 'policy', scope: 'personal', type: 'life', covered: 'joint', cover: 100000, premium: 600, frequency: 'annual', lifeTerm: 'whole', paysOn: 'second', inTrust: 'yes' },
+  ];
+  const L = lifePolicies(recs);
+  assert.equal(L.length, 2);
+  assert.ok(lifeRunning(L[0], 2035) && !lifeRunning(L[0], 2036) && lifeRunning(L[1], 2090));
+  const a = { growth: 0, inflation: 0, targetIncome: 30000, afterTax: false };
+  const normal = project(people, recs, a, NOW);
+  // Retired from 2028: both premiums until the term ends in 2035, then the whole-of-life one.
+  near(normal.years.find((y) => y.year === 2030).insuranceCost, 480 + 600, 0.01);
+  near(normal.years.find((y) => y.year === 2040).insuranceCost, 600, 0.01);
+  // A dies in 2032 at 65: their term cover and pensions pass to B, tax-free (under 75).
+  const p = project(people, recs, { ...a, death: { id: 'a', year: 2032 } }, NOW);
+  const d = p.summary.death;
+  assert.equal(d.survivor, 'b');
+  assert.equal(d.cover, 250000);
+  assert.ok(d.taxFree);
+  assert.ok(d.pensions > 300000);
+  const y = p.years.find((x) => x.year === 2034);
+  assert.equal(y.byPerson.a, 0);
+  near(y.spend, 30000 * 0.7, 0.01); // the survivor spends 70%
+  near(y.income.state, 10000, 0.01); // only B's State Pension (B is 67 in 2034)
+  near(y.income.db, 4000, 0.01); // half of A's final-salary pension
+  near(y.insuranceCost, 0, 0.01); // A's and the joint policy's premiums stop
+  // The plan runs to B's 95, not A's.
+  assert.equal(p.years[p.years.length - 1].year, normal.years[normal.years.length - 1].year);
+  // Dying after the term ends: no cover.
+  assert.equal(project(people, recs, { ...a, death: { id: 'a', year: 2037 } }, NOW).summary.death.cover, 0);
+});

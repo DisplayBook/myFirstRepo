@@ -438,6 +438,13 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     return { ...p, age0: age, retireAge, spa: num(p.spa) || statePensionAge(p.dob)?.age || 67, statePension: p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension) };
   });
   if (!ppl.length) return { years: [], people: [], summary: null };
+  // "If one of us died": `a.death` = { id, year, spendPct, dbPct }. From that year the
+  // survivor carries on alone (see below).
+  const death = a.death && ppl.length > 1 && ppl.some((p) => p.id === a.death.id) ? { spendPct: 70, dbPct: 50, ...a.death, year: num(a.death.year) } : null;
+  const survivor = death ? ppl.find((p) => p.id !== death.id) : null;
+  const dead = (p, yr) => !!death && p.id === death.id && yr >= death.year;
+  const life = lifePolicies(records);
+  let deathEvent = null;
 
   const pots = records.filter((r) => r.kind === 'pension' && r.type !== 'db').map((p) => ({
     owner: ppl.some((x) => x.id === p.owner) ? p.owner : ppl[0].id,
@@ -471,8 +478,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const lumps = {};
 
   const ageIn = (p, y) => p.age0 + (y - year0);
-  const lastRetireYear = Math.max(...ppl.map((p) => year0 + Math.max(0, Math.ceil(p.retireAge - p.age0))));
-  const endYear = Math.max(...ppl.map((p) => year0 + Math.ceil(num(a.endAge) - p.age0)), lastRetireYear + 1);
+  const lastRetireYear = Math.max(...ppl.map((p) => Math.min(year0 + Math.max(0, Math.ceil(p.retireAge - p.age0)), death && p.id === death.id ? Math.max(year0, death.year) : Infinity)));
+  const endYear = Math.max(...ppl.filter((p) => !death || p.id !== death.id).map((p) => year0 + Math.ceil(num(a.endAge) - p.age0)), lastRetireYear + 1);
   const extra = pct(a.extraPct);
 
   const years = [];
@@ -553,10 +560,27 @@ export function project(people, records, assumptions = {}, now = new Date()) {
 
   for (let y = year0; y < endYear; y += 1) {
     const yrs = y - year0;
+    if (death && y + 1 === Math.max(year0 + 1, death.year) && !deathEvent) {
+      // Their pensions pass to the survivor: tax-free if they die before 75 (shown here
+      // as tax-free savings), otherwise taxed as the survivor's income; either way
+      // they can be drawn at any age. Life cover on them is paid out, tax-free.
+      const p = ppl.find((x) => x.id === death.id);
+      const under75 = ageIn(p, death.year) < 75;
+      let passed = 0;
+      for (const pot of pots.filter((x) => x.owner === death.id)) {
+        passed += pot.balance;
+        if (under75) { saved += pot.balance; pot.balance = 0; }
+        pot.owner = survivor.id; pot.inherited = true;
+      }
+      const cover = life.filter((l) => (l.covered === death.id || (l.covered === 'joint' && l.paysOn === 'first')) && lifeRunning(l, death.year)).reduce((t, l) => t + l.cover, 0);
+      saved += cover;
+      if (dlaLeft[death.id]) { dlaLeft[survivor.id] = (dlaLeft[survivor.id] || 0) + dlaLeft[death.id]; dlaLeft[death.id] = 0; }
+      deathEvent = { id: death.id, year: death.year, age: Math.floor(ageIn(p, death.year)), survivor: survivor.id, survivorAge: Math.floor(ageIn(survivor, death.year)), pensions: passed, taxFree: under75, cover, deflate: (1 + infl) ** (death.year - year0) };
+    }
     // Grow pots monthly with contributions while the owner works.
     for (const pot of pots) {
       const owner = ppl.find((p) => p.id === pot.owner);
-      const working = ageIn(owner, y) < owner.retireAge;
+      const working = !pot.inherited && !dead(owner, y + 1) && ageIn(owner, y) < owner.retireAge;
       const rm = (1 + pct(pot.growth)) ** (1 / 12) - 1;
       let monthly = 0;
       if (working) {
@@ -571,7 +595,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       const workMonths = working ? Math.min(12, Math.max(0, Math.round((owner.retireAge - ageIn(owner, y)) * 12))) : 0;
       for (let m = 0; m < 12; m += 1) pot.balance = pot.balance * (1 + rm) + (m < workMonths ? monthly : 0);
     }
-    const allRetiredBefore = ppl.every((p) => ageIn(p, y) >= p.retireAge);
+    const allRetiredBefore = ppl.every((p) => dead(p, y) || ageIn(p, y) >= p.retireAge);
     const savedReturn = Math.max(0, saved * pct(savedGrowth));
     saved = saved * (1 + pct(savedGrowth)) + (allRetiredBefore ? 0 : savedMonthly * 12);
     for (const o of others) o.balance = o.balance * (1 + pct(o.growth)) + (allRetiredBefore ? 0 : o.monthly * 12);
@@ -579,7 +603,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const yEnd = y + 1;
     // Record pots at each person's retirement.
     for (const p of ppl) {
-      if (atRetire[p.id] === undefined && ageIn(p, yEnd) >= p.retireAge) {
+      if (atRetire[p.id] === undefined && !dead(p, yEnd) && ageIn(p, yEnd) >= p.retireAge) {
         const v = pots.filter((x) => x.owner === p.id).reduce((s, x) => s + x.balance, 0);
         atRetire[p.id] = { year: yEnd, pot: v, real: v / (1 + infl) ** (yEnd - year0) };
       }
@@ -587,8 +611,9 @@ export function project(people, records, assumptions = {}, now = new Date()) {
 
     // Spending in retirement and bucket-list costs.
     const deflate = (1 + infl) ** (yEnd - year0);
-    const allRetired = ppl.every((p) => ageIn(p, yEnd) >= p.retireAge);
-    const n = ppl.length;
+    const allRetired = ppl.every((p) => dead(p, yEnd) || ageIn(p, yEnd) >= p.retireAge);
+    const alive = ppl.filter((p) => !dead(p, yEnd));
+    const n = alive.length;
     // Each person's income before tax this year (nominal): State Pension, DB pensions,
     // and once you've both retired the rental business; plus returns on taxed savings.
     const base = {};
@@ -613,7 +638,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const applyCo = (W) => {
       coTaken = W;
       companyKept = coAvail - W;
-      coDraw = companyDraw(W, dlaLeft, ppl.map((p) => p.id));
+      coDraw = companyDraw(W, dlaLeft, alive.map((p) => p.id));
       if (coDraw.repaidTotal > 0) {
         dlaRepaidReal += coDraw.repaidTotal / deflate;
         if (dlaClearedYear === null && Object.values(dlaLeft).every((v) => v < 0.5)) dlaClearedYear = yEnd;
@@ -631,13 +656,21 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     }
     let stateIn = 0, dbIn = 0;
     for (const p of ppl) {
+      if (dead(p, yEnd)) { base[p.id] = { earned: 0, property: 0, interest: 0, dividends: 0, savings: 0 }; continue; }
       let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
       stateIn += earned;
       for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) { earned += d.income * deflate; dbIn += d.income * deflate; }
-      const bp = bizNow?.byPerson?.[p.id] || {};
+      const bp = { profit: 0, interest: 0, ...(bizNow?.byPerson?.[p.id] || {}) };
+      if (death && p.id === survivor.id && yEnd >= death.year) {
+        // The survivor gets a share of the other's final-salary pension, and their rental share.
+        const other = ppl.find((x) => x.id === death.id);
+        for (const d of dbs) if (d.owner === death.id && ageIn(other, yEnd) >= Math.min(d.from, ageIn(other, death.year))) { const v = d.income * deflate * pct(death.dbPct); earned += v; dbIn += v; }
+        const ob = bizNow?.byPerson?.[death.id] || {};
+        bp.profit += num(ob.profit); bp.interest += num(ob.interest);
+      }
       base[p.id] = {
         earned, property: num(bp.profit), interest: num(bp.interest),
-        dividends: coDraw ? coDraw.dividends[p.id] : 0,
+        dividends: coDraw ? coDraw.dividends[p.id] || 0 : 0,
         savings: afterTax ? (savedReturn * taxedShare) / n : 0,
       };
       fixedIncome += earned;
@@ -664,7 +697,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     };
     // Die with Zero spending pattern: spend most in the active "go-go" years, less
     // in the "slow-go" years (75+) and the "no-go" years (85+), by the older person's age.
-    const oldest = Math.max(...ppl.map((p) => ageIn(p, yEnd)));
+    const oldest = Math.max(...alive.map((p) => ageIn(p, yEnd)));
     const phase = spendPhase(a, oldest);
     // Care in the last years of the plan (today's money a year), on top of spending.
     const careYears = Math.max(0, Math.round(num(a.careYears ?? 3)));
@@ -674,7 +707,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     let lumpThisYear = 0;
     for (const p of ppl) {
       const share = Math.min(25, Math.max(0, num(lumpPct[p.id]))) / 100;
-      if (!share || lumps[p.id] || !lumpDue(p, yEnd)) continue;
+      if (!share || lumps[p.id] || dead(p, yEnd) || !lumpDue(p, yEnd)) continue;
       const own = pots.filter((x) => x.owner === p.id);
       const total = own.reduce((t, x) => t + x.balance, 0);
       const amount = Math.min(total * share, lumpCap); // the allowance is a fixed sum, not raised with inflation
@@ -718,18 +751,22 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       homeSale = { year: yEnd, mode: hs.mode, value, costs, mortgage, newHome, stampDuty: sdlt, buyCosts, released, deflate, rent: rentMonthly, ages: Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, yEnd))])) };
     }
     const rentCost = rentMonthly && allRetired ? rentMonthly * 12 * deflate : 0;
+    // Life insurance premiums still running once you've both retired (before that they
+    // come out of salaries). Premiums usually stay the same in money terms.
+    const insuranceCost = allRetired ? life.filter((l) => lifeRunning(l, yEnd) && !(death && yEnd >= death.year && (l.covered === death.id || l.covered === 'joint'))).reduce((t, l) => t + l.premium, 0) : 0;
     const debt = { payments: 0, lumpSum: 0 };
     for (const x of debtList) {
       if (x.cleared) continue;
       const row = x.sched[yEnd];
       if (row) { debt.payments += row.payments; debt.lumpSum += row.lumpSum; }
     }
-    const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum + rentCost; // rent after selling the home counts here too
+    const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum + rentCost + insuranceCost; // rent and life insurance premiums count here too
     // Once you've both retired the spending target is after tax, so the tax on your
     // income is part of what has to be paid for.
     const taxOn = afterTax && allRetired;
     let tax0 = afterTax ? taxFor().total : 0;
-    const spend = allRetired ? num(a.targetIncome) * phase * deflate + careCost : 0;
+    const alone = death && yEnd >= death.year ? pct(death.spendPct) : 1; // a survivor spends less than a couple
+    const spend = allRetired ? num(a.targetIncome) * phase * alone * deflate + careCost : 0;
     // 'As needed': take from the company what this year's spending (and its tax) needs
     // after your other income, as far as the company's cash goes.
     if (bizNow && companyMode === 'needed') {
@@ -756,7 +793,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     let drawn = 0;
     let fromSavings = 0;
     const pensionDrawn = {};
-    const openPots = () => pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return ageIn(o, yEnd) >= a.accessAge && pot.balance > 0; });
+    const openPots = () => pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return (pot.inherited || ageIn(o, yEnd) >= a.accessAge) && pot.balance > 0; });
     // Gross pension withdrawals that leave `net` after the extra tax, shared between you
     // so your taxable incomes stay as level as the pots allow (using both allowances).
     const pensionFor = (net) => {
@@ -840,7 +877,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
       business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
     } : null;
-    snapshot(yEnd, { rentCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { rentCost, insuranceCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -860,6 +897,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
     shortfallYears,
     homeSale,
+    death: deathEvent,
     lumps,
     // Income and tax in the first year you've both retired, and tax over retirement.
     retiredTax: (() => {
@@ -1138,6 +1176,19 @@ export function spendPhase(a, oldest) {
   }
   return 1;
 }
+
+/** Life insurance policies, with when they end (null = whole of life). */
+export function lifePolicies(records) {
+  return records.filter((r) => r.kind === 'policy' && r.scope !== 'business' && r.type === 'life').map((r) => ({
+    r, covered: r.covered || 'joint', cover: num(r.cover), premium: annualPremium(r),
+    whole: r.lifeTerm === 'whole',
+    endYear: r.lifeTerm === 'whole' ? null : (r.lifeEnd ? Number(String(r.lifeEnd).slice(0, 4)) : null),
+    paysOn: r.paysOn === 'second' ? 'second' : 'first',
+    inTrust: r.inTrust === 'yes' ? 'yes' : r.inTrust === 'no' ? 'no' : 'unsure',
+  }));
+}
+/** Is the policy still running in `year`? (A term policy with no end date counts as running.) */
+export const lifeRunning = (l, year) => l.whole || !l.endYear || year <= l.endYear;
 
 export const SELLING_COSTS = 0.02; // estate agent and solicitor, about 2% of the price
 export const BUYING_COSTS = 0.01; // solicitor, survey and moving, about 1%

@@ -383,3 +383,11 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .compare-tbl tr.on td { background: var(--accent-soft); }
 .compare-tbl td.pos { color: var(--good); } .compare-tbl td.neg { color: var(--bad); }
 .compare-tbl td:not(:first-child), .compare-tbl th:not(:first-child) { text-align: right; }
+
+.survivor-card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .8rem; }
+.survivor-card > summary::-webkit-details-marker { display: none; }
+.survivor-card > summary h2 { margin: 0; }
+.survivor-card > summary::after { content: '▸'; margin-left: auto; color: var(--muted); }
+.survivor-card[open] > summary::after { transform: rotate(90deg); }
+.sv-controls { display: grid; gap: .6rem; margin: .8rem 0; max-width: 560px; }
+.sv-list { padding-left: 1.1rem; display: grid; gap: .35rem; }

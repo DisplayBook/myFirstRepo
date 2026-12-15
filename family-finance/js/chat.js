@@ -138,7 +138,7 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
   for (const p of policies) {
     const scope = p.scope === 'business' ? 'business' : 'personal';
     const prop = p.propertyId ? props.find((x) => x.id === p.propertyId)?.name : '';
-    L.push(`- ${POLICY_TYPES[scope][p.type] || p.type} (${scope}${prop ? `, ${clip(prop, 60)}` : ''}${p.covered ? `, covers ${ownerOf(p.covered, people)}` : ''}${p.provider ? `; ${clip(p.provider, 60)}` : ''}): cover ${gbp(p.cover)}; ${gbp(annualPremium(p))} a year${p.renewal ? `; renews ${p.renewal}${p.autoRenew ? ' (automatically)' : ''}` : ''}`);
+    L.push(`- ${POLICY_TYPES[scope][p.type] || p.type} (${scope}${prop ? `, ${clip(prop, 60)}` : ''}${p.covered ? `, covers ${ownerOf(p.covered, people)}` : ''}${p.provider ? `; ${clip(p.provider, 60)}` : ''}): cover ${gbp(p.cover)}; ${gbp(annualPremium(p))} a year${p.renewal ? `; renews ${p.renewal}${p.autoRenew ? ' (automatically)' : ''}` : ''}${p.type === 'life' ? `; ${p.lifeTerm === 'whole' ? 'whole of life' : `term${p.lifeEnd ? ` to ${p.lifeEnd}` : ''}`}; pays ${p.paysOn === 'second' ? 'on the second death' : 'on the (first) death'}; in trust: ${p.inTrust === 'yes' ? 'yes' : p.inTrust === 'no' ? 'no' : 'not sure'}` : ''}`);
   }
   const soon = renewals(records, now).filter((r) => r.days >= 0 && r.days <= 120);
   if (soon.length) L.push(`Coming up in the next 4 months: ${soon.map((r) => `${clip(r.what, 80)}${r.detail ? ` (${clip(r.detail, 60)})` : ''} on ${r.date}`).join('; ')}.`);
