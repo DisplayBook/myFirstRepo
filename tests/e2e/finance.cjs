@@ -30,7 +30,7 @@ async function main() {
   const results = [];
   const errors = [];
   const check = async (name, fn) => {
-    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n').slice(0, 3).join(' | ')]); }
+    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n').slice(0, 8).join(' | ')]); }
   };
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
   const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); };
@@ -86,6 +86,11 @@ async function main() {
         await f.locator('button.primary').click();
       }
       await alex.getByText('salary £65,000').waitFor();
+      await alex.locator('[data-person]', { hasText: 'Alex' }).click();
+      await sheet(alex).locator('[name=bonus]').fill('5000');
+      await sheet(alex).locator('[name=bonusPensionable]').check();
+      await sheet(alex).locator('button.primary').click();
+      await alex.getByText('bonus £5,000').waitFor();
     });
 
     await check('personal: accounts, pensions, mortgage and insurance', async () => {
@@ -93,6 +98,17 @@ async function main() {
       await add(alex, 'account', { name: 'Easy access saver', type: 'savings', balance: 25000, monthly: 300 });
       await add(alex, 'account', { name: 'Stocks ISA', type: 'ss_isa', balance: 40000, monthly: 500, growth: 5 });
       await add(alex, 'account', { name: 'Our home', type: 'home', owner: 'joint', balance: 450000 });
+      // A car: "count towards retirement" unticks itself and the field is hidden.
+      await alex.locator('[data-add="account"]').click();
+      await sheet(alex).locator('[name=type]').selectOption('vehicle');
+      assert.equal(await sheet(alex).locator('[data-k=inRetirement]').isHidden(), true, 'no retirement box for a car');
+      await sheet(alex).locator('[name=type]').selectOption('current');
+      assert.equal(await sheet(alex).locator('[name=inRetirement]').isChecked(), false, 'current account starts unticked');
+      await sheet(alex).locator('[name=type]').selectOption('cash_isa');
+      assert.equal(await sheet(alex).locator('[name=inRetirement]').isChecked(), true, 'ISA starts ticked');
+      await sheet(alex).locator('[data-close]').first().click();
+      await add(alex, 'account', { name: 'Family car', type: 'vehicle', owner: 'joint', balance: 15000, depreciation: 15 });
+      await alex.getByText('Family car').waitFor();
       await add(alex, 'pension', { name: 'Work pension', provider: 'Aviva', value: 180000, employeePct: 5, employerPct: 5, fee: 0.5 });
       await alex.locator('[data-add="pension"]').click();
       await sheet(alex).locator('[name=owner]').selectOption({ label: 'Sam' });
@@ -105,9 +121,12 @@ async function main() {
       await add(alex, 'liability', { name: 'Home mortgage', lender: 'Nationwide', balance: 180000, rate: 4.2, payment: 1100, dealEnd: '2027-02-28' });
       await add(alex, 'policy', { type: 'car', provider: 'Admiral', premium: 620, renewal: '2027-01-10' });
       await alex.getByText('Work pension').waitFor();
+      await alex.getByText('+£583/mo').waitFor(); // 10% of £65,000 salary + £5,000 pensionable bonus
       await alex.getByText('Net worth').waitFor();
       const nw = await alex.locator('.tile', { hasText: 'Net worth' }).locator('.tv').textContent();
-      assert.equal(nw, '£515,000'); // 25k + 40k + 450k + 180k - 180k
+      assert.equal(nw, '£530,000'); // 25k + 40k + 450k + 15k car + 180k - 180k
+      const hc = await alex.locator('.tile', { hasText: 'Home & cars' }).locator('.tv').textContent();
+      assert.equal(hc, '£465,000');
       await shot(alex, 'personal');
     });
 

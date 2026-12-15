@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  pensionMonthly, personalSummary, mortgagePayment, propertyMetrics, portfolioSummary,
+  pensionMonthly, personalSummary, assetValue, mortgagePayment, propertyMetrics, portfolioSummary,
   renewals, renewalStatus, annualPremium, project, daysUntil,
 } from '../../family-finance/js/calc.js';
 
@@ -16,6 +16,16 @@ test('pension contributions: % of salary (employee + employer) or fixed', () => 
   assert.equal(pensionMonthly({ type: 'db' }, people), 0);
 });
 
+test('bonus: added to pension contributions only when it is pensionable', () => {
+  const pen = { owner: 'a', contribMode: 'percent', employeePct: 5, employerPct: 5 };
+  near(pensionMonthly(pen, [{ id: 'a', salary: 60000, bonus: 12000 }]), 500);
+  near(pensionMonthly(pen, [{ id: 'a', salary: 60000, bonus: 12000, bonusPensionable: true }]), 600);
+  near(pensionMonthly({ ...pen, salary: 30000 }, [{ id: 'a', salary: 60000, bonus: 6000, bonusPensionable: true }]), 300);
+  const people = [{ id: 'a', name: 'A', dob: '1976-12-15', retireAge: 60, salary: 60000, bonus: 12000, bonusPensionable: true }];
+  const s = project(people, [{ kind: 'pension', ...pen, value: 0 }], { growth: 0, inflation: 0, salaryGrowth: 0, targetIncome: 0 }, NOW).summary;
+  near(s.atRetire.a.pot, 600 * 120, 2);
+});
+
 test('personal net worth keeps home and DB pensions apart', () => {
   const s = personalSummary([
     { kind: 'account', type: 'savings', balance: 10000 },
@@ -24,8 +34,25 @@ test('personal net worth keeps home and DB pensions apart', () => {
     { kind: 'pension', type: 'db', dbIncome: 9000 },
     { kind: 'liability', balance: 150000 },
     { kind: 'property', value: 999999 },
-  ]);
-  assert.deepEqual(s, { cash: 10000, home: 400000, pensions: 50000, debt: 150000, netWorth: 310000 });
+    { kind: 'account', type: 'vehicle', balance: 20000, valuedOn: '2025-12-15', depreciation: 10 },
+  ], NOW);
+  near(s.vehicles, 18000, 10); // a year at 10%
+  near(s.netWorth, 328000, 10);
+  assert.deepEqual([s.cash, s.home, s.pensions, s.debt], [10000, 400000, 50000, 150000]);
+});
+
+test('cars lose value each year from the date they were valued; other assets do not', () => {
+  near(assetValue({ type: 'vehicle', balance: 20000, valuedOn: '2024-12-15' }, NOW), 20000 * 0.85 ** 2, 5); // 15% default
+  near(assetValue({ type: 'vehicle', balance: 20000, valuedOn: '2026-12-15', depreciation: 20 }, NOW), 20000, 10);
+  near(assetValue({ type: 'vehicle', balance: 20000 }, NOW), 20000);
+  near(assetValue({ type: 'other', balance: 5000, valuedOn: '2020-01-01' }, NOW), 5000);
+});
+
+test('cars and the home never pay for retirement, even if marked', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1980-01-01', retireAge: 67 }];
+  const recs = [{ kind: 'account', type: 'vehicle', balance: 30000, inRetirement: true }, { kind: 'account', type: 'home', balance: 300000, inRetirement: true }];
+  const { years } = project(people, recs, { growth: 0, inflation: 0, targetIncome: 0 }, NOW);
+  assert.equal(years[0].savings, 0);
 });
 
 test('mortgage payment: entered, interest-only or repayment', () => {

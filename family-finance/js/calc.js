@@ -4,8 +4,12 @@
 export const ACCOUNT_TYPES = {
   current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
   lisa: 'Lifetime ISA', gia: 'General investment account', premium_bonds: 'Premium Bonds', crypto: 'Crypto',
-  home: 'Home (main residence)', other: 'Other asset',
+  home: 'Home (main residence)', vehicle: 'Car / vehicle', other: 'Other asset',
 };
+/** Things you own rather than save: never used to pay for retirement. */
+export const BELONGINGS = ['home', 'vehicle'];
+/** Types that start with "Count towards retirement" unticked. */
+export const NOT_RETIREMENT_BY_DEFAULT = ['current', 'home', 'vehicle', 'other'];
 export const PENSION_TYPES = {
   workplace: 'Workplace pension (DC)', sipp: 'SIPP', personal: 'Personal pension', db: 'Final salary / DB pension',
 };
@@ -51,24 +55,48 @@ export function annualPremium(p) {
 
 // ---------- personal ----------
 
+/**
+ * Pay that %-of-salary pension contributions are worked out on: the pension's own
+ * salary if entered, else the person's salary, plus their bonus if the bonus is
+ * pensionable (many schemes pay contributions on bonuses too).
+ */
+export function pensionablePay(p, person) {
+  const base = num(p?.salary) || num(person?.salary);
+  return base + (person?.bonusPensionable ? num(person?.bonus) : 0);
+}
+
 /** Monthly amount going into a DC pension (employee + employer). */
 export function pensionMonthly(p, people = []) {
   if (p.type === 'db') return 0;
   if (p.contribMode === 'fixed') return num(p.monthly) + num(p.employerMonthly);
   const person = people.find((x) => x.id === p.owner);
-  const salary = num(p.salary) || num(person?.salary);
-  return (salary * (pct(p.employeePct) + pct(p.employerPct))) / 12;
+  return (pensionablePay(p, person) * (pct(p.employeePct) + pct(p.employerPct))) / 12;
 }
 
-export function personalSummary(records) {
+/**
+ * What an account or asset is worth today. Cars lose value: `balance` is the value on
+ * `valuedOn`, reduced by `depreciation` % a year since then (15% if not set).
+ */
+export function assetValue(a, today = new Date()) {
+  const v = num(a.balance);
+  if (a.type !== 'vehicle' || !a.valuedOn) return v;
+  // Whole days, so a car valued today shows exactly what was entered.
+  const years = Math.max(0, -(daysUntil(a.valuedOn, today) ?? 0)) / 365.2425;
+  const rate = a.depreciation === undefined || a.depreciation === '' ? 15 : num(a.depreciation);
+  return v * (1 - Math.min(Math.max(rate, 0), 100) / 100) ** years;
+}
+
+export function personalSummary(records, today = new Date()) {
   const accounts = records.filter((r) => r.kind === 'account');
   const pensions = records.filter((r) => r.kind === 'pension');
   const debts = records.filter((r) => r.kind === 'liability');
-  const cash = accounts.filter((a) => a.type !== 'home').reduce((s, a) => s + num(a.balance), 0);
-  const home = accounts.filter((a) => a.type === 'home').reduce((s, a) => s + num(a.balance), 0);
+  const sum = (list) => list.reduce((s, a) => s + assetValue(a, today), 0);
+  const cash = sum(accounts.filter((a) => !BELONGINGS.includes(a.type)));
+  const home = sum(accounts.filter((a) => a.type === 'home'));
+  const vehicles = sum(accounts.filter((a) => a.type === 'vehicle'));
   const pensionTotal = pensions.filter((p) => p.type !== 'db').reduce((s, p) => s + num(p.value), 0);
   const debt = debts.reduce((s, d) => s + num(d.balance), 0);
-  return { cash, home, pensions: pensionTotal, debt, netWorth: cash + home + pensionTotal - debt };
+  return { cash, home, vehicles, pensions: pensionTotal, debt, netWorth: cash + home + vehicles + pensionTotal - debt };
 }
 
 // ---------- business (rental property) ----------
@@ -164,7 +192,7 @@ export const DEFAULT_ASSUMPTIONS = {
 /**
  * Year-by-year projection for the household.
  *
- * people: [{id, name, dob, retireAge, salary, statePension, spa}]
+ * people: [{id, name, dob, retireAge, salary, bonus, bonusPensionable, statePension, spa}]
  * records: pensions, accounts (inRetirement), bucket-list items (cost, year, done)
  * a: assumptions (DEFAULT_ASSUMPTIONS) plus optional overrides:
  *    retireAges {personId: age}, extraPct (extra % of salary into each person's pension),
@@ -200,7 +228,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const dbs = records.filter((r) => r.kind === 'pension' && r.type === 'db').map((p) => ({
     owner: p.owner, income: num(p.dbIncome), from: num(p.dbAge) || 67,
   }));
-  const savings = records.filter((r) => r.kind === 'account' && r.inRetirement && r.type !== 'home').map((s) => ({
+  const savings = records.filter((r) => r.kind === 'account' && r.inRetirement && !BELONGINGS.includes(r.type)).map((s) => ({
     balance: num(s.balance), monthly: num(s.monthly),
     growth: s.growth !== undefined && s.growth !== '' ? num(s.growth) : Math.min(num(a.growth), 3),
   }));
@@ -240,7 +268,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       if (working) {
         const base = pensionMonthly(pot.rec, people);
         const salaryRise = pot.rec.contribMode === 'fixed' ? 1 : (1 + pct(a.salaryGrowth)) ** yrs;
-        const salary = num(pot.rec.salary) || num(owner.salary);
+        const salary = pensionablePay(pot.rec, owner);
         monthly = base * salaryRise;
         // Extra % of salary (slider) goes into the person's first pot.
         if (extra && pots.find((x) => x.owner === owner.id) === pot) monthly += (salary * (1 + pct(a.salaryGrowth)) ** yrs * extra) / 12;
