@@ -589,12 +589,21 @@ export function project(people, records, assumptions = {}, now = new Date()) {
         : { cash: num(biz.cash) * deflate, companyCash: num(biz.companyCash) * deflate, byPerson: Object.fromEntries(Object.entries(biz.byPerson || {}).map(([k, v]) => [k, { profit: num(v.profit) * deflate, interest: num(v.interest) * deflate }])) };
     // Money taken from the company: all it makes, or what you choose (`a.companyDraw`,
     // £ a year in today's money); anything not taken builds up in the company.
+    // Before you've both retired (or if rental income isn't counted) the company's rental
+    // profit after corporation tax stays in it and builds up as cash. In retirement you
+    // take this year's profit plus an equal share of what has built up, so it's used
+    // up by the end of the plan without one big, highly taxed year ("all"), or a set amount.
     let coTaken = 0;
     if (bizNow) {
-      const avail = Math.max(0, num(bizNow.companyCash)) + companyKept;
-      const want = a.companyDraw === undefined || a.companyDraw === null || a.companyDraw === '' ? Infinity : Math.max(0, num(a.companyDraw)) * deflate;
+      const made = Math.max(0, num(bizNow.companyCash));
+      const avail = made + companyKept;
+      const all = a.companyDraw === undefined || a.companyDraw === null || a.companyDraw === '';
+      const want = all ? made + companyKept / Math.max(1, endYear - yEnd + 1) : Math.max(0, num(a.companyDraw)) * deflate;
       coTaken = Math.min(avail, want);
       companyKept = avail - coTaken;
+    } else if (propList.some((x) => x.company)) {
+      const t = yEnd - year0;
+      companyKept += Math.max(0, businessYear({ props: propList }, t, { rentF: (1 + rentGrowth) ** t, costF: deflate }).companyCash);
     }
     const coDraw = bizNow ? companyDraw(coTaken, dlaLeft, ppl.map((p) => p.id)) : null;
     if (coDraw && coDraw.repaidTotal > 0) {
