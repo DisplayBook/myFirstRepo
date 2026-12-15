@@ -231,3 +231,22 @@ h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .page-head h1 { margin-bottom: 1rem; }
 .page-head .btn { margin-bottom: .6rem; }
+
+/* ---------- retirement: what-if layout ---------- */
+.plan-head { display: flex; gap: .8rem; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
+.plan-head p { margin: .1rem 0 0; }
+.plan-actions { display: flex; gap: .5rem; }
+.plan-people { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .75rem; margin: .9rem 0; }
+.plan-person { background: var(--bg); border-radius: 12px; padding: .7rem .9rem .3rem; }
+.plan-person h3 { margin: 0 0 .3rem; display: flex; align-items: center; gap: .45rem; }
+.plan-person h3 small { margin-left: auto; }
+.plan-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .75rem; }
+.plan-group { border: 1px solid var(--line); border-radius: 12px; padding: .5rem .9rem .7rem; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: .5rem; }
+.plan-group legend { font-weight: 700; font-size: .95rem; padding: 0 .3rem; }
+.plan-group .field { margin: 0; }
+.plan-foot { margin-top: .8rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.chart .rowname { font-weight: 600; }
+.chart .tick.s1.age, .chart .rowname.s1 { fill: var(--s1); }
+.chart .tick.s2.age, .chart .rowname.s2 { fill: var(--s2); }
+.tiles.two { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+@media (min-width: 700px) { .tiles.two { grid-template-columns: repeat(2, 1fr); } }

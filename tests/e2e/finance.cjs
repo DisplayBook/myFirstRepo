@@ -215,7 +215,7 @@ async function main() {
 
     await check('retirement sliders change the projection', async () => {
       await alex.locator('#chart svg').waitFor();
-      const potTile = alex.locator('.tile', { hasText: 'All pots & savings' }).locator('.tv');
+      const potTile = alex.locator('.tile', { hasText: 'Pots & savings when' }).locator('.tv');
       const before = await potTile.textContent();
       const slider = alex.locator('input[type=range][data-w^="age:"]').first();
       await slider.fill('60');
@@ -246,11 +246,15 @@ async function main() {
       // Tax-free cash at retirement, used to pay off debts.
       await alex.locator('input[data-w^="lump:"]').first().fill('25');
       await alex.locator('select[data-w=lumpUse]').selectOption('debts');
-      await alex.locator('.tile', { hasText: /tax-free cash/ }).getByText(/pays off debts/).waitFor();
+      await alex.locator('.tile', { hasText: /tax-free cash pays off debts/ }).first().waitFor();
+      await alex.locator('#chart .tick.age').first().waitFor();
       await alex.locator('.adv summary b', { hasText: /tax-free cash in/ }).first().waitFor();
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
       await alex.locator('.tip').waitFor();
       await shot(alex, 'retirement');
+      await sam.goto(`${BASE}#/retire`);
+      await sam.locator('#chart svg').waitFor();
+      await shot(sam, 'retirement-phone');
     });
 
     await check('the adviser chat answers with the household figures', async () => {
