@@ -495,7 +495,11 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const dlaLeft = dlaOwed(ppl, records);
   const dlaStart = Object.values(dlaLeft).reduce((t, v) => t + v, 0);
   let dlaRepaidReal = 0, dlaClearedYear = null;
-  let companyKept = 0; // company cash not taken out in retirement (nominal)
+  let companyKept = 0; // cash built up in the company (nominal)
+  const companyMode = ['needed', 'all', 'fixed'].includes(a.companyMode) ? a.companyMode
+    : a.companyDraw !== undefined && a.companyDraw !== null && a.companyDraw !== '' ? 'fixed' : 'needed';
+  // Interest on the company's cash: the savings rate (at most 3%), less corporation tax.
+  const companyRate = pct(Math.min(num(a.growth), 3)) * (1 - 0.25);
   // Everything else you own, for the assets view: other savings and investments (not
   // counted towards retirement) grow at their own rate with their monthly saving
   // until you've both retired; your home rises with property values; cars lose value;
@@ -587,28 +591,37 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const bizNow = !allRetired || !biz ? null
       : biz.props ? businessYear(biz, yEnd - year0, { rentF: (1 + rentGrowth) ** (yEnd - year0), costF: deflate })
         : { cash: num(biz.cash) * deflate, companyCash: num(biz.companyCash) * deflate, byPerson: Object.fromEntries(Object.entries(biz.byPerson || {}).map(([k, v]) => [k, { profit: num(v.profit) * deflate, interest: num(v.interest) * deflate }])) };
-    // Money taken from the company: all it makes, or what you choose (`a.companyDraw`,
-    // £ a year in today's money); anything not taken builds up in the company.
-    // Before you've both retired (or if rental income isn't counted) the company's rental
-    // profit after corporation tax stays in it and builds up as cash. In retirement you
-    // take this year's profit plus an equal share of what has built up, so it's used
-    // up by the end of the plan without one big, highly taxed year ("all"), or a set amount.
-    let coTaken = 0;
+    // The limited company. Only its rental income comes out: the properties stay in it.
+    // Until you've both retired (or if rental income isn't counted) its profit after
+    // corporation tax stays in it as cash, earning interest (taxed in the company).
+    // In retirement `a.companyMode` says what you take:
+    // - 'needed' (default): only what your spending needs after State Pensions, final
+    //   salary pensions and personally owned rents (worked out below, with its tax);
+    //   pensions and savings cover anything more than the company has;
+    // - 'all': this year's profit plus an equal share of what built up, so it's used up
+    //   by the end of the plan without one big, highly taxed year;
+    // - 'fixed': `a.companyDraw` a year in today's money.
+    // The first money out repays your director's loans (tax-free), the rest is dividends.
+    let coTaken = 0, coDraw = null, coAvail = 0;
+    companyKept *= 1 + companyRate;
+    const applyCo = (W) => {
+      coTaken = W;
+      companyKept = coAvail - W;
+      coDraw = companyDraw(W, dlaLeft, ppl.map((p) => p.id));
+      if (coDraw.repaidTotal > 0) {
+        dlaRepaidReal += coDraw.repaidTotal / deflate;
+        if (dlaClearedYear === null && Object.values(dlaLeft).every((v) => v < 0.5)) dlaClearedYear = yEnd;
+      }
+    };
     if (bizNow) {
       const made = Math.max(0, num(bizNow.companyCash));
-      const avail = made + companyKept;
-      const all = a.companyDraw === undefined || a.companyDraw === null || a.companyDraw === '';
-      const want = all ? made + companyKept / Math.max(1, endYear - yEnd + 1) : Math.max(0, num(a.companyDraw)) * deflate;
-      coTaken = Math.min(avail, want);
-      companyKept = avail - coTaken;
+      coAvail = made + companyKept;
+      if (companyMode === 'all') applyCo(Math.min(coAvail, made + companyKept / Math.max(1, endYear - yEnd + 1)));
+      else if (companyMode === 'fixed') applyCo(Math.min(coAvail, Math.max(0, num(a.companyDraw)) * deflate));
+      else companyKept = coAvail; // 'needed': decided once this year's spending is known
     } else if (propList.some((x) => x.company)) {
       const t = yEnd - year0;
       companyKept += Math.max(0, businessYear({ props: propList }, t, { rentF: (1 + rentGrowth) ** t, costF: deflate }).companyCash);
-    }
-    const coDraw = bizNow ? companyDraw(coTaken, dlaLeft, ppl.map((p) => p.id)) : null;
-    if (coDraw && coDraw.repaidTotal > 0) {
-      dlaRepaidReal += coDraw.repaidTotal / deflate;
-      if (dlaClearedYear === null && Object.values(dlaLeft).every((v) => v < 0.5)) dlaClearedYear = yEnd;
     }
     let stateIn = 0, dbIn = 0;
     for (const p of ppl) {
@@ -685,8 +698,28 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // Once you've both retired the spending target is after tax, so the tax on your
     // income is part of what has to be paid for.
     const taxOn = afterTax && allRetired;
-    const tax0 = afterTax ? taxFor().total : 0;
+    let tax0 = afterTax ? taxFor().total : 0;
     const spend = allRetired ? num(a.targetIncome) * phase * deflate : 0;
+    // 'As needed': take from the company what this year's spending (and its tax) needs
+    // after your other income, as far as the company's cash goes.
+    if (bizNow && companyMode === 'needed') {
+      const ids = ppl.map((p) => p.id);
+      const taxWith = (W) => {
+        const d = companyDraw(W, { ...dlaLeft }, ids);
+        return ppl.reduce((t, p) => t + personIncomeTax({ ...base[p.id], dividends: d.dividends[p.id], date }, rules).tax, 0);
+      };
+      const target = spend + bucketCost + debtCost;
+      let W = 0;
+      for (let i = 0; i < 40; i += 1) {
+        const next = Math.min(coAvail, Math.max(0, target + (afterTax ? taxWith(W) : 0) - fixedIncome));
+        if (Math.abs(next - W) < 0.5) { W = next; break; }
+        W = next;
+      }
+      applyCo(W);
+      for (const p of ppl) base[p.id].dividends = coDraw.dividends[p.id];
+      fixedIncome += W;
+      tax0 = afterTax ? taxFor().total : 0;
+    }
     let need = allRetired
       ? Math.max(0, spend + (taxOn ? tax0 : 0) - fixedIncome) + bucketCost + debtCost
       : bucketCost + debtCost;

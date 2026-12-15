@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue } from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel } from './rules.js';
@@ -520,7 +520,7 @@ function viewBusiness() {
       ${tile('After tax now', `${money(incNow.net / 12)}<small>/mo</small>`, `${money(incNow.net)} a year on top of your salaries`)}
       ${tile('After tax in retirement', `${money(incRet.net / 12)}<small>/mo</small>`, `${money(incRet.net)} a year: used in the <a href="#/retire">retirement plan</a>`)}
     </div>
-    <p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a limited company pay corporation tax (19% up to £50,000 profit, 25% above £250,000, marginal relief between) while the money stays in the company; in retirement, when you draw it as income, it is also taxed at your personal dividend rates (after your personal and £500 dividend allowances). In retirement your other income is lower, so less tax. Check with your accountant.</p></section>` : ''}
+    <details class="small-how"><summary class="muted small">How the tax is estimated</summary><p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a limited company pay corporation tax (19% up to £50,000 profit, 25% above £250,000, marginal relief between) while the money stays in the company; in retirement, when you draw it as income, it is also taxed at your personal dividend rates (after your personal and £500 dividend allowances). In retirement your other income is lower, so less tax. Check with your accountant.</p></details></section>` : ''}
   <section class="card">${sectionHead('Business accounts & assets', 'account', { scope: 'business', type: 'biz_savings', owner: 'company', inRetirement: false })}
     <p class="muted small">Business bank and savings accounts, investments and other assets, plus your director’s loan account (money the business owes you).</p>
     ${listRows(bizAccounts, accRow) || empty('Add the business’s bank and savings accounts. For a director’s loan account, choose that type.')}
@@ -534,6 +534,17 @@ function viewBusiness() {
 
 // ----- retirement -----
 
+// One-line summaries shown on the folded plan sections.
+function planSummaries(w) {
+  const co = w.companyMode === 'fixed' ? `${money(w.companyDraw ?? 0)} a year` : w.companyMode === 'all' ? 'all of it' : 'as needed';
+  return {
+    spend: `${money(w.targetIncome)} a year`,
+    grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
+    company: co,
+    lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
+  };
+}
+
 function viewRetire() {
   const ppl = people();
   if (!ppl.length) return `<h1>Retirement</h1><section class="card">${empty('First add the two of you (date of birth, salary, retirement age) in <a href="#/settings">Settings → People</a>.')}</section>`;
@@ -543,6 +554,7 @@ function viewRetire() {
     extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
     includeBusiness: a.includeBusiness !== false,
+    companyMode: a.companyMode || (a.companyDraw !== undefined && a.companyDraw !== null && a.companyDraw !== '' ? 'fixed' : 'needed'),
     companyDraw: a.companyDraw ?? null,
     lumpPct: { ...(a.lumpPct || {}) }, lumpUse: a.lumpUse || 'savings',
     rentGrowth: a.rentGrowth ?? a.inflation,
@@ -559,16 +571,27 @@ function viewRetire() {
   const lumpAgeOf = (p) => Number(w.lumpAge[p.id]) || Math.max(w.retireAges[p.id], Number(a.accessAge) || 57, earliestPensionAge(p.dob));
   const sel = (key, label, opts, hint) => `<label class="field"><span>${label}</span><select data-w="${key}">${opts.map(([v, l]) => `<option value="${v}" ${w[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint ? `<small>${hint}</small>` : ''}</label>`;
   const coProfit = ofKind('property').some((x) => x.heldBy === 'company') ? Math.max(0, businessFlows(ppl, state.records).companyCash) : 0;
-  const coMax = coProfit > 0 ? companyMax() : 0;
+  const coMax = coProfit > 0 && w.companyMode === 'all' ? companyMax() : Math.max(500, Math.ceil(coProfit * 3 / 500) * 500);
   const tab = state.retireTab || 'overview';
   const tabs = [['overview', 'Overview'], ['assets', 'Assets'], ['tax', 'Income & tax'], ['adviser', 'Adviser'], ['bucket', 'Bucket list']];
-  return `<h1>Retirement planner</h1>
+  const gs = planSummaries(w);
+  const dlaTotal = Object.values(dlaOwed(ppl, state.records)).reduce((t, v) => t + v, 0);
+  state.planGroups ||= { spend: true };
+  const group = (key, title, body) => `<details class="plan-group" data-group="${key}" ${state.planGroups[key] ? 'open' : ''}><summary><b>${title}</b><span class="gsum" data-gsum="${key}">${gs[key]}</span></summary><div class="gbody">${body}</div></details>`;
+  return `<div class="page-head retire-head"><h1>Retirement planner</h1>
+  <div class="money-mode" role="radiogroup" aria-label="Show amounts as" title="Actual prices: what things will cost or be worth in each year. Today’s money: future amounts shrunk by ${a.inflation}% a year inflation, so you can compare them with prices today.">
+    <span class="muted small">Show amounts as</span>
+    <div class="seg">
+      <label><input type="radio" name="money-mode" value="actual" ${state.realMoney ? '' : 'checked'}><span>Actual prices</span></label>
+      <label><input type="radio" name="money-mode" value="today" ${state.realMoney ? 'checked' : ''}><span>Today’s money</span></label>
+    </div>
+  </div></div>
   <div id="retire-summary"></div>
   <div class="retire-layout">
   <aside class="plan-side">
   <details class="card plan" id="plan-panel" ${state.planOpen === false ? '' : 'open'}>
     <summary class="plan-sum"><h2>Your plan</h2><span class="muted small">Ages, spending, growth</span></summary>
-    <p class="muted small plan-intro">Move the sliders to see what changes. Nothing is saved until you tap “Save as our plan”.</p>
+    <p class="muted small plan-intro">Try changes here: nothing is saved until you tap “Save as our plan”.</p>
     <div class="plan-actions"><button class="btn small" data-reset-whatif>Reset</button><button class="btn small primary" data-save-plan>Save as our plan</button></div>
     <div class="plan-people">
       ${ppl.map((p, i) => {
@@ -581,24 +604,27 @@ function viewRetire() {
       }).join('')}
     </div>
     <div class="plan-groups">
-      <fieldset class="plan-group"><legend>Spending in retirement</legend>
+      ${group('spend', 'Spending', `
         ${slider('targetIncome', 'A year after tax, in today’s money', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
-        ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['flat', 'The same every year']], w.spendPattern === 'dwz' ? 'Die with Zero: the full amount until the older of you is 75, then 85% to 85, then 70%.' : 'The same amount (after inflation) every year.')}
-        ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Unused pensions face inheritance tax from April 2027, so spending them first usually leaves less to the taxman.')}
-      </fieldset>
-      <fieldset class="plan-group"><legend>Saving &amp; growth</legend>
+        ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['flat', 'The same every year']], w.spendPattern === 'dwz' ? 'All of it until the older of you is 75, then 85%, and 70% from 85.' : 'The same amount (after inflation) every year.')}
+        ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Pensions first usually means less inheritance tax (unused pensions are taxed from April 2027).')}`)}
+      ${coProfit > 0 ? group('company', 'Money from the company', `
+        <div class="seg small-seg" role="radiogroup" aria-label="Money from the company">
+          ${[['needed', 'As needed'], ['all', 'All'], ['fixed', 'Set amount']].map(([v, l]) => `<label><input type="radio" name="co-mode" value="${v}" ${w.companyMode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
+        </div>
+        ${w.companyMode === 'fixed' ? slider('companyDraw', 'A year (today’s money)', 0, coMax, 500, Math.min(coMax, w.companyDraw ?? Math.round(coProfit / 500) * 500), (v) => money(v)) : ''}
+        <small class="muted">${{
+          needed: 'Only what your spending needs; the rest stays in the company.',
+          all: `All the rental profit, plus a share of what built up (about ${money(coMax)} in your first year). Unspent money goes into savings.`,
+          fixed: 'This much a year while the company has the cash.',
+        }[w.companyMode]} The company keeps about ${money(coProfit)} a year of rental profit until you retire. ${dlaTotal ? `The first ${money(dlaTotal)} out repays your director’s loan tax-free; more is taxed as dividends.` : 'It’s taxed as dividends.'}${w.includeBusiness ? '' : ' <b>Tick “Include rental income” below to use it.</b>'}</small>`) : ''}
+      ${group('grow', 'Saving &amp; growth', `
         ${slider('extraPct', 'Extra pension saving (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
         ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
         ${ofKind('property').length ? slider('rentGrowth', 'Rent increases (a year)', 0, 8, 0.5, w.rentGrowth, (v) => `${v}%`) : ''}
-        ${ofKind('property').length ? slider('propertyGrowth', 'Property values rise (a year)', -2, 8, 0.5, w.propertyGrowth, (v) => `${v}%`) : ''}
-      </fieldset>
-      ${coMax > 0 ? `<fieldset class="plan-group"><legend>Money from the company</legend>
-        ${slider('companyDraw', 'Take out a year (today’s money)', 0, coMax, 500, w.companyDraw ?? coMax, (v) => (v >= coMax ? 'All' : money(v)))}
-        <small class="muted">Only the company’s rental income comes out: the properties stay in it. It makes about ${money(coProfit)} a year after costs, mortgages and corporation tax now (more as rents rise), and until you’ve both retired that builds up in the company. “All” takes each year’s rental income plus an equal share of what built up, about ${money(coMax)} in your first year. The first money out repays any director’s loan tax-free; after that it’s taxed as dividends. What you don’t take stays in the company.${w.includeBusiness ? '' : ' Tick “Include rental income” below to use it.'}</small>
-      </fieldset>` : ''}
-      <fieldset class="plan-group"><legend>Tax-free cash</legend>
-        ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each. You can take it from 55 (57 from April 2028), even before you retire. Later withdrawals then carry less tax-free.`)}
-      </fieldset>
+        ${ofKind('property').length ? slider('propertyGrowth', 'Property values rise (a year)', -2, 8, 0.5, w.propertyGrowth, (v) => `${v}%`) : ''}`)}
+      ${group('lump', 'Tax-free cash', `
+        ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension (at most ${money(RULES.lumpSumAllowance)} each), from 55, or 57 from April 2028. Set how much and when for each of you above.`)}`)}
     </div>
     <div class="toggle-row plan-foot">
       ${ofKind('property').length ? `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Include rental income after tax (${money(businessIncome(ppl, state.records, { retired: true }).net)} a year)</label>` : ''}
@@ -606,14 +632,6 @@ function viewRetire() {
   </details>
   </aside>
   <div class="retire-main">
-  <div class="money-mode" role="radiogroup" aria-label="Show amounts as">
-    <span class="muted small">Show amounts as</span>
-    <div class="seg">
-      <label><input type="radio" name="money-mode" value="actual" ${state.realMoney ? '' : 'checked'}><span>Actual prices</span></label>
-      <label><input type="radio" name="money-mode" value="today" ${state.realMoney ? 'checked' : ''}><span>Today’s money</span></label>
-    </div>
-    <span class="muted small money-hint">${state.realMoney ? `Future amounts shrunk by ${a.inflation}% a year inflation, so you can compare them with prices today.` : 'What things will actually cost or be worth in each year.'}</span>
-  </div>
   <nav class="subtabs" role="tablist" aria-label="Retirement">
     ${tabs.map(([k, l]) => `<button role="tab" class="subtab" data-rtab="${k}" aria-selected="${tab === k}">${l}<span class="tab-count" data-count="${k}"></span></button>`).join('')}
   </nav>
@@ -654,7 +672,7 @@ function whatIfAssumptions() {
   const w = state.whatIf;
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyDraw: w.companyDraw ?? null };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null };
 }
 
 // The top of the "Take from the company" slider: what "all" takes in the first year
@@ -662,7 +680,7 @@ function whatIfAssumptions() {
 // in today's money, rounded up to £500.
 function companyMax() {
   const flows = businessFlows(people(), state.records);
-  const proj = project(people(), state.records, { ...whatIfAssumptions(), business: flows, companyDraw: null });
+  const proj = project(people(), state.records, { ...whatIfAssumptions(), business: flows, companyMode: 'all' });
   const y = proj.years.find((x) => x.income);
   const first = y ? (y.income.loan + y.income.dividends) / y.deflate : 0;
   return Math.ceil(Math.max(first, flows.companyCash, 1) / 500) * 500;
@@ -738,6 +756,9 @@ function renderRetireResults() {
     ...ppl.map((p, i) => ({ key: p.id, label: `${esc(p.name)}’s pensions`, cls: `s${i + 1}`, values: proj.years.map((y) => val(y, y.byPerson[p.id])) })),
     { key: 'savings', label: 'Savings', cls: 's3', values: proj.years.map((y) => val(y, y.savings)) },
   ];
+  // Rental profit left in the company: its own colour, so it's clear the money hasn't gone.
+  const coVals = proj.years.map((y) => val(y, y.companyKept || 0));
+  if (coVals.some((v) => v > 1)) series.push({ key: 'company', label: 'Cash kept in the company', cls: 's4', values: coVals });
   const markers = [];
   ppl.forEach((p, i) => {
     const yr = new Date().getFullYear() + Math.ceil(p.retireAge - p.age0);
@@ -758,19 +779,24 @@ function renderRetireResults() {
   const sumHost = $('#retire-summary');
   if (sumHost) sumHost.innerHTML = `<div class="tiles summary-tiles">
       ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)} a year in today’s money${real && s.retiredTax ? '' : s.retiredTax ? ` (${money(s.retiredTax.net)} in ${s.retiredTax.year})` : ''}`, s.ranOut ? 'neg' : 'pos')}
-      ${s.retiredTax ? tile('Net income in retirement', `${money(real ? s.retiredTax.netReal : s.retiredTax.net)}<small>/yr</small>`, `after ${money(real ? s.retiredTax.taxReal : s.retiredTax.tax)} tax (${pctFmt(s.retiredTax.effective)} of your income) in ${s.retiredTax.year}, ${modeText()}`) : tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
+      ${s.retiredTax ? (() => {
+        const fy = proj.years.find((y) => y.year === s.retiredTax.year);
+        const m = (x) => money(real ? x / fy.deflate : x);
+        const out = fy.spend + (fy.bucketCost || 0) + (fy.debtCost || 0);
+        return tile(`Your first year both retired (${fy.year})`, `${m(out)}<small>/yr to spend</small>`, `after ${m(fy.tax)} income tax (${pctFmt(s.retiredTax.effective)} of your income)${fy.surplus > 0.5 ? ` · ${m(fy.surplus)} more comes in and goes into savings` : ''} · ${modeText()}`);
+      })() : tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
       ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}, ${modeText()}`)}
     </div>`;
   host.innerHTML = `${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
+    ${incomeCard(proj, a)}
     <section class="card">
       <h2>Pots over time</h2>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}<span><i class="sw star">★</i>Bucket list</span></div>
       <div class="chart-wrap" id="chart"></div>
       <details><summary>Table</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${series.map((x) => `<th>${x.label}</th>`).join('')}<th>Total</th><th>Taken out</th><th>Tax</th></tr></thead><tbody>
-      ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(val(y, y.total))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td><td>${y.tax ? money(val(y, y.tax)) : ''}</td></tr>`).join('')}
+      ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(series.reduce((t, x) => t + x.values[i], 0))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td><td>${y.tax ? money(val(y, y.tax)) : ''}</td></tr>`).join('')}
       </tbody></table></div></details>
-    </section>
-    ${incomeCard(proj, a)}`;
+    </section>`;
   if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
   if (!host.closest('[hidden]')) drawIncomeChart(proj, val);
   renderAssets(proj, a, { pts, markers: markers.filter((m) => m.kind === 'retire'), val });
@@ -805,11 +831,11 @@ function incomeCard(proj, a) {
   };
   return `<section class="card income-card">
     <h2>Your income in retirement</h2>
-    <p class="muted small">Where the money comes from each year once you’ve both retired, before tax (${modeText()}). Income tax is shown below the line; the line across the bars is what you plan to spend.</p>
+    <p class="muted small">Each year once you’ve both retired, before tax (${modeText()}). Tax is below zero; the dashed line is what you plan to spend.</p>
     <div class="legend">${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}<span><i class="sw inc-tax"></i>Income tax</span><span><i class="sw inc-line"></i>Spending</span></div>
     <div class="chart-wrap" id="income-chart"></div>
     <p class="small"><b>In ${first.year}:</b> <span class="legend inline">${shareRow(first)}</span></p>
-    ${kept ? `<p class="muted small">Not taken from the company: ${money(kept)} left in it by the end of the plan (see Assets). Money left in a property company counts towards inheritance tax.</p>` : ''}
+    ${kept ? `<p class="muted small">${money(kept)} is still in the company at the end of the plan (purple on the chart below). It counts towards inheritance tax.</p>` : ''}
     <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th><th>Spending</th><th>Saved</th></tr></thead><tbody>
       ${yrs.map((y) => {
         const tot = used.reduce((t, [k]) => t + y.income[k], 0);
@@ -1159,6 +1185,7 @@ function bindRetire() {
   if (panel && wideScreen) panel.open = true; // always shown beside the results
   else if (panel && state.planOpen === undefined) panel.open = false;
   panel?.addEventListener('toggle', () => { if (!wideScreen) state.planOpen = panel.open; });
+  main.querySelectorAll('details.plan-group').forEach((d) => d.addEventListener('toggle', () => { state.planGroups[d.dataset.group] = d.open; }));
   main.querySelectorAll('[data-rtab]').forEach((b) => b.addEventListener('click', () => {
     const t = b.dataset.rtab;
     state.retireTab = t;
@@ -1183,18 +1210,23 @@ function bindRetire() {
     }
     else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else if (k.startsWith('lumpAge:')) state.whatIf.lumpAge[k.slice(8)] = v;
-    else if (k === 'companyDraw') state.whatIf.companyDraw = v >= Number(r.max) ? null : v; // all of it
+    else if (k === 'companyDraw') state.whatIf.companyDraw = v;
     else state.whatIf[k] = v;
     const out = r.parentElement.querySelector('output');
-    out.textContent = k === 'companyDraw' ? (v >= Number(r.max) ? 'All' : money(v)) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    const gs = planSummaries(state.whatIf);
+    main.querySelectorAll('[data-gsum]').forEach((el) => { el.textContent = gs[el.dataset.gsum]; });
+    out.textContent = k === 'companyDraw' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
+  main.querySelectorAll('input[name=co-mode]').forEach((r) => r.addEventListener('change', () => {
+    state.whatIf.companyMode = r.value;
+    if (r.value === 'fixed' && state.whatIf.companyDraw == null) state.whatIf.companyDraw = Math.round(Math.max(0, businessFlows(people(), state.records).companyCash) / 500) * 500;
+    route();
+  }));
   main.querySelectorAll('input[name=money-mode]').forEach((r) => r.addEventListener('change', () => {
     state.realMoney = r.value === 'today';
     localStorage.setItem('ff-money', r.value);
-    const hint = main.querySelector('.money-hint');
-    if (hint) hint.textContent = state.realMoney ? `Future amounts shrunk by ${assumptions().inflation}% a year inflation, so you can compare them with prices today.` : 'What things will actually cost or be worth in each year.';
     renderRetireResults();
   }));
   $('#biz')?.addEventListener('change', (e) => { state.whatIf.includeBusiness = e.target.checked; renderRetireResults(); });
@@ -1203,7 +1235,7 @@ function bindRetire() {
     const w = state.whatIf;
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyDraw: w.companyDraw ?? null },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null },
     });
     toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
   });

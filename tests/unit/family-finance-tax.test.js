@@ -336,7 +336,7 @@ test('income by source each retired year, and choosing how much to take from the
     { kind: 'property', id: 'p', value: 300000, rent: 1200, heldBy: 'joint' },
   ];
   const business = businessFlows(people, recs);
-  const base = { business, targetIncome: 60000, inflation: 2.5 };
+  const base = { business, targetIncome: 60000, inflation: 2.5, companyMode: 'all' };
   const all = project(people, recs, base, NOW);
   const y = all.years.find((x) => x.income);
   // Sources add up to the gross income.
@@ -345,17 +345,17 @@ test('income by source each retired year, and choosing how much to take from the
   assert.ok(all.years.filter((x) => x.income).some((x) => x.income.state > 0)); // from State Pension age (67)
   assert.equal(all.summary.companyKeptAtEnd, 0);
   // Take nothing from the company: no dividends, more from pensions, cash builds up in it.
-  const none = project(people, recs, { ...base, companyDraw: 0 }, NOW);
+  const none = project(people, recs, { ...base, companyMode: 'fixed', companyDraw: 0 }, NOW);
   const y0 = none.years.find((x) => x.income);
   assert.equal(y0.income.dividends, 0);
   assert.ok(y0.income.pension > y.income.pension);
   assert.ok(none.summary.companyKeptAtEnd > 0);
   assert.ok(none.summary.assets.atEnd.businessCash > all.summary.assets.atEnd.businessCash);
   const { advise } = await import('../../family-finance/js/advice.js');
-  const adv = advise({ people, records: recs, assumptions: { ...base, companyDraw: 0 }, now: NOW, money: (v) => `£${Math.round(v)}` });
+  const adv = advise({ people, records: recs, assumptions: { ...base, companyMode: 'fixed', companyDraw: 0 }, now: NOW, money: (v) => `£${Math.round(v)}` });
   assert.ok(adv.items.some((i) => i.id === 'company-kept'));
   // A set amount (today's money) is taken each year while the company has it.
-  const some = project(people, recs, { ...base, companyDraw: 10000 }, NOW);
+  const some = project(people, recs, { ...base, companyMode: 'fixed', companyDraw: 10000 }, NOW);
   const ys = some.years.find((x) => x.income);
   near(ys.income.dividends, 10000 * ys.deflate, 1);
   // Income beyond what you spend goes into savings.
@@ -369,7 +369,7 @@ test('company rental profit builds up until you retire, then is spread over reti
   const co = { kind: 'property', id: 'c', value: 400000, rent: 2000, heldBy: 'company' };
   const recs = [co, { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 30000 }];
   const business = businessFlows(people, recs);
-  const all = project(people, recs, { business, targetIncome: 30000 }, NOW);
+  const all = project(people, recs, { business, targetIncome: 30000, companyMode: 'all' }, NOW);
   const retireY = all.years.find((y) => y.income);
   const before = all.years[all.years.indexOf(retireY) - 1];
   // The company's profit (after corporation tax) has built up as cash by retirement, and shows in Assets.
@@ -385,4 +385,30 @@ test('company rental profit builds up until you retire, then is spread over reti
   // Rental income not counted in the plan: it all stays in the company.
   const off = project(people, recs, { targetIncome: 30000 }, NOW);
   assert.ok(off.summary.companyKeptAtEnd > before.companyKept);
+});
+
+test("company 'as needed' (default): pays only what spending needs; its cash earns interest", () => {
+  const people = [{ id: 'a', name: 'A', dob: '1980-01-01', retireAge: 60, salary: 50000, statePension: 12000 }];
+  const co = { kind: 'property', id: 'c', value: 900000, rent: 6000, heldBy: 'company' };
+  const recs = [co, { kind: 'pension', owner: 'a', type: 'sipp', value: 300000 }, { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 450000 }];
+  const business = businessFlows(people, recs);
+  const plan = project(people, recs, { business, targetIncome: 40000 }, NOW);
+  const y = plan.years.find((x) => x.income);
+  // Spending is met without drawing pensions, and nothing extra is pulled out to be saved.
+  assert.equal(y.income.pension, 0);
+  near(y.net, y.spend, 5);
+  assert.ok(y.surplus < 5);
+  // All of it repays the director's loan, tax-free; the rest of the cash stays in the company.
+  assert.ok(y.income.loan > 0 && y.income.dividends === 0);
+  assert.ok(y.companyKept > 0);
+  // 'All' takes more, and the extra goes into savings.
+  const all = project(people, recs, { business, targetIncome: 40000, companyMode: 'all' }, NOW);
+  const ya = all.years.find((x) => x.income);
+  assert.ok(ya.income.loan + ya.income.dividends > y.income.loan + y.income.dividends);
+  assert.ok(ya.surplus > 1000);
+  // Company cash earns interest (after corporation tax) while it builds up.
+  const noGrowth = project(people, recs, { business, targetIncome: 40000, growth: 0 }, NOW);
+  assert.ok(plan.years.find((x) => x.income).companyKept > noGrowth.years.find((x) => x.income).companyKept);
+  // The director's loan lasts longer than with 'all'.
+  assert.ok((plan.summary.dla.clearedYear || 9999) > (all.summary.dla.clearedYear || 9999) || !plan.summary.dla.clearedYear);
 });
