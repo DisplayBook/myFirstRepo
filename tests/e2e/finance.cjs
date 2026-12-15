@@ -21,7 +21,20 @@ const FB_DIR = path.dirname(require.resolve('firebase/package.json'));
 const CONFIG = `export const firebaseConfig = {
   apiKey: 'demo-key', authDomain: 'demo-trips.firebaseapp.com', projectId: 'demo-trips', appId: '1:1:web:1',
   emulators: { firestore: '127.0.0.1:8085', auth: '127.0.0.1:9099' },
-};`;
+};
+export const aiProxyUrl = 'https://finance-ai.test';`;
+
+// A stand-in for the AI server: streams a fixed answer and records what was sent.
+const aiCalls = [];
+function sse(text) {
+  const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  return ev('message_start', { message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } })
+    + ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+    + text.match(/.{1,12}/gs).map((t) => ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: t } })).join('')
+    + ev('content_block_stop', { index: 0 })
+    + ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 20 } })
+    + ev('message_stop', {});
+}
 
 async function main() {
   const server = spawn(process.execPath, [path.join(__dirname, '../../scripts/serve.mjs'), String(PORT)], { stdio: 'ignore' });
@@ -42,6 +55,13 @@ async function main() {
       route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(file) });
     });
     await context.route('**/family-finance/js/config.js', (route) => route.fulfill({ contentType: 'text/javascript', body: CONFIG }));
+    await context.route('https://finance-ai.test/**', async (route) => {
+      const r = route.request();
+      const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
+      if (r.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      aiCalls.push({ headers: await r.allHeaders(), body: JSON.parse(r.postData()) });
+      await route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/event-stream' }, body: sse('**Yes, mostly.** With your figures:\n- Pay £10,000 more into the pension\n- Keep the ISA') });
+    });
     const page = await context.newPage();
     page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
     page.on('dialog', (d) => d.accept());
@@ -221,6 +241,34 @@ async function main() {
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
       await alex.locator('.tip').waitFor();
       await shot(alex, 'retirement');
+    });
+
+    await check('the adviser chat answers with the household figures', async () => {
+      await alex.goto(`${BASE}#/ask`);
+      await alex.getByRole('heading', { name: 'Ask the adviser' }).waitFor();
+      await alex.locator('[data-ask]').first().click();
+      await alex.locator('.msg.bot .bubble strong', { hasText: 'Yes, mostly.' }).waitFor({ timeout: 15000 });
+      await alex.locator('.msg.bot li', { hasText: 'Keep the ISA' }).waitFor();
+      const call = aiCalls[aiCalls.length - 1];
+      assert.equal(call.body.model, 'claude-opus-5-5');
+      assert.match(call.headers['x-household-id'], /^[0-9A-Za-z]{24}$/);
+      assert.match(call.headers.authorization, /^Bearer ey/);
+      const brief = call.body.system.map((b) => b.text).join('\n');
+      assert.match(brief, /Die with Zero/);
+      for (const s of ['Alex', 'Sam', 'Retirement projection', "The app's own recommendations", 'TMW']) assert.ok(brief.includes(s), `brief has ${s}`);
+      // A follow-up sends the conversation so far; it is kept on this device after a reload.
+      await alex.locator('#chat-form textarea').fill('And for Sam?');
+      await alex.locator('#chat-form textarea').press('Enter');
+      await alex.locator('.msg.me', { hasText: 'And for Sam?' }).waitFor();
+      await alex.locator('.msg.bot').nth(1).locator('strong').waitFor({ timeout: 15000 });
+      const msgs = aiCalls[aiCalls.length - 1].body.messages;
+      assert.equal(msgs.length, 3);
+      assert.equal(msgs[2].content, 'And for Sam?');
+      await alex.reload();
+      await alex.locator('.msg.me', { hasText: 'And for Sam?' }).waitFor();
+      await shot(alex, 'adviser-chat');
+      await alex.locator('[data-chat-clear]').click();
+      await alex.locator('[data-ask]').first().waitFor();
     });
 
     await check('a device with an old or wrong invite cannot get in', async () => {

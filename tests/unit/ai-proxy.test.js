@@ -151,3 +151,34 @@ test('proxy: CORS preflight and missing key', async () => {
   assert.equal(res.status, 500);
   assert.match(await msg(res), /no Anthropic key yet/);
 });
+
+test('proxy: the finance adviser checks household membership instead of a trip', async () => {
+  const HH = 'House0123456789abcdefABCD';
+  const hreq = async (hid, extra = {}) => new Request('https://trip-ai.example.workers.dev/v1/messages?beta=true', {
+    method: 'POST',
+    headers: { origin: ORIGIN, authorization: `Bearer ${await token()}`, 'x-household-id': hid, 'content-type': 'application/json', ...extra },
+    body: JSON.stringify(goodBody),
+  });
+  const f = fakeFetch({ members: { [`households/${HH}`]: true } });
+  const h = makeHandler({ fetch: f });
+  let res = await h(await hreq(HH), env());
+  assert.equal(res.status, 200);
+  assert.ok(f.calls.some((c) => c.url.endsWith(`/documents/households/${HH}`)));
+  assert.ok(!f.calls.some((c) => c.url.includes('/documents/trips/')), 'no trip check for a household');
+  // "admins" mode is about trips: it does not apply to households.
+  res = await h(await hreq(HH), env({ ACCESS: 'admins' }));
+  assert.equal(res.status, 200);
+  res = await h(await hreq('Other0123456789abcdefABCD'), env());
+  assert.equal(res.status, 403);
+  assert.match(await msg(res), /not in that household/);
+  res = await h(await hreq('bad'), env());
+  assert.equal(res.status, 403);
+  // The household header does not open the trip-only features.
+  const push = await h(new Request('https://trip-ai.example.workers.dev/v1/places', {
+    method: 'POST', headers: { origin: ORIGIN, authorization: `Bearer ${await token()}`, 'x-household-id': HH }, body: '{}',
+  }), env());
+  assert.equal(push.status, 403);
+  // Preflight allows the header.
+  const pre = await h(new Request('https://trip-ai.example.workers.dev/v1/messages', { method: 'OPTIONS', headers: { origin: ORIGIN } }), env());
+  assert.match(pre.headers.get('access-control-allow-headers'), /x-household-id/);
+});

@@ -261,5 +261,12 @@ const cloud = {
 // Firestore refuses `undefined`.
 function clean(o) { return JSON.parse(JSON.stringify(o)); }
 
+/** This device's sign-in token, for the household's AI server. */
+export async function idToken() {
+  const { auth, signedIn } = await loadCloud();
+  await Promise.race([signedIn, new Promise((_, no) => setTimeout(() => no(new Error('The adviser needs an internet connection')), 10000))]);
+  return auth.currentUser.getIdToken();
+}
+
 export function backend(kind) { return kind === 'cloud' ? cloud : local; }
 export { local, cloud };

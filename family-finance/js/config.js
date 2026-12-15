@@ -14,3 +14,8 @@ export const firebaseConfig = {
   messagingSenderId: '1045650920939',
   appId: '1:1045650920939:web:e28677a28672473abc35ae',
 };
+
+// The adviser chat's AI server: the Trip Planner's Cloudflare Worker
+// (workers/trip-ai/worker.js), which holds the Anthropic key and only answers devices
+// that are in the household. Set to '' to use a key saved on each device instead.
+export const aiProxyUrl = 'https://trip-ai.ybk9dngrdm.workers.dev';

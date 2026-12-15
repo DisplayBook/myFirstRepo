@@ -8,6 +8,9 @@
 //  3. The phone belongs to the trip named in the x-trip-id header: Firestore is
 //     asked, with the phone's own token, so the database rules decide.
 //     ACCESS = "everyone" (anyone with the trip link) or "admins" (admin phones only).
+//     The Family Finance adviser chat sends x-household-id instead (AI requests only):
+//     the device must be a member of that household (the rules allow only members to
+//     read it).
 //  4. The phone is under its daily limit (DAILY_LIMIT, needs the USAGE KV binding).
 //  5. The request is one the app makes: allowed model, size limits, and only web
 //     search plus the app's own report_* tools.
@@ -441,7 +444,7 @@ function makeHandler(opts = {}) {
     const cors = allowedOrigin ? {
       'access-control-allow-origin': origin,
       'access-control-allow-methods': 'GET, POST, OPTIONS',
-      'access-control-allow-headers': request.headers.get('access-control-request-headers') || 'authorization, content-type, anthropic-version, anthropic-beta, x-trip-id',
+      'access-control-allow-headers': request.headers.get('access-control-request-headers') || 'authorization, content-type, anthropic-version, anthropic-beta, x-trip-id, x-household-id',
       'access-control-expose-headers': 'request-id',
       'access-control-max-age': '86400',
       vary: 'origin',
@@ -468,12 +471,24 @@ function makeHandler(opts = {}) {
       return errorResponse(401, 'authentication_error', `sign-in not accepted (${e.message}). Close and reopen the app.`, cors);
     }
 
-    // 2. Are they on this trip?
+    // 2. Are they on this trip (or, for the finance adviser, in this household)?
+    const householdId = !isPush && !isPlaces && !isFlight ? request.headers.get('x-household-id') || '' : '';
+    if (householdId) {
+      if (!TRIP_ID.test(householdId)) return errorResponse(403, 'permission_error', 'the adviser works on shared households only', cors);
+      const hk = `${uid}:h:${householdId}`;
+      if (!(members.get(hk) > Date.now())) {
+        const res = await fetchImpl(`${firestoreBase}/projects/${cfg.FIREBASE_PROJECT_ID}/databases/(default)/documents/households/${householdId}`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return errorResponse(403, 'permission_error', 'this device is not in that household', cors);
+        members.set(hk, Date.now() + 10 * 60 * 1000);
+      }
+    }
     const tripId = request.headers.get('x-trip-id') || '';
-    if (!TRIP_ID.test(tripId)) return errorResponse(403, 'permission_error', isPush ? 'reminders work on shared trips only' : isPlaces ? 'Google place search works on shared trips only' : isFlight ? 'flight look-up works on shared trips only' : 'AI features work on shared trips only', cors);
+    if (!householdId && !TRIP_ID.test(tripId)) return errorResponse(403, 'permission_error', isPush ? 'reminders work on shared trips only' : isPlaces ? 'Google place search works on shared trips only' : isFlight ? 'flight look-up works on shared trips only' : 'AI features work on shared trips only', cors);
     const access = cfg.ACCESS === 'admins' && !isPush && !isPlaces && !isFlight ? 'admins' : 'everyone';
     const mk = `${uid}:${tripId}:${access}`;
-    if (!(members.get(mk) > Date.now())) {
+    if (!householdId && !(members.get(mk) > Date.now())) {
       const path = access === 'admins' ? `trips/${tripId}/admins/${uid}` : `trips/${tripId}`;
       const res = await fetchImpl(`${firestoreBase}/projects/${cfg.FIREBASE_PROJECT_ID}/databases/(default)/documents/${path}`, {
         headers: { authorization: `Bearer ${token}` },

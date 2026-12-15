@@ -7,7 +7,9 @@ import {
 import { stackedArea } from './chart.js';
 import { advise, businessIncome } from './advice.js';
 import { RULES } from './rules.js';
-import { getSettings, setSettings, cloudConfigured, backend, newId } from './store.js';
+import { getSettings, setSettings, cloudConfigured, backend, newId, idToken } from './store.js';
+import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
+import { aiProxyUrl } from './config.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const main = $('#main');
@@ -493,7 +495,7 @@ function viewBusiness() {
       ${tile('After tax now', `${money(incNow.net / 12)}<small>/mo</small>`, `${money(incNow.net)} a year on top of your salaries`)}
       ${tile('After tax in retirement', `${money(incRet.net / 12)}<small>/mo</small>`, `${money(incRet.net)} a year: used in the <a href="#/retire">retirement plan</a>`)}
     </div>
-    <p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a company pay corporation tax, then dividend tax when you take the money out. In retirement your other income is lower, so less tax. Check with your accountant.</p></section>` : ''}
+    <p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a limited company pay corporation tax (19% up to £50,000 profit, 25% above £250,000, marginal relief between) while the money stays in the company; in retirement, when you draw it as income, it is also taxed at your personal dividend rates (after your personal and £500 dividend allowances). In retirement your other income is lower, so less tax. Check with your accountant.</p></section>` : ''}
   <section class="card">${sectionHead('Business accounts & assets', 'account', { scope: 'business', type: 'biz_savings', owner: 'company', inRetirement: false })}
     <p class="muted small">Business bank and savings accounts, investments and other assets, plus your director’s loan account (money the business owes you).</p>
     ${listRows(bizAccounts, accRow) || empty('Add the business’s bank and savings accounts. For a director’s loan account, choose that type.')}
@@ -942,9 +944,163 @@ async function joinHousehold(id, code) {
   }
 }
 
+// ----- the adviser chat -----
+
+const KEY_STORE = 'ff:anthropicKey';
+const chatKey = () => `ff:chat:${getSettings().household}`;
+const chat = { log: null, busy: false, controller: null, household: '' };
+
+function chatLog() {
+  const hid = getSettings().household;
+  if (chat.household !== hid || !chat.log) {
+    chat.household = hid;
+    try { chat.log = JSON.parse(localStorage.getItem(chatKey()) || '[]'); } catch { chat.log = []; }
+  }
+  return chat.log;
+}
+function saveChat() {
+  const keep = chat.log.filter((m) => !m.pending && !m.error).slice(-40);
+  try { localStorage.setItem(chatKey(), JSON.stringify(keep)); } catch { /* storage full: keep in memory */ }
+}
+const sharedAdviser = () => !!aiProxyUrl && getSettings().kind === 'cloud';
+const ownKey = () => localStorage.getItem(KEY_STORE) || '';
+
+async function adviserAuth() {
+  if (sharedAdviser()) return { baseURL: aiProxyUrl, apiKey: await idToken(), headers: { 'x-household-id': getSettings().household } };
+  if (ownKey()) return { apiKey: ownKey() };
+  return null;
+}
+
+/** The plan the adviser talks about: the retirement screen's sliders if set, else the saved plan. */
+function currentPlan() {
+  if (state.whatIf) return { a: whatIfAssumptions(), whatIf: true };
+  const a = assumptions();
+  const biz = a.includeBusiness !== false && ofKind('property').length ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
+  return { a: { ...a, retireAges: Object.fromEntries(people().map((p) => [p.id, Number(p.retireAge) || 67])), businessIncome: biz }, whatIf: false };
+}
+
+function starters() {
+  const list = ['Are we on track to retire when we planned?', 'How can we pay less tax this year?', 'How much could we safely spend each year in retirement?', 'Should we overpay the mortgage or put more into pensions?'];
+  if (ofKind('property').length) list.push('How should we take money out of the rental business?');
+  if (state.records.some((r) => isBusinessAccount(r) && r.type === 'dla')) list.push('What should we do with the director’s loan?');
+  list.push('What would you change about our plan?');
+  return list;
+}
+
+const bubble = (m) => `<li class="msg ${m.role === 'user' ? 'me' : 'bot'}${m.error ? ' error' : ''}"><div class="bubble">${m.role === 'user' ? esc(m.text)
+  : m.pending && !m.text ? '<span class="typing">Thinking about your figures…</span>'
+    : `${renderMarkdown(m.text)}${m.sources?.length ? `<div class="sources small">Sources: ${m.sources.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(' · ')}</div>` : ''}`}</div></li>`;
+
+function viewAsk() {
+  const log = chatLog();
+  const can = sharedAdviser() || ownKey();
+  const setup = can ? '' : `<section class="card">
+    <h2>Turn on the adviser</h2>
+    <p>${aiProxyUrl ? 'The adviser uses your shared AI server, which works for households shared through sync. This household is kept on this device only, so it needs' : 'The adviser needs'} an Anthropic API key, saved on this device only (never in the household data).</p>
+    <form id="key-form" class="invite"><input name="key" type="password" autocomplete="off" placeholder="sk-ant-…" aria-label="Anthropic API key"><button class="btn primary">Save key</button></form>
+  </section>`;
+  return `<h1>Ask the adviser</h1>
+  ${setup}
+  <section class="card chat">
+    <p class="muted small">Ask anything about your money: pensions, tax, the property business, spending in retirement. Answers use the figures in this app and the UK rules for ${RULES.taxYear}. Your figures are sent to Claude (Anthropic) to answer; the conversation is kept on this device. Guidance, not regulated financial advice.</p>
+    <ul class="chat-log" id="chat-log" aria-live="polite">${log.map(bubble).join('')}</ul>
+    ${log.length ? '' : `<div class="chat-starters">${starters().map((q) => `<button class="chip" data-ask="${esc(q)}" ${can ? '' : 'disabled'}>${esc(q)}</button>`).join('')}</div>`}
+    <form id="chat-form" class="chat-input">
+      <textarea name="q" rows="2" placeholder="e.g. Should Sam pay more into the pension this year?" aria-label="Your question" ${can ? '' : 'disabled'}></textarea>
+      <button class="btn primary" id="chat-send" ${can ? '' : 'disabled'}>${chat.busy ? 'Stop' : 'Ask'}</button>
+    </form>
+    ${log.length ? '<div class="toggle-row"><span class="grow"></span><button class="btn small" data-chat-clear>New conversation</button></div>' : ''}
+  </section>`;
+}
+
+function bindAsk() {
+  const form = $('#chat-form');
+  const q = form.q;
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (chat.busy) { chat.controller?.abort(); return; }
+    sendQuestion(q.value);
+  });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  });
+  main.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => sendQuestion(b.dataset.ask)));
+  $('[data-chat-clear]', main)?.addEventListener('click', () => {
+    if (chat.busy) chat.controller?.abort();
+    chat.log = [];
+    saveChat();
+    route.last = null;
+    route();
+  });
+  $('#key-form', main)?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const key = e.target.key.value.trim();
+    if (!/^sk-ant-/.test(key)) { toast('That doesn’t look like an Anthropic key (sk-ant-…)'); return; }
+    localStorage.setItem(KEY_STORE, key);
+    route.last = null;
+    route();
+  });
+  scrollChat();
+}
+
+function scrollChat() {
+  const log = $('#chat-log');
+  if (log) log.lastElementChild?.scrollIntoView({ block: 'end', behavior: 'instant' });
+}
+
+function drawLast() {
+  const el = $('#chat-log');
+  if (!el) return;
+  const m = chat.log[chat.log.length - 1];
+  const li = el.lastElementChild;
+  if (li && m) li.outerHTML = bubble(m);
+  scrollChat();
+}
+
+async function sendQuestion(text) {
+  const question = String(text || '').trim();
+  if (!question || chat.busy) return;
+  const auth = await adviserAuth().catch((err) => { toast(err.message); return null; });
+  if (!auth) { if (!sharedAdviser() && !ownKey()) toast('Add an API key first'); return; }
+  const log = chatLog();
+  const history = log.filter((m) => !m.error && !m.pending).map((m) => ({ role: m.role, text: m.text }));
+  log.push({ role: 'user', text: question });
+  const reply = { role: 'assistant', text: '', pending: true };
+  log.push(reply);
+  chat.busy = true;
+  chat.controller = new AbortController();
+  route.last = null;
+  route();
+  const plan = currentPlan();
+  const context = buildContext({ meta: state.meta, records: state.records, assumptions: plan.a, whatIf: plan.whatIf });
+  let frame = 0;
+  try {
+    const content = await ask(auth, {
+      context, history, question, signal: chat.controller.signal,
+      onText: (soFar) => {
+        reply.text = soFar;
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawLast(); });
+      },
+    });
+    const { text, sources } = answerFrom(content);
+    reply.text = text || reply.text || 'No answer came back. Try asking again.';
+    reply.sources = sources;
+  } catch (err) {
+    reply.error = true;
+    reply.text = reply.text && err?.name === 'AbortError' ? `${reply.text}\n\n*(stopped)*` : errorText(err);
+  } finally {
+    cancelAnimationFrame(frame);
+    delete reply.pending;
+    chat.busy = false;
+    chat.controller = null;
+    saveChat();
+    if (route.last === 'ask') { route.last = null; route(); }
+  }
+}
+
 // ---------- routing ----------
 
-const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, settings: viewSettings };
+const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, ask: viewAsk, settings: viewSettings };
 
 function route() {
   const hash = location.hash.replace(/^#\/?/, '');
@@ -975,13 +1131,16 @@ function route() {
   // Keep the what-if sliders' focus smooth: don't redraw the retirement screen
   // on remote updates while someone is dragging.
   if (view === 'retire' && route.last === 'retire' && document.activeElement?.type === 'range') { renderRetireResults(); return; }
+  // The chat keeps what is being typed and the answer streaming in: synced changes
+  // don't redraw it (each question is sent with the latest figures anyway).
+  if (view === 'ask' && route.last === 'ask') return;
   main.innerHTML = VIEWS[view]();
   route.last = view;
   document.querySelectorAll('.tabbar a').forEach((a) => a.toggleAttribute('aria-current', a.dataset.tab === view));
   bindCommon();
   if (view === 'retire') bindRetire();
   if (view === 'settings') bindSettings();
-  window.scrollTo(0, y);
+  if (view === 'ask') bindAsk(); else window.scrollTo(0, y);
 }
 
 function bindCommon() {
