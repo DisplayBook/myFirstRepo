@@ -306,6 +306,20 @@ export const DEFAULT_ASSUMPTIONS = {
 };
 
 /**
+ * How fast a home or rental property rises in value, % a year: its own rate if set
+ * (`valueGrowth` on a home, `growth` on a rental property), else the plan's
+ * `propertyGrowth` (Settings → Assumptions, 3% if not set).
+ */
+export function valueGrowth(r, a = {}) {
+  const own = r.kind === 'property' ? r.growth : r.valueGrowth;
+  if (own !== undefined && own !== null && own !== '') return num(own);
+  return a.propertyGrowth === undefined || a.propertyGrowth === '' || a.propertyGrowth === null ? DEFAULT_ASSUMPTIONS.propertyGrowth : num(a.propertyGrowth);
+}
+
+/** A value after `years` of growth at `growthPct` % a year. */
+export const futureValue = (value, growthPct, years) => num(value) * (1 + pct(growthPct)) ** Math.max(0, years);
+
+/**
  * Each rental property's parts for the projection: owners (company = []), rent a year
  * after empty periods, letting fee, fixed costs, mortgage, value and its own growth
  * rate (blank = the plan's `propertyGrowth`).
@@ -488,7 +502,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const rate = (r, dflt) => (r.growth !== undefined && r.growth !== '' && r.growth !== null ? num(r.growth) : dflt);
   const others = records.filter((r) => r.kind === 'account' && !r.inRetirement && !BELONGINGS.includes(r.type) && r.type !== 'dla')
     .map((r) => ({ business: isBusinessAccount(r), balance: assetValue(r, now), monthly: num(r.monthly), growth: rate(r, Math.min(num(a.growth), 3)) }));
-  const homes = records.filter((r) => r.kind === 'account' && r.type === 'home').map((r) => ({ value: num(r.balance), growth: rate(r, num(a.propertyGrowth ?? 3)) }));
+  const homes = records.filter((r) => r.kind === 'account' && r.type === 'home').map((r) => ({ value: num(r.balance), growth: valueGrowth(r, a) }));
   const cars = records.filter((r) => r.kind === 'account' && r.type === 'vehicle').map((r) => ({ value: assetValue(r, now), dep: r.depreciation === undefined || r.depreciation === '' ? 15 : Math.min(Math.max(num(r.depreciation), 0), 100) }));
   const allDebts = records.filter((r) => r.kind === 'liability' && num(r.balance) > 0);
   const assetsAt = (y, pensions) => {

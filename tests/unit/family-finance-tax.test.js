@@ -310,3 +310,19 @@ test('assets: personal and business net worth projected, now / retired / end', (
   assert.ok(e.home > n.home && e.year === proj.years[proj.years.length - 1].year);
   near(e.real.total, e.total / proj.years[proj.years.length - 1].deflate, 1);
 });
+
+test('home and rental values rise at the Settings rate unless they have their own', async () => {
+  const { valueGrowth, futureValue } = await import('../../family-finance/js/calc.js');
+  const home = { kind: 'account', type: 'home', balance: 400000 };
+  const prop = { kind: 'property', value: 200000 };
+  assert.equal(valueGrowth(home, {}), 3);
+  assert.equal(valueGrowth(home, { propertyGrowth: 5 }), 5);
+  assert.equal(valueGrowth({ ...home, valueGrowth: 2 }, { propertyGrowth: 5 }), 2);
+  assert.equal(valueGrowth({ ...prop, growth: '' }, { propertyGrowth: 4 }), 4);
+  assert.equal(valueGrowth({ ...prop, growth: 6 }, { propertyGrowth: 4 }), 6);
+  near(futureValue(100000, 5, 2), 110250, 0.01);
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60 }];
+  const p5 = project(people, [home], { propertyGrowth: 5 }, NOW);
+  near(p5.years[10].assets.home, 400000 * 1.05 ** 10, 1);
+  near(project(people, [{ ...home, valueGrowth: 1 }], { propertyGrowth: 5 }, NOW).years[10].assets.home, 400000 * 1.01 ** 10, 1);
+});
