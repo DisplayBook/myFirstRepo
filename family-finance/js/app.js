@@ -1,0 +1,905 @@
+// Family Finance planner: screens, forms and routing.
+import {
+  ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
+  personalSummary, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
+  annualPremium, project, ageOn, mortgagePayment,
+} from './calc.js';
+import { stackedArea } from './chart.js';
+import { getSettings, setSettings, cloudConfigured, backend, newId } from './store.js';
+
+const $ = (s, root = document) => root.querySelector(s);
+const main = $('#main');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ---------- state ----------
+
+const state = {
+  meta: {}, records: [], status: { state: 'connecting' }, ready: false, member: true,
+  whatIf: null, // retirement sliders (not saved until "Save as our plan")
+  realMoney: true,
+};
+let store = null;
+let stopListening = null;
+
+const people = () => state.meta.people || [];
+const assumptions = () => ({ ...DEFAULT_ASSUMPTIONS, ...(state.meta.assumptions || {}) });
+const ofKind = (k) => state.records.filter((r) => r.kind === k);
+const personName = (id) => (id === 'joint' ? 'Joint' : people().find((p) => p.id === id)?.name || '—');
+
+// ---------- formatting ----------
+
+const currency = () => state.meta.currency || 'GBP';
+const money = (v, dp = 0) => new Intl.NumberFormat(undefined, { style: 'currency', currency: currency(), maximumFractionDigits: dp, minimumFractionDigits: dp }).format(Number(v) || 0);
+const moneyShort = (v) => {
+  const a = Math.abs(v);
+  const sym = money(0).replace(/[\d.,\s]/g, '');
+  if (a >= 1e6) return `${sym}${(v / 1e6).toFixed(a >= 1e7 ? 0 : 1)}m`;
+  if (a >= 1e3) return `${sym}${Math.round(v / 1e3)}k`;
+  return money(v);
+};
+const pctFmt = (v, dp = 1) => `${(v * 100).toFixed(dp)}%`;
+const dateFmt = (iso) => (iso ? new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const whenText = (days) => (days < 0 ? `${-days} day${days === -1 ? '' : 's'} ago` : days === 0 ? 'today' : days < 60 ? `in ${days} day${days === 1 ? '' : 's'}` : `in ${Math.round(days / 30.4)} months`);
+
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+// ---------- sync status ----------
+
+function showStatus() {
+  const s = state.status;
+  const elS = $('#sync');
+  const label = { synced: '● Synced', pending: '◌ Saving…', offline: '○ Offline', connecting: '◌ Connecting…', local: 'This device only', copy: '○ Offline copy', error: '⚠ Sync problem' }[s.state] || '';
+  elS.textContent = label;
+  elS.className = `sync ${s.state}`;
+  elS.title = s.message || '';
+  elS.hidden = !getSettings().household;
+}
+
+// ---------- forms ----------
+
+// Field spec: {k, label, type, options, show(rec), hint, step, placeholder}
+const ownerOptions = (joint = true) => [...people().map((p) => [p.id, p.name]), ...(joint ? [['joint', 'Joint']] : [])];
+
+const FORMS = {
+  account: {
+    title: 'Account or asset',
+    fields: () => [
+      { k: 'name', label: 'Name', placeholder: 'e.g. Marcus easy access' },
+      { k: 'type', label: 'Type', type: 'select', options: Object.entries(ACCOUNT_TYPES) },
+      { k: 'owner', label: 'Whose', type: 'select', options: ownerOptions() },
+      { k: 'provider', label: 'Provider / bank' },
+      { k: 'balance', label: 'Current value', type: 'money' },
+      { k: 'monthly', label: 'Paying in each month', type: 'money', show: (r) => r.type !== 'home' },
+      { k: 'growth', label: 'Expected growth or interest (% a year)', type: 'pct', show: (r) => r.type !== 'home', hint: 'Leave blank to use 3% (or your default growth if lower).' },
+      { k: 'inRetirement', label: 'Count towards retirement', type: 'check', show: (r) => r.type !== 'home', hint: 'Used to pay for the bucket list and retirement spending.' },
+      { k: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+  },
+  pension: {
+    title: 'Pension',
+    fields: () => [
+      { k: 'name', label: 'Name', placeholder: 'e.g. Aviva workplace pension' },
+      { k: 'type', label: 'Type', type: 'select', options: Object.entries(PENSION_TYPES) },
+      { k: 'owner', label: 'Whose', type: 'select', options: ownerOptions(false) },
+      { k: 'provider', label: 'Provider' },
+      { k: 'value', label: 'Current pot value', type: 'money', show: (r) => r.type !== 'db' },
+      { k: 'contribMode', label: 'Contributions', type: 'select', options: [['percent', '% of gross salary'], ['fixed', 'Fixed amount a month']], show: (r) => r.type !== 'db' },
+      { k: 'salary', label: 'Gross salary for this pension (a year)', type: 'money', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed', hint: 'Leave blank to use the salary in Settings → People.' },
+      { k: 'employeePct', label: 'Your contribution (% of gross)', type: 'pct', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed' },
+      { k: 'employerPct', label: 'Employer contribution (% of gross)', type: 'pct', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed' },
+      { k: 'monthly', label: 'You pay in a month (incl. tax relief)', type: 'money', show: (r) => r.type !== 'db' && r.contribMode === 'fixed' },
+      { k: 'employerMonthly', label: 'Employer pays in a month', type: 'money', show: (r) => r.type !== 'db' && r.contribMode === 'fixed' },
+      { k: 'growth', label: 'Expected growth (% a year)', type: 'pct', show: (r) => r.type !== 'db', hint: 'Leave blank to use the default in Settings.' },
+      { k: 'fee', label: 'Annual fees (%)', type: 'pct', show: (r) => r.type !== 'db' },
+      { k: 'dbIncome', label: 'Expected pension a year (today’s money)', type: 'money', show: (r) => r.type === 'db' },
+      { k: 'dbAge', label: 'Paid from age', type: 'number', show: (r) => r.type === 'db' },
+      { k: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+  },
+  liability: {
+    title: 'Mortgage or debt',
+    fields: () => [
+      { k: 'name', label: 'Name', placeholder: 'e.g. Home mortgage' },
+      { k: 'type', label: 'Type', type: 'select', options: Object.entries(LIABILITY_TYPES) },
+      { k: 'owner', label: 'Whose', type: 'select', options: ownerOptions() },
+      { k: 'lender', label: 'Lender' },
+      { k: 'balance', label: 'Amount outstanding', type: 'money' },
+      { k: 'rate', label: 'Interest rate (%)', type: 'pct' },
+      { k: 'payment', label: 'Monthly payment', type: 'money' },
+      { k: 'dealEnd', label: 'Fixed rate / deal ends (renewal date)', type: 'date' },
+      { k: 'endDate', label: 'Paid off by', type: 'date' },
+      { k: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+  },
+  policy: {
+    title: 'Insurance policy',
+    fields: (r) => {
+      const scope = r.scope === 'business' ? 'business' : 'personal';
+      return [
+        { k: 'scope', label: 'For', type: 'select', options: [['personal', 'Personal'], ['business', 'Business (rental)']] },
+        { k: 'type', label: 'Type', type: 'select', options: Object.entries(POLICY_TYPES[scope]) },
+        { k: 'propertyId', label: 'Property', type: 'select', options: [['', '— All / none —'], ...ofKind('property').map((p) => [p.id, p.name || 'Property'])], show: (x) => x.scope === 'business' },
+        { k: 'covered', label: 'Who / what is covered', type: 'select', options: [['', '—'], ...ownerOptions()], show: (x) => x.scope !== 'business' },
+        { k: 'provider', label: 'Insurer' },
+        { k: 'policyNo', label: 'Policy number' },
+        { k: 'cover', label: 'Amount of cover', type: 'money' },
+        { k: 'premium', label: 'Premium', type: 'money' },
+        { k: 'frequency', label: 'Paid', type: 'select', options: [['annual', 'Yearly'], ['monthly', 'Monthly']] },
+        { k: 'renewal', label: 'Renewal date', type: 'date' },
+        { k: 'autoRenew', label: 'Renews automatically', type: 'check' },
+        { k: 'phone', label: 'Claims phone number' },
+        { k: 'notes', label: 'Notes', type: 'textarea' },
+      ];
+    },
+  },
+  property: {
+    title: 'Rental property',
+    fields: () => [
+      { k: 'name', label: 'Name', placeholder: 'e.g. 12 High Street, Flat 2' },
+      { k: 'address', label: 'Address', type: 'textarea' },
+      { k: 'value', label: 'Current value', type: 'money' },
+      { k: 'purchasePrice', label: 'Purchase price', type: 'money' },
+      { k: 'purchaseDate', label: 'Bought on', type: 'date' },
+      { section: 'Mortgage' },
+      { k: 'lender', label: 'Lender' },
+      { k: 'mortgageBalance', label: 'Outstanding mortgage', type: 'money' },
+      { k: 'mortgageRate', label: 'Interest rate (%)', type: 'pct' },
+      { k: 'mortgageType', label: 'Type', type: 'select', options: [['interest', 'Interest only'], ['repayment', 'Repayment']] },
+      { k: 'mortgageYears', label: 'Years left (repayment)', type: 'number', show: (r) => r.mortgageType === 'repayment' },
+      { k: 'mortgagePayment', label: 'Monthly payment', type: 'money', hint: 'Leave blank to work it out from the balance and rate.' },
+      { k: 'mortgageEnd', label: 'Fixed rate / deal ends (renewal date)', type: 'date' },
+      { section: 'Income' },
+      { k: 'tenant', label: 'Tenant' },
+      { k: 'rent', label: 'Rent a month', type: 'money' },
+      { k: 'tenancyEnd', label: 'Tenancy ends', type: 'date' },
+      { k: 'voidPct', label: 'Allow for empty periods (% of the year)', type: 'pct', hint: 'e.g. 4% ≈ 2 weeks a year.' },
+      { section: 'Expenses (estimated)' },
+      { k: 'mgmtPct', label: 'Letting agent fee (% of rent)', type: 'pct' },
+      { k: 'insurance', label: 'Insurance a year', type: 'money' },
+      { k: 'maintenance', label: 'Repairs & maintenance a year', type: 'money' },
+      { k: 'serviceCharge', label: 'Service charge / ground rent a year', type: 'money' },
+      { k: 'otherCosts', label: 'Other costs a year (certificates, accountant…)', type: 'money' },
+      { k: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+  },
+  bucket: {
+    title: 'Bucket list',
+    fields: () => [
+      { k: 'name', label: 'What would you like to do?', placeholder: 'e.g. Drive Route 66' },
+      { k: 'cost', label: 'Estimated cost (today’s money)', type: 'money' },
+      { k: 'year', label: 'Target year', type: 'number', hint: 'Shown on the retirement chart and paid from savings that year.' },
+      { k: 'who', label: 'Who', type: 'select', options: [['joint', 'Both of us'], ...people().map((p) => [p.id, p.name])] },
+      { k: 'priority', label: 'Priority', type: 'select', options: [['must', 'Must do'], ['want', 'Would love to'], ['maybe', 'Maybe']] },
+      { k: 'done', label: 'Done!', type: 'check' },
+      { k: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+  },
+};
+
+const DEFAULTS = {
+  account: () => ({ type: 'savings', owner: people()[0]?.id || 'joint', inRetirement: true }),
+  pension: () => ({ type: 'workplace', owner: people()[0]?.id, contribMode: 'percent' }),
+  liability: () => ({ type: 'mortgage', owner: 'joint' }),
+  policy: () => ({ scope: 'personal', type: 'home', frequency: 'annual' }),
+  property: () => ({ mortgageType: 'interest', voidPct: 4, mgmtPct: 10 }),
+  bucket: () => ({ who: 'joint', priority: 'want', year: new Date().getFullYear() + 2 }),
+};
+
+function fieldHtml(f, rec) {
+  if (f.section) return `<h3 class="fsec">${esc(f.section)}</h3>`;
+  const v = rec[f.k];
+  const id = `f-${f.k}`;
+  const hidden = f.show && !f.show(rec) ? ' hidden' : '';
+  const hint = f.hint ? `<small>${esc(f.hint)}</small>` : '';
+  if (f.type === 'check') {
+    return `<label class="field check"${hidden} data-k="${f.k}"><input type="checkbox" name="${f.k}" ${v ? 'checked' : ''}> <span>${esc(f.label)}</span>${hint}</label>`;
+  }
+  let input;
+  if (f.type === 'select') {
+    input = `<select id="${id}" name="${f.k}">${f.options.map(([val, lab]) => `<option value="${esc(val)}" ${String(v ?? '') === String(val) ? 'selected' : ''}>${esc(lab)}</option>`).join('')}</select>`;
+  } else if (f.type === 'textarea') {
+    input = `<textarea id="${id}" name="${f.k}" rows="2">${esc(v)}</textarea>`;
+  } else {
+    const type = f.type === 'date' ? 'date' : ['money', 'pct', 'number'].includes(f.type) ? 'number' : 'text';
+    const step = f.type === 'money' ? '0.01' : f.type === 'pct' ? '0.01' : 'any';
+    const extra = type === 'number' ? ` inputmode="decimal" step="${step}"` : '';
+    input = `<input id="${id}" name="${f.k}" type="${type}"${extra} value="${esc(v)}" placeholder="${esc(f.placeholder || '')}">`;
+  }
+  return `<label class="field"${hidden} data-k="${f.k}" for="${id}"><span>${esc(f.label)}</span>${input}${hint}</label>`;
+}
+
+function readForm(form, fields) {
+  const out = {};
+  for (const f of fields) {
+    if (f.section) continue;
+    const input = form.elements[f.k];
+    if (!input) continue;
+    if (f.type === 'check') out[f.k] = input.checked;
+    else if (['money', 'pct', 'number'].includes(f.type)) out[f.k] = input.value === '' ? '' : Number(input.value);
+    else out[f.k] = input.value.trim();
+  }
+  return out;
+}
+
+const sheet = $('#sheet');
+const sheetBody = $('#sheet-body');
+function openSheet(html) {
+  sheetBody.innerHTML = html;
+  if (!sheet.open) sheet.showModal();
+  sheetBody.scrollTop = 0;
+}
+function closeSheet() { sheet.close(); }
+sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+
+function editRecord(kind, existing, preset = {}) {
+  const spec = FORMS[kind];
+  let rec = existing ? { ...existing } : { ...DEFAULTS[kind](), ...preset };
+  const render = () => {
+    const fields = spec.fields(rec);
+    openSheet(`<form class="form" novalidate>
+      <header class="sheet-head"><h2>${existing ? 'Edit' : 'Add'} ${esc(spec.title.toLowerCase())}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
+      ${fields.map((f) => fieldHtml(f, rec)).join('')}
+      ${existing?.by ? `<p class="muted small">Last changed by ${esc(existing.by)} · ${dateFmt(existing.at)}</p>` : ''}
+      <div class="actions">
+        ${existing ? '<button type="button" class="btn danger" data-del>Delete</button>' : ''}
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div></form>`);
+    const form = $('form', sheetBody);
+    // Show/hide dependent fields; re-render when a select changes which fields exist.
+    form.addEventListener('change', (e) => {
+      rec = { ...rec, ...readForm(form, fields) };
+      if (e.target.name === 'scope') { rec.type = Object.keys(POLICY_TYPES[rec.scope])[0]; render(); return; }
+      for (const f of fields) {
+        if (!f.show) continue;
+        const row = form.querySelector(`[data-k="${f.k}"]`);
+        if (row) row.hidden = !f.show(rec);
+      }
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const data = { ...rec, ...readForm(form, fields) };
+      for (const f of fields) if (f.show && !f.show(data)) delete data[f.k];
+      if (!data.name && ['account', 'pension', 'liability', 'property', 'bucket'].includes(kind)) {
+        $('[name="name"]', form)?.focus();
+        toast('Please give it a name');
+        return;
+      }
+      await saveRecord({ ...data, kind, id: existing?.id || newId() });
+      closeSheet();
+    });
+    form.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+    $('[data-del]', form)?.addEventListener('click', async () => {
+      if (!confirm(`Delete “${existing.name || spec.title}”?`)) return;
+      await deleteRecord(existing.id);
+      closeSheet();
+    });
+  };
+  render();
+}
+
+async function saveRecord(rec) {
+  const full = { ...rec, at: new Date().toISOString(), by: getSettings().name || '' };
+  // Update the screen straight away; Firestore queues the write when offline.
+  state.records = [...state.records.filter((r) => r.id !== full.id), full];
+  route();
+  try { await store.saveRecord(getSettings().household, full); } catch (err) { toast(`Not saved: ${err.message}`); }
+}
+async function deleteRecord(id) {
+  const old = state.records.find((r) => r.id === id);
+  state.records = state.records.filter((r) => r.id !== id);
+  route();
+  try { await store.deleteRecord(getSettings().household, id); } catch (err) { toast(`Not deleted: ${err.message}`); }
+  if (old) toast('Deleted');
+}
+async function saveMeta(patch) {
+  state.meta = { ...state.meta, ...patch };
+  route();
+  try { await store.saveMeta(getSettings().household, patch); } catch (err) { toast(`Not saved: ${err.message}`); }
+}
+
+// ---------- shared pieces ----------
+
+const tile = (label, value, sub = '', cls = '') => `<div class="tile ${cls}"><span class="tl">${label}</span><b class="tv">${value}</b>${sub ? `<span class="ts">${sub}</span>` : ''}</div>`;
+const sectionHead = (title, kind, preset = {}) => `<div class="sec-head"><h2>${title}</h2>${kind ? `<button class="btn small" data-add="${kind}" data-preset='${esc(JSON.stringify(preset))}'>＋ Add</button>` : ''}</div>`;
+const empty = (text) => `<p class="empty">${text}</p>`;
+
+function renewalRow(r) {
+  const st = renewalStatus(r.days);
+  return `<li class="row ren ${st}" data-edit="${r.id}">
+    <div class="rmain"><b>${esc(r.what)}</b><span class="muted">${esc(r.detail)}${r.detail ? ' · ' : ''}${r.scope === 'business' ? 'Business' : 'Personal'}</span></div>
+    <div class="rside"><b>${dateFmt(r.date)}</b><span class="badge ${st}">${st === 'overdue' ? '⚠ ' : ''}${whenText(r.days)}</span></div></li>`;
+}
+
+// ---------- screens ----------
+
+function viewHome() {
+  const ps = personalSummary(state.records);
+  const bs = portfolioSummary(ofKind('property'));
+  const ren = renewals(state.records);
+  const soon = ren.filter((r) => r.days <= 90);
+  const proj = project(people(), state.records, assumptions());
+  const s = proj.summary;
+  const bucket = ofKind('bucket');
+  const done = bucket.filter((b) => b.done).length;
+  const hello = getSettings().name ? `Hi ${esc(getSettings().name)}` : 'Overview';
+  return `<h1>${hello}</h1>
+  <div class="tiles">
+    ${tile('Personal net worth', money(ps.netWorth), `Savings ${moneyShort(ps.cash)} · Pensions ${moneyShort(ps.pensions)}`)}
+    ${tile('Property business equity', money(bs.equity), `${bs.count} propert${bs.count === 1 ? 'y' : 'ies'} · LTV ${pctFmt(bs.ltv, 0)}`)}
+    ${tile('Rental cash flow', `${money(bs.netMonth)}<small>/month</small>`, 'after mortgages & costs', bs.net < 0 ? 'neg' : '')}
+    ${tile('Everything together', money(ps.netWorth + bs.equity), 'net of all debts')}
+  </div>
+  <a class="card link" href="#/retire">
+    <h2>Retirement</h2>
+    ${s ? `<p>Projected savings & pensions when you’ve both retired (${s.retireYear}): <b>${money(s.totalAtRetireReal)}</b> in today’s money.</p>
+    <p>Estimated income: <b>${money(s.incomeReal)}</b> a year including state pensions. ${s.ranOut ? `<span class="warn">⚠ At ${money(assumptions().targetIncome)} a year the money runs out in ${s.ranOut}.</span>` : '<span class="good">✓ Lasts to age 95 at your target spending.</span>'}</p>` : '<p>Add the two of you in Settings → People to see your retirement projection.</p>'}
+    <span class="more">Open the planner →</span>
+  </a>
+  <section class="card">
+    <div class="sec-head"><h2>Renewals coming up</h2><button class="btn small" data-ics>📅 Add to calendar</button></div>
+    ${soon.length ? `<ul class="list">${soon.map(renewalRow).join('')}</ul>` : empty('Nothing due in the next 90 days.')}
+    ${ren.length > soon.length ? `<details><summary>Later (${ren.length - soon.length})</summary><ul class="list">${ren.filter((r) => r.days > 90).map(renewalRow).join('')}</ul></details>` : ''}
+    ${!ren.length ? '<p class="muted small">Add insurance policies and mortgage deal-end dates to see them here.</p>' : ''}
+  </section>
+  <a class="card link" href="#/retire"><h2>Bucket list</h2><p>${bucket.length ? `${done} of ${bucket.length} done · still to do ${money(bucket.filter((b) => !b.done).reduce((t, b) => t + (Number(b.cost) || 0), 0))}` : 'Start your list of things you’d love to do.'}</p><span class="more">See the list →</span></a>`;
+}
+
+function listRows(items, rowFn) { return items.length ? `<ul class="list">${items.map(rowFn).join('')}</ul>` : ''; }
+
+function viewPersonal() {
+  const ps = personalSummary(state.records);
+  const accounts = ofKind('account');
+  const pensions = ofKind('pension');
+  const debts = ofKind('liability');
+  const pols = ofKind('policy').filter((p) => p.scope !== 'business');
+  const byOwner = (list) => {
+    const groups = {};
+    for (const r of list) (groups[r.owner || 'joint'] ||= []).push(r);
+    return groups;
+  };
+  const accRow = (a) => `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted">${esc(ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}${a.monthly ? ` · +${money(a.monthly)}/mo` : ''}</span></div><div class="rside"><b>${money(a.balance)}</b>${a.inRetirement && a.type !== 'home' ? '<span class="badge">retirement</span>' : ''}</div></li>`;
+  const penRow = (p) => `<li class="row" data-edit="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${esc(personName(p.owner))} · ${esc(PENSION_TYPES[p.type] || '')}${p.type !== 'db' ? ` · +${money(pensionMonthly(p, people()))}/mo` : ''}</span></div><div class="rside"><b>${p.type === 'db' ? `${money(p.dbIncome)}/yr` : money(p.value)}</b>${p.type === 'db' ? `<span class="muted">from ${esc(p.dbAge || 67)}</span>` : ''}</div></li>`;
+  const debtRow = (d) => `<li class="row" data-edit="${d.id}"><div class="rmain"><b>${esc(d.name)}</b><span class="muted">${esc(LIABILITY_TYPES[d.type] || '')}${d.lender ? ` · ${esc(d.lender)}` : ''}${d.rate ? ` · ${d.rate}%` : ''}${d.payment ? ` · ${money(d.payment)}/mo` : ''}</span></div><div class="rside"><b>${money(d.balance)}</b>${d.dealEnd ? `<span class="muted">deal ends ${dateFmt(d.dealEnd)}</span>` : ''}</div></li>`;
+  const groups = byOwner(accounts);
+  const order = [...people().map((p) => p.id), 'joint'].filter((k) => groups[k]);
+  return `<h1>Personal</h1>
+  <div class="tiles">
+    ${tile('Net worth', money(ps.netWorth))}
+    ${tile('Savings & investments', money(ps.cash))}
+    ${tile('Pensions', money(ps.pensions))}
+    ${tile('Debts', money(ps.debt), ps.home ? `Home value ${moneyShort(ps.home)}` : '')}
+  </div>
+  <section class="card">${sectionHead('Accounts & savings', 'account')}
+    ${order.map((k) => `<h3 class="grp">${esc(personName(k))} · ${money(groups[k].reduce((s, a) => s + (Number(a.balance) || 0), 0))}</h3>${listRows(groups[k], accRow)}`).join('') || empty('Add current accounts, savings, ISAs, investments and your home.')}
+  </section>
+  <section class="card">${sectionHead('Pensions', 'pension')}
+    ${listRows(pensions, penRow) || empty('Add each pension pot. Use “% of gross salary” for workplace pensions.')}
+    ${pensions.length ? '<a class="more" href="#/retire">See the retirement projection →</a>' : ''}
+  </section>
+  <section class="card">${sectionHead('Mortgage & debts', 'liability')}
+    ${listRows(debts, debtRow) || empty('Add your home mortgage and any loans. The deal-end date shows up in Renewals.')}
+  </section>
+  <section class="card">${sectionHead('Personal insurance', 'policy', { scope: 'personal', type: 'home' })}
+    ${policyList(pols) || empty('Add home, life, car and other policies with their renewal dates.')}
+  </section>`;
+}
+
+function policyList(pols) {
+  if (!pols.length) return '';
+  const total = pols.reduce((s, p) => s + annualPremium(p), 0);
+  const props = Object.fromEntries(ofKind('property').map((p) => [p.id, p.name]));
+  return `<ul class="list">${pols.sort((a, b) => String(a.renewal || '9').localeCompare(String(b.renewal || '9'))).map((p) => {
+    const scope = p.scope === 'business' ? 'business' : 'personal';
+    const days = p.renewal ? renewals([p])[0]?.days : null;
+    const st = days === null || days === undefined ? '' : renewalStatus(days);
+    return `<li class="row" data-edit="${p.id}"><div class="rmain"><b>${esc(POLICY_TYPES[scope][p.type] || 'Insurance')}</b><span class="muted">${esc(p.provider || '')}${p.propertyId && props[p.propertyId] ? ` · ${esc(props[p.propertyId])}` : ''}${p.covered ? ` · ${esc(personName(p.covered))}` : ''}${p.policyNo ? ` · #${esc(p.policyNo)}` : ''}</span></div>
+    <div class="rside"><b>${money(p.premium, 2)}<small>/${p.frequency === 'monthly' ? 'mo' : 'yr'}</small></b>${p.renewal ? `<span class="badge ${st}">renews ${dateFmt(p.renewal)}</span>` : '<span class="muted">no renewal date</span>'}</div></li>`;
+  }).join('')}</ul><p class="muted small right">Premiums: ${money(total)} a year</p>`;
+}
+
+function viewBusiness() {
+  const props = ofKind('property');
+  const t = portfolioSummary(props);
+  const pols = ofKind('policy').filter((p) => p.scope === 'business');
+  const card = (p) => {
+    const m = propertyMetrics(p);
+    const d = p.mortgageEnd ? renewals([p])[0] : null;
+    return `<article class="prop" data-edit="${p.id}">
+      <header><h3>${esc(p.name)}</h3><span class="muted">${esc(p.tenant ? `Tenant: ${p.tenant}` : '')}</span></header>
+      <div class="kv">
+        <span>Value</span><b>${money(m.value)}</b>
+        <span>Mortgage</span><b>${money(m.debt)} <small>${p.mortgageRate ? `@ ${p.mortgageRate}%` : ''}</small></b>
+        <span>Equity</span><b>${money(m.equity)} <small>LTV ${pctFmt(m.ltv, 0)}</small></b>
+        <span>Rent</span><b>${money(p.rent)}<small>/mo · gross yield ${pctFmt(m.grossYield)}</small></b>
+        <span>Costs</span><b>${money(m.expenses / 12)}<small>/mo + mortgage ${money(mortgagePayment(p))}/mo</small></b>
+        <span>Cash flow</span><b class="${m.net < 0 ? 'neg' : 'pos'}">${money(m.netMonth)}<small>/mo · ${money(m.net)}/yr</small></b>
+      </div>
+      ${d ? `<p class="badge ${renewalStatus(d.days)}">Mortgage deal ends ${dateFmt(d.date)} (${whenText(d.days)})</p>` : ''}
+    </article>`;
+  };
+  return `<h1>Property business</h1>
+  <div class="tiles">
+    ${tile('Portfolio value', money(t.value), `${t.count} propert${t.count === 1 ? 'y' : 'ies'}`)}
+    ${tile('Mortgages', money(t.debt), `LTV ${pctFmt(t.ltv, 0)}`)}
+    ${tile('Equity', money(t.equity))}
+    ${tile('Net cash flow', `${money(t.netMonth)}<small>/mo</small>`, `Rent ${moneyShort(t.rentYear)}/yr · gross yield ${pctFmt(t.grossYield)}`, t.net < 0 ? 'neg' : '')}
+  </div>
+  <section class="card">${sectionHead('Properties', 'property')}
+    ${props.length ? `<div class="props">${props.map(card).join('')}</div>` : empty('Add each rental property with its value, mortgage, rent and costs.')}
+  </section>
+  ${props.length ? `<section class="card"><h2>Year at a glance</h2><table class="tbl"><tbody>
+    <tr><td>Rent (full year)</td><td>${money(t.rentYear)}</td></tr>
+    <tr><td>Less empty periods</td><td>−${money(t.rentYear - t.income)}</td></tr>
+    <tr><td>Less running costs & agent fees</td><td>−${money(t.expenses)}</td></tr>
+    <tr><td>Less mortgage payments</td><td>−${money(t.mortgageYear)}</td></tr>
+    <tr class="sum"><td>Cash left (before tax)</td><td>${money(t.net)}</td></tr></tbody></table>
+    <p class="muted small">Estimates from your figures. Tax depends on whether the properties are held personally or in a company: check with your accountant.</p></section>` : ''}
+  <section class="card">${sectionHead('Business insurance', 'policy', { scope: 'business', type: 'landlord' })}
+    ${policyList(pols) || empty('Add landlord, rent guarantee and liability policies with renewal dates.')}
+  </section>`;
+}
+
+// ----- retirement -----
+
+function viewRetire() {
+  const ppl = people();
+  if (!ppl.length) return `<h1>Retirement</h1><section class="card">${empty('First add the two of you (date of birth, salary, retirement age) in <a href="#/settings">Settings → People</a>.')}</section>`;
+  const a = assumptions();
+  const w = state.whatIf || (state.whatIf = {
+    retireAges: Object.fromEntries(ppl.map((p) => [p.id, Number(p.retireAge) || 67])),
+    extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
+  });
+  for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
+  const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+  const bucket = ofKind('bucket').sort((x, y) => (x.done - y.done) || ((Number(x.year) || 9999) - (Number(y.year) || 9999)));
+  const prioLabel = { must: 'Must do', want: 'Would love to', maybe: 'Maybe' };
+  return `<h1>Retirement planner</h1>
+  <section class="card">
+    <h2>What if…</h2>
+    <p class="muted small">Move the sliders to see how the pots change. Nothing is saved until you tap “Save as our plan”.</p>
+    <div class="sliders">
+      ${ppl.map((p) => {
+        const age = Math.floor(ageOn(p.dob) ?? 40);
+        return slider(`age:${p.id}`, `${esc(p.name)} retires at`, Math.max(age + 1, 50), 75, 1, w.retireAges[p.id], (v) => `${v}`);
+      }).join('')}
+      ${slider('extraPct', 'Extra pension contribution (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
+      ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
+      ${slider('targetIncome', 'Spending in retirement (a year, today’s money)', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
+    </div>
+    <div class="toggle-row">
+      <label class="check"><input type="checkbox" id="real" ${state.realMoney ? 'checked' : ''}> Show in today’s money (after ${a.inflation}% inflation)</label>
+      <span class="grow"></span>
+      <button class="btn small" data-reset-whatif>Reset</button>
+      <button class="btn small primary" data-save-plan>Save as our plan</button>
+    </div>
+  </section>
+  <div id="retire-results"></div>
+  <section class="card">${sectionHead('Bucket list', 'bucket')}
+    ${bucket.length ? `<ul class="list">${bucket.map((b) => `<li class="row bucket ${b.done ? 'done' : ''}" data-edit="${b.id}">
+      <button class="tick" data-tick="${b.id}" aria-label="${b.done ? 'Mark not done' : 'Mark done'}">${b.done ? '✓' : ''}</button>
+      <div class="rmain"><b>${esc(b.name)}</b><span class="muted">${esc(prioLabel[b.priority] || '')}${b.who && b.who !== 'joint' ? ` · ${esc(personName(b.who))}` : ''}${b.year ? ` · ${esc(b.year)}` : ''}</span></div>
+      <div class="rside"><b>${b.cost ? money(b.cost) : ''}</b></div></li>`).join('')}</ul>
+      <p class="muted small right">Still to do: ${money(bucket.filter((b) => !b.done).reduce((s, b) => s + (Number(b.cost) || 0), 0))} · items with a year are paid from savings in the projection (★ on the chart).</p>`
+      : empty('What would you love to do? Add trips, experiences and big purchases, with a rough cost and year.')}
+  </section>
+  <details class="card"><summary><h2>How this is worked out</h2></summary>
+    <ul class="small">
+      <li>Each pension grows at the growth rate minus its fees. Contributions are added monthly until that person retires; ones based on % of salary rise ${a.salaryGrowth}% a year with salary.</li>
+      <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
+      <li>Once you have both retired, the household spends the amount above (rising with inflation). State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from savings, then from pension pots once that person is ${a.accessAge}+.</li>
+      <li>Bucket-list items with a year are paid that year from savings, then from pots that can be accessed.</li>
+      <li>Figures are before tax. This is an estimate to help you plan, not financial advice.</li>
+    </ul></details>`;
+}
+
+function renderRetireResults() {
+  const host = $('#retire-results');
+  if (!host) return;
+  const w = state.whatIf;
+  const a = { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome };
+  const proj = project(people(), state.records, a);
+  const s = proj.summary;
+  const real = state.realMoney;
+  const val = (y, v) => (real ? v / y.deflate : v);
+  const ppl = proj.people;
+  const pts = proj.years.map((y) => ({ x: y.year, label: `${y.year} · ${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')}` }));
+  const series = [
+    ...ppl.map((p, i) => ({ key: p.id, label: `${esc(p.name)}’s pensions`, cls: `s${i + 1}`, values: proj.years.map((y) => val(y, y.byPerson[p.id])) })),
+    { key: 'savings', label: 'Savings', cls: 's3', values: proj.years.map((y) => val(y, y.savings)) },
+  ];
+  const markers = [];
+  ppl.forEach((p, i) => {
+    const yr = new Date().getFullYear() + Math.ceil(p.retireAge - p.age0);
+    markers.push({ x: yr, label: `${p.name} retires`, kind: 'retire', row: i });
+  });
+  if (s.ranOut) markers.push({ x: s.ranOut, label: 'Money runs out', kind: 'out', row: 2 });
+  for (const b of ofKind('bucket').filter((x) => !x.done && x.year)) markers.push({ x: Number(b.year), label: `${b.name} (${money(b.cost)})`, kind: 'bucket' });
+
+  const potTiles = ppl.map((p) => {
+    const r = s.atRetire[p.id];
+    if (!r) return '';
+    return tile(`${esc(p.name)}’s pensions at ${p.retireAge}`, money(real ? r.real : r.pot), `in ${r.year}${real ? ', today’s money' : ''}`);
+  }).join('');
+  host.innerHTML = `<div class="tiles">
+      ${potTiles}
+      ${tile('All pots & savings when both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}`)}
+      ${tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, '4% of pots + state & DB pensions, today’s money')}
+      ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : 'To age 95 ✓', s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)}/yr`, s.ranOut ? 'neg' : 'pos')}
+    </div>
+    <section class="card">
+      <h2>Pots over time</h2>
+      <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}<span><i class="sw star">★</i>Bucket list</span></div>
+      <div class="chart-wrap" id="chart"></div>
+      <details><summary>Table</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${series.map((x) => `<th>${x.label}</th>`).join('')}<th>Total</th><th>Spent</th></tr></thead><tbody>
+      ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(val(y, y.total))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td></tr>`).join('')}
+      </tbody></table></div></details>
+    </section>`;
+  stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort });
+}
+
+function bindRetire() {
+  renderRetireResults();
+  main.querySelectorAll('input[type=range]').forEach((r) => r.addEventListener('input', () => {
+    const v = Number(r.value);
+    const k = r.dataset.w;
+    if (k.startsWith('age:')) state.whatIf.retireAges[k.slice(4)] = v;
+    else state.whatIf[k] = v;
+    const out = r.parentElement.querySelector('output');
+    out.textContent = k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' ? `${v}%` : `${v}`;
+    renderRetireResults();
+  }));
+  $('#real')?.addEventListener('change', (e) => { state.realMoney = e.target.checked; renderRetireResults(); });
+  $('[data-reset-whatif]')?.addEventListener('click', () => { state.whatIf = null; route(); });
+  $('[data-save-plan]')?.addEventListener('click', async () => {
+    const w = state.whatIf;
+    await saveMeta({
+      people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome },
+    });
+    toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
+  });
+}
+
+// ----- settings -----
+
+function viewSettings() {
+  const s = getSettings();
+  const a = assumptions();
+  const ppl = people();
+  return `<h1>Settings</h1>
+  <section class="card"><h2>On this device</h2>
+    <label class="field"><span>Your name (shows who changed what)</span><input id="my-name" value="${esc(s.name)}"></label>
+  </section>
+  <section class="card"><div class="sec-head"><h2>People</h2><button class="btn small" data-person="">＋ Add person</button></div>
+    ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)}${p.salary ? ` · salary ${money(p.salary)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
+  </section>
+  <section class="card"><h2>Assumptions</h2>
+    <form id="assume" class="form">
+      <label class="field"><span>Currency</span><select name="currency">${['GBP', 'EUR', 'USD', 'AUD', 'CAD', 'NZD', 'CHF', 'ZAR'].map((c) => `<option ${currency() === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+      <label class="field"><span>Investment growth (% a year, before fees)</span><input name="growth" type="number" step="0.1" value="${a.growth}"></label>
+      <label class="field"><span>Inflation (% a year)</span><input name="inflation" type="number" step="0.1" value="${a.inflation}"></label>
+      <label class="field"><span>Salary growth (% a year)</span><input name="salaryGrowth" type="number" step="0.1" value="${a.salaryGrowth}"></label>
+      <label class="field"><span>Spending in retirement (household, a year, today’s money)</span><input name="targetIncome" type="number" step="500" value="${a.targetIncome}"></label>
+      <label class="field"><span>Earliest age to take private pensions</span><input name="accessAge" type="number" value="${a.accessAge}"></label>
+      <div class="actions"><span class="grow"></span><button class="btn primary">Save</button></div>
+    </form>
+  </section>
+  ${shareCard()}
+  <section class="card"><h2>Backup</h2>
+    <p class="muted small">Download everything as a file, or load a backup (adds to and updates what’s here).</p>
+    <div class="actions"><button class="btn" data-export>⬇ Download backup</button><label class="btn">⬆ Load backup<input type="file" accept=".json,application/json" id="import" hidden></label></div>
+  </section>
+  <section class="card"><h2>Household</h2>
+    <p class="muted small">${esc(state.meta.name || 'Our household')} · ${s.kind === 'cloud' ? 'shared and synced' : 'saved on this device only'}</p>
+    <div class="actions"><button class="btn danger" data-leave>Leave on this device</button></div>
+  </section>
+  <p class="muted small center">Family Finance · estimates only, not financial advice.</p>`;
+}
+
+function shareCard() {
+  const s = getSettings();
+  if (s.kind !== 'cloud') {
+    return `<section class="card"><h2>Share with your partner</h2><p class="muted small">This household is only on this device.${cloudConfigured() ? ' Move it to shared sync so you both see and edit the same figures.' : ''}</p>
+      ${cloudConfigured() ? '<button class="btn primary" data-move-cloud>Move to shared sync</button>' : ''}</section>`;
+  }
+  return `<section class="card"><h2>Share with your partner</h2>
+    <p class="muted small">Send this invite link to your partner (e.g. in a message to yourselves). Opening it adds their phone or computer to the household. Only devices that joined can see your figures.</p>
+    <div class="invite"><input id="invite" readonly value="Loading…"><button class="btn small" data-copy>Copy</button></div>
+    <div id="members" class="small"></div>
+    <div class="actions"><button class="btn small" data-new-invite>Make a new invite link</button></div>
+    <p class="muted small">A new link stops the old one working; devices that already joined stay in.</p>
+  </section>`;
+}
+
+async function bindSettings() {
+  const s = getSettings();
+  $('#my-name').addEventListener('change', (e) => { setSettings({ name: e.target.value.trim() }); toast('Saved'); });
+  main.querySelectorAll('[data-person]').forEach((b) => b.addEventListener('click', () => editPerson(b.dataset.person)));
+  $('#assume').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    const n = (k) => Number(f[k].value);
+    saveMeta({ currency: f.currency.value, assumptions: { ...(state.meta.assumptions || {}), growth: n('growth'), inflation: n('inflation'), salaryGrowth: n('salaryGrowth'), targetIncome: n('targetIncome'), accessAge: n('accessAge') } });
+    state.whatIf = null;
+    toast('Saved');
+  });
+  $('[data-export]').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify({ app: 'family-finance', version: 1, exported: new Date().toISOString(), meta: state.meta, records: state.records }, null, 2)], { type: 'application/json' });
+    download(blob, `family-finance-${new Date().toISOString().slice(0, 10)}.json`);
+  });
+  $('#import').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (data.app !== 'family-finance') throw new Error('not a Family Finance backup');
+      await store.importAll(s.household, data);
+      toast(`Loaded ${data.records?.length || 0} items`);
+    } catch (err) { toast(`Could not load: ${err.message}`); }
+  });
+  $('[data-leave]').addEventListener('click', () => {
+    if (!confirm(s.kind === 'cloud' ? 'Remove the household from this device? It stays shared for your partner, and you can rejoin with an invite link.' : 'Remove the household from this device? Everything in it will be deleted unless you downloaded a backup.')) return;
+    if (s.kind !== 'cloud') localStorage.removeItem(`ff:house:${s.household}`);
+    localStorage.removeItem(`ff:snap:${s.household}`);
+    setSettings({ household: '', kind: '' });
+    location.hash = '#/home';
+    start();
+  });
+  $('[data-move-cloud]')?.addEventListener('click', async () => {
+    try {
+      const id = newId(24);
+      const cloud = backend('cloud');
+      await cloud.create(id, state.meta);
+      await cloud.importAll(id, { meta: state.meta, records: state.records });
+      setSettings({ household: id, kind: 'cloud' });
+      toast('Moved to shared sync');
+      start();
+    } catch (err) { toast(`Could not move: ${err.message}`); }
+  });
+  if (s.kind === 'cloud') {
+    const inv = $('#invite');
+    const show = (code) => { inv.value = `${location.origin}${location.pathname}#/join/${s.household}/${code}`; };
+    store.inviteCode(s.household).then(show).catch((err) => { inv.value = `Could not load (${err.message})`; });
+    $('[data-copy]').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(inv.value); toast('Copied'); } catch { inv.select(); }
+    });
+    $('[data-new-invite]').addEventListener('click', async () => {
+      if (!confirm('Make a new invite link? The old one stops working.')) return;
+      try { show(await store.resetInvite(s.household)); toast('New link made'); } catch (err) { toast(err.message); }
+    });
+    try {
+      const [list, me] = await Promise.all([store.members(s.household), store.myUid()]);
+      $('#members').innerHTML = `<p><b>Devices in the household (${list.length})</b></p><ul class="list">${list.map((m) => `<li class="row"><div class="rmain"><b>${esc(m.name || 'Unnamed device')}${m.uid === me ? ' (this device)' : ''}</b><span class="muted">joined ${dateFmt(m.at)}</span></div>${m.uid !== me ? `<button class="btn small danger" data-remove="${m.uid}">Remove</button>` : ''}</li>`).join('')}</ul>`;
+      $('#members').querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
+        if (!confirm('Remove this device from the household?')) return;
+        await store.removeMember(s.household, b.dataset.remove);
+        b.closest('li').remove();
+      }));
+    } catch { /* offline */ }
+  }
+}
+
+function editPerson(id) {
+  const existing = people().find((p) => p.id === id);
+  const p = existing || { id: newId(10), retireAge: 67, spa: 67, statePension: 12548 };
+  openSheet(`<form class="form"><header class="sheet-head"><h2>${existing ? 'Edit' : 'Add'} person</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
+    <label class="field"><span>Name</span><input name="name" value="${esc(p.name)}" required></label>
+    <label class="field"><span>Date of birth</span><input name="dob" type="date" value="${esc(p.dob)}"></label>
+    <label class="field"><span>Gross salary (a year)</span><input name="salary" type="number" step="100" value="${esc(p.salary)}"></label>
+    <label class="field"><span>Planned retirement age</span><input name="retireAge" type="number" value="${esc(p.retireAge)}"></label>
+    <label class="field"><span>State pension a year (today’s money)</span><input name="statePension" type="number" step="1" value="${esc(p.statePension)}"><small>Full new state pension is £12,547.60 a year from April 2026. Check yours at gov.uk/check-state-pension. Put 0 if none.</small></label>
+    <label class="field"><span>State pension age</span><input name="spa" type="number" value="${esc(p.spa)}"></label>
+    <div class="actions">${existing ? '<button type="button" class="btn danger" data-del>Remove</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div></form>`);
+  const form = $('form', sheetBody);
+  form.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = form.elements;
+    const n = (k) => (f[k].value === '' ? '' : Number(f[k].value));
+    const next = { ...p, name: f.name.value.trim(), dob: f.dob.value, salary: n('salary'), retireAge: n('retireAge') || 67, statePension: n('statePension'), spa: n('spa') || 67 };
+    if (!next.name) return;
+    saveMeta({ people: existing ? people().map((x) => (x.id === p.id ? next : x)) : [...people(), next] });
+    state.whatIf = null;
+    closeSheet();
+  });
+  $('[data-del]', form)?.addEventListener('click', () => {
+    if (!confirm(`Remove ${p.name}?`)) return;
+    saveMeta({ people: people().filter((x) => x.id !== p.id) });
+    state.whatIf = null;
+    closeSheet();
+  });
+}
+
+// ---------- calendar export ----------
+
+function icsFor(list) {
+  const d = (iso) => iso.replace(/-/g, '');
+  const escI = (s) => String(s).replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\n/g, '\\n');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const ev = list.map((r) => {
+    const next = new Date(`${r.date}T00:00:00`);
+    next.setDate(next.getDate() + 1);
+    return ['BEGIN:VEVENT', `UID:${r.id}-${r.date}@family-finance`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d(r.date)}`, `DTEND;VALUE=DATE:${d(next.toISOString().slice(0, 10))}`,
+      `SUMMARY:${escI(`Renewal: ${r.what}`)}`, `DESCRIPTION:${escI(`${r.detail} (${r.scope}). Shop around before it renews.`)}`,
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-P30D', `DESCRIPTION:${escI(r.what)} renews in 30 days`, 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-P7D', `DESCRIPTION:${escI(r.what)} renews in 7 days`, 'END:VALARM', 'END:VEVENT'].join('\r\n');
+  });
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Family Finance//EN', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n');
+}
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------- setup (no household on this device yet) ----------
+
+function viewSetup(joinError = '') {
+  const s = getSettings();
+  return `<div class="setup">
+    <h1>Family Finance</h1>
+    <p>Your pensions, savings, rental properties, insurance renewals and bucket list in one place, shared between the two of you.</p>
+    ${joinError ? `<p class="warn">${esc(joinError)}</p>` : ''}
+    <form id="create" class="card form">
+      <h2>Start your household</h2>
+      <label class="field"><span>Your name</span><input name="me" value="${esc(s.name)}" required></label>
+      <label class="field"><span>Your partner’s name</span><input name="partner"></label>
+      ${cloudConfigured() ? '<label class="check"><input type="checkbox" name="local"> Just try it on this device (no sharing)</label>' : ''}
+      <div class="actions"><span class="grow"></span><button class="btn primary">Create</button></div>
+    </form>
+    <form id="join" class="card form">
+      <h2>Join your partner</h2>
+      <p class="muted small">Paste the invite link from Settings on their device.</p>
+      <label class="field"><span>Your name</span><input name="me" value="${esc(s.name)}"></label>
+      <label class="field"><span>Invite link</span><input name="link" placeholder="https://…#/join/…"></label>
+      <div class="actions"><span class="grow"></span><button class="btn">Join</button></div>
+    </form>
+  </div>`;
+}
+
+function bindSetup() {
+  $('#create').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    const me = f.me.value.trim();
+    if (!me) return;
+    setSettings({ name: me });
+    const kind = cloudConfigured() && !f.local?.checked ? 'cloud' : 'local';
+    const id = newId(24);
+    const mk = (name) => ({ id: newId(10), name, retireAge: 67, spa: 67, statePension: 12548 });
+    const meta = { name: 'Our household', currency: 'GBP', people: [mk(me), ...(f.partner.value.trim() ? [mk(f.partner.value.trim())] : [])], assumptions: { ...DEFAULT_ASSUMPTIONS }, created: new Date().toISOString() };
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    try {
+      await backend(kind).create(id, meta);
+      setSettings({ household: id, kind });
+      location.hash = '#/settings';
+      start();
+      toast(kind === 'cloud' ? 'Created. Add dates of birth and salaries, then invite your partner.' : 'Created');
+    } catch (err) { toast(`Could not create: ${err.message}`); if (btn) btn.disabled = false; }
+  });
+  $('#join').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    if (f.me.value.trim()) setSettings({ name: f.me.value.trim() });
+    const m = f.link.value.match(/#\/join\/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})/);
+    if (!m) { toast('That doesn’t look like an invite link'); return; }
+    joinHousehold(m[1], m[2]);
+  });
+}
+
+async function joinHousehold(id, code) {
+  if (!cloudConfigured()) { toast('Sharing is not set up in this copy of the app'); return; }
+  main.innerHTML = '<p class="center muted">Joining…</p>';
+  try {
+    await backend('cloud').join(id, code);
+    setSettings({ household: id, kind: 'cloud' });
+    history.replaceState(null, '', '#/home');
+    start();
+    toast('Joined. You now see the same figures.');
+  } catch (err) {
+    history.replaceState(null, '', '#/home');
+    main.innerHTML = viewSetup(err.code === 'permission-denied' ? 'That invite link has expired. Ask for a new one.' : `Could not join: ${err.message}`);
+    bindSetup();
+  }
+}
+
+// ---------- routing ----------
+
+const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, settings: viewSettings };
+
+function route() {
+  const hash = location.hash.replace(/^#\/?/, '');
+  const join = hash.match(/^join\/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})$/);
+  if (join) {
+    const s = getSettings();
+    if (s.household === join[1] && state.member) { history.replaceState(null, '', '#/home'); } else { joinHousehold(join[1], join[2]); return; }
+  }
+  const s = getSettings();
+  const tabbar = $('.tabbar');
+  if (!s.household) {
+    tabbar.hidden = true;
+    main.innerHTML = viewSetup();
+    bindSetup();
+    showStatus();
+    return;
+  }
+  tabbar.hidden = false;
+  if (!state.ready) { main.innerHTML = '<p class="center muted">Loading…</p>'; return; }
+  if (!state.member) {
+    main.innerHTML = `<section class="card"><h2>Not in this household</h2><p>This device isn’t (or is no longer) part of the household. Ask your partner for a new invite link and open it here.</p><button class="btn" data-leave-now>Start again</button></section>`;
+    $('[data-leave-now]').addEventListener('click', () => { setSettings({ household: '', kind: '' }); start(); });
+    return;
+  }
+  const name = (hash.split('/')[0] || 'home');
+  const view = VIEWS[name] ? name : 'home';
+  const y = view === route.last ? window.scrollY : 0;
+  // Keep the what-if sliders' focus smooth: don't redraw the retirement screen
+  // on remote updates while someone is dragging.
+  if (view === 'retire' && route.last === 'retire' && document.activeElement?.type === 'range') { renderRetireResults(); return; }
+  main.innerHTML = VIEWS[view]();
+  route.last = view;
+  document.querySelectorAll('.tabbar a').forEach((a) => a.toggleAttribute('aria-current', a.dataset.tab === view));
+  bindCommon();
+  if (view === 'retire') bindRetire();
+  if (view === 'settings') bindSettings();
+  window.scrollTo(0, y);
+}
+
+function bindCommon() {
+  main.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => editRecord(b.dataset.add, null, JSON.parse(b.dataset.preset || '{}'))));
+  main.querySelectorAll('[data-edit]').forEach((row) => row.addEventListener('click', (e) => {
+    if (e.target.closest('[data-tick]')) return;
+    const r = state.records.find((x) => x.id === row.dataset.edit);
+    if (r) editRecord(r.kind, r);
+  }));
+  main.querySelectorAll('[data-tick]').forEach((b) => b.addEventListener('click', () => {
+    const r = state.records.find((x) => x.id === b.dataset.tick);
+    if (r) saveRecord({ ...r, done: !r.done });
+  }));
+  $('[data-ics]', main)?.addEventListener('click', () => {
+    const list = renewals(state.records).filter((r) => r.days >= 0);
+    if (!list.length) { toast('No upcoming renewals to add'); return; }
+    download(new Blob([icsFor(list)], { type: 'text/calendar' }), 'renewals.ics');
+  });
+}
+
+function start() {
+  stopListening?.();
+  stopListening = null;
+  state.ready = false;
+  state.member = true;
+  state.meta = {};
+  state.records = [];
+  state.whatIf = null;
+  const s = getSettings();
+  if (!s.household) { route(); return; }
+  store = backend(s.kind === 'cloud' ? 'cloud' : 'local');
+  stopListening = store.open(s.household, (data) => {
+    state.meta = data.meta;
+    state.records = data.records;
+    state.member = data.member !== false;
+    state.ready = true;
+    if (!sheet.open) route();
+  }, (st) => { state.status = st; showStatus(); });
+  route();
+  showStatus();
+}
+
+window.addEventListener('hashchange', route);
+sheet.addEventListener('close', () => { if (state.ready) route(); });
+start();
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

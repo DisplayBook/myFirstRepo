@@ -1,0 +1,310 @@
+// Pure calculations for the Family Finance planner: no DOM, no storage.
+// Everything here is unit-tested (tests/unit/family-finance.test.js).
+
+export const ACCOUNT_TYPES = {
+  current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
+  lisa: 'Lifetime ISA', gia: 'General investment account', premium_bonds: 'Premium Bonds', crypto: 'Crypto',
+  home: 'Home (main residence)', other: 'Other asset',
+};
+export const PENSION_TYPES = {
+  workplace: 'Workplace pension (DC)', sipp: 'SIPP', personal: 'Personal pension', db: 'Final salary / DB pension',
+};
+export const LIABILITY_TYPES = {
+  mortgage: 'Mortgage', loan: 'Loan', car: 'Car finance', credit_card: 'Credit card', other: 'Other debt',
+};
+export const POLICY_TYPES = {
+  personal: {
+    home: 'Home (buildings & contents)', life: 'Life insurance', income: 'Income protection', critical: 'Critical illness',
+    health: 'Private health', car: 'Car', travel: 'Travel', pet: 'Pet', other: 'Other',
+  },
+  business: {
+    landlord: 'Landlord / buildings', rent_guarantee: 'Rent guarantee', liability: 'Public / employer liability',
+    legal: 'Legal expenses', contents: 'Landlord contents', other: 'Other',
+  },
+};
+
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const pct = (v) => num(v) / 100;
+
+/** Age in years (fractional) on a date. */
+export function ageOn(dob, on = new Date()) {
+  if (!dob) return null;
+  const d = new Date(dob);
+  if (Number.isNaN(d.getTime())) return null;
+  return (on - d) / (365.2425 * 86400000);
+}
+
+/** Days from `today` to an ISO date (negative when it has passed). */
+export function daysUntil(iso, today = new Date()) {
+  if (!iso) return null;
+  const a = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(a.getTime())) return null;
+  const t = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  return Math.round((a - t) / 86400000);
+}
+
+/** Yearly premium of a policy. */
+export function annualPremium(p) {
+  const amt = num(p.premium);
+  return p.frequency === 'monthly' ? amt * 12 : amt;
+}
+
+// ---------- personal ----------
+
+/** Monthly amount going into a DC pension (employee + employer). */
+export function pensionMonthly(p, people = []) {
+  if (p.type === 'db') return 0;
+  if (p.contribMode === 'fixed') return num(p.monthly) + num(p.employerMonthly);
+  const person = people.find((x) => x.id === p.owner);
+  const salary = num(p.salary) || num(person?.salary);
+  return (salary * (pct(p.employeePct) + pct(p.employerPct))) / 12;
+}
+
+export function personalSummary(records) {
+  const accounts = records.filter((r) => r.kind === 'account');
+  const pensions = records.filter((r) => r.kind === 'pension');
+  const debts = records.filter((r) => r.kind === 'liability');
+  const cash = accounts.filter((a) => a.type !== 'home').reduce((s, a) => s + num(a.balance), 0);
+  const home = accounts.filter((a) => a.type === 'home').reduce((s, a) => s + num(a.balance), 0);
+  const pensionTotal = pensions.filter((p) => p.type !== 'db').reduce((s, p) => s + num(p.value), 0);
+  const debt = debts.reduce((s, d) => s + num(d.balance), 0);
+  return { cash, home, pensions: pensionTotal, debt, netWorth: cash + home + pensionTotal - debt };
+}
+
+// ---------- business (rental property) ----------
+
+/** Monthly mortgage payment: as entered, else worked out (interest-only or repayment). */
+export function mortgagePayment(p) {
+  if (num(p.mortgagePayment) > 0) return num(p.mortgagePayment);
+  const bal = num(p.mortgageBalance);
+  const r = pct(p.mortgageRate) / 12;
+  if (!bal) return 0;
+  if (p.mortgageType === 'repayment' && num(p.mortgageYears) > 0) {
+    const n = num(p.mortgageYears) * 12;
+    return r ? (bal * r) / (1 - (1 + r) ** -n) : bal / n;
+  }
+  return bal * r;
+}
+
+export function propertyMetrics(p) {
+  const value = num(p.value);
+  const debt = num(p.mortgageBalance);
+  const rentYear = num(p.rent) * 12;
+  const income = rentYear * (1 - pct(p.voidPct));
+  const management = income * pct(p.mgmtPct);
+  const fixedCosts = num(p.insurance) + num(p.maintenance) + num(p.serviceCharge) + num(p.otherCosts);
+  const mortgageYear = mortgagePayment(p) * 12;
+  const expenses = management + fixedCosts;
+  const net = income - expenses - mortgageYear;
+  return {
+    value, debt, equity: value - debt,
+    ltv: value ? debt / value : 0,
+    grossYield: value ? rentYear / value : 0,
+    netYield: value ? (income - expenses) / value : 0,
+    rentYear, income, expenses, mortgageYear, net, netMonth: net / 12,
+  };
+}
+
+export function portfolioSummary(properties) {
+  const t = { value: 0, debt: 0, equity: 0, rentYear: 0, income: 0, expenses: 0, mortgageYear: 0, net: 0, count: properties.length };
+  for (const p of properties) {
+    const m = propertyMetrics(p);
+    for (const k of ['value', 'debt', 'equity', 'rentYear', 'income', 'expenses', 'mortgageYear', 'net']) t[k] += m[k];
+  }
+  t.ltv = t.value ? t.debt / t.value : 0;
+  t.grossYield = t.value ? t.rentYear / t.value : 0;
+  t.netMonth = t.net / 12;
+  return t;
+}
+
+// ---------- renewals ----------
+
+/** Everything with a renewal or deal-end date, soonest first. */
+export function renewals(records, today = new Date()) {
+  const out = [];
+  const add = (r, date, what, scope, detail) => {
+    const days = daysUntil(date, today);
+    if (days === null) return;
+    out.push({ id: r.id, kind: r.kind, date: String(date).slice(0, 10), days, what, scope, detail });
+  };
+  const props = Object.fromEntries(records.filter((r) => r.kind === 'property').map((p) => [p.id, p]));
+  for (const r of records) {
+    if (r.kind === 'policy' && r.renewal) {
+      const scope = r.scope === 'business' ? 'business' : 'personal';
+      const type = POLICY_TYPES[scope][r.type] || 'Insurance';
+      const prop = props[r.propertyId]?.name;
+      add(r, r.renewal, `${type}${r.provider ? ` · ${r.provider}` : ''}`, scope, prop || r.name || '');
+    } else if (r.kind === 'property' && r.mortgageEnd && num(r.mortgageBalance) > 0) {
+      add(r, r.mortgageEnd, `Mortgage deal ends · ${r.lender || 'lender'}`, 'business', r.name || '');
+    } else if (r.kind === 'liability' && r.dealEnd) {
+      add(r, r.dealEnd, `${LIABILITY_TYPES[r.type] || 'Debt'} deal ends · ${r.lender || r.name || ''}`, 'personal', r.name || '');
+    }
+  }
+  return out.sort((a, b) => a.days - b.days);
+}
+
+export function renewalStatus(days) {
+  if (days < 0) return 'overdue';
+  if (days <= 30) return 'soon';
+  if (days <= 90) return 'upcoming';
+  return 'later';
+}
+
+// ---------- retirement projection ----------
+
+export const DEFAULT_ASSUMPTIONS = {
+  growth: 5, // % a year, before fees
+  inflation: 2.5,
+  salaryGrowth: 3,
+  targetIncome: 40000, // household, a year, today's money, before tax
+  endAge: 95,
+  accessAge: 57, // earliest age private pensions can be drawn (UK from 2028)
+};
+
+/**
+ * Year-by-year projection for the household.
+ *
+ * people: [{id, name, dob, retireAge, salary, statePension, spa}]
+ * records: pensions, accounts (inRetirement), bucket-list items (cost, year, done)
+ * a: assumptions (DEFAULT_ASSUMPTIONS) plus optional overrides:
+ *    retireAges {personId: age}, extraPct (extra % of salary into each person's pension),
+ *
+ * Model (kept simple and explained in the app):
+ * - Each pension grows at (growth - its fee). Until its owner retires, contributions are
+ *   added monthly; salary-based contributions rise with salary growth.
+ * - Savings accounts marked "count towards retirement" grow at their own rate (or the
+ *   default) with their monthly saving until the last person retires.
+ * - Once everyone has retired, the household spends `targetIncome` a year (rising with
+ *   inflation). State pensions and DB pensions pay first; the rest comes from savings,
+ *   then from the pension pots of people who have reached `accessAge`.
+ * - Bucket-list items with a year are paid in that year from savings, then accessible pots.
+ * Figures are before tax. `real` values are in today's money.
+ */
+export function project(people, records, assumptions = {}, now = new Date()) {
+  const a = { ...DEFAULT_ASSUMPTIONS, ...assumptions };
+  const year0 = now.getFullYear();
+  const infl = pct(a.inflation);
+  const ppl = people.map((p) => {
+    const age = ageOn(p.dob, now) ?? 40;
+    const retireAge = num(a.retireAges?.[p.id]) || num(p.retireAge) || 67;
+    return { ...p, age0: age, retireAge, spa: num(p.spa) || 67, statePension: p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension) };
+  });
+  if (!ppl.length) return { years: [], people: [], summary: null };
+
+  const pots = records.filter((r) => r.kind === 'pension' && r.type !== 'db').map((p) => ({
+    owner: ppl.some((x) => x.id === p.owner) ? p.owner : ppl[0].id,
+    balance: num(p.value),
+    growth: (a.growthOverride !== undefined ? num(a.growthOverride) : (p.growth !== undefined && p.growth !== '' ? num(p.growth) : num(a.growth))) - num(p.fee),
+    rec: p,
+  }));
+  const dbs = records.filter((r) => r.kind === 'pension' && r.type === 'db').map((p) => ({
+    owner: p.owner, income: num(p.dbIncome), from: num(p.dbAge) || 67,
+  }));
+  const savings = records.filter((r) => r.kind === 'account' && r.inRetirement && r.type !== 'home').map((s) => ({
+    balance: num(s.balance), monthly: num(s.monthly),
+    growth: s.growth !== undefined && s.growth !== '' ? num(s.growth) : Math.min(num(a.growth), 3),
+  }));
+  const bucket = records.filter((r) => r.kind === 'bucket' && !r.done && num(r.year) >= year0);
+
+  const ageIn = (p, y) => p.age0 + (y - year0);
+  const lastRetireYear = Math.max(...ppl.map((p) => year0 + Math.max(0, Math.ceil(p.retireAge - p.age0))));
+  const endYear = Math.max(...ppl.map((p) => year0 + Math.ceil(num(a.endAge) - p.age0)), lastRetireYear + 1);
+  const extra = pct(a.extraPct);
+
+  const years = [];
+  let ranOut = null;
+  let shortfallYears = 0;
+  let saved = savings.reduce((s, x) => s + x.balance, 0);
+  let savedGrowth = savings.length ? savings.reduce((s, x) => s + x.growth * Math.max(x.balance, 1), 0) / savings.reduce((s, x) => s + Math.max(x.balance, 1), 0) : 0;
+  const savedMonthly = savings.reduce((s, x) => s + x.monthly, 0);
+  const atRetire = {};
+
+  const snapshot = (y, extraInfo = {}) => {
+    const byPerson = {};
+    for (const p of ppl) byPerson[p.id] = 0;
+    for (const pot of pots) byPerson[pot.owner] += pot.balance;
+    const total = Object.values(byPerson).reduce((s, v) => s + v, 0) + saved;
+    const deflate = (1 + infl) ** (y - year0);
+    years.push({ year: y, byPerson, savings: saved, total, real: total / deflate, deflate, ages: Object.fromEntries(ppl.map((p) => [p.id, ageIn(p, y)])), ...extraInfo });
+  };
+  snapshot(year0);
+
+  for (let y = year0; y < endYear; y += 1) {
+    const yrs = y - year0;
+    // Grow pots monthly with contributions while the owner works.
+    for (const pot of pots) {
+      const owner = ppl.find((p) => p.id === pot.owner);
+      const working = ageIn(owner, y) < owner.retireAge;
+      const rm = (1 + pct(pot.growth)) ** (1 / 12) - 1;
+      let monthly = 0;
+      if (working) {
+        const base = pensionMonthly(pot.rec, people);
+        const salaryRise = pot.rec.contribMode === 'fixed' ? 1 : (1 + pct(a.salaryGrowth)) ** yrs;
+        const salary = num(pot.rec.salary) || num(owner.salary);
+        monthly = base * salaryRise;
+        // Extra % of salary (slider) goes into the person's first pot.
+        if (extra && pots.find((x) => x.owner === owner.id) === pot) monthly += (salary * (1 + pct(a.salaryGrowth)) ** yrs * extra) / 12;
+      }
+      // Part year when retiring mid-year.
+      const workMonths = working ? Math.min(12, Math.max(0, Math.round((owner.retireAge - ageIn(owner, y)) * 12))) : 0;
+      for (let m = 0; m < 12; m += 1) pot.balance = pot.balance * (1 + rm) + (m < workMonths ? monthly : 0);
+    }
+    const allRetiredBefore = ppl.every((p) => ageIn(p, y) >= p.retireAge);
+    saved = saved * (1 + pct(savedGrowth)) + (allRetiredBefore ? 0 : savedMonthly * 12);
+
+    const yEnd = y + 1;
+    // Record pots at each person's retirement.
+    for (const p of ppl) {
+      if (atRetire[p.id] === undefined && ageIn(p, yEnd) >= p.retireAge) {
+        const v = pots.filter((x) => x.owner === p.id).reduce((s, x) => s + x.balance, 0);
+        atRetire[p.id] = { year: yEnd, pot: v, real: v / (1 + infl) ** (yEnd - year0) };
+      }
+    }
+
+    // Spending in retirement and bucket-list costs.
+    const deflate = (1 + infl) ** (yEnd - year0);
+    let need = 0;
+    let fixedIncome = 0;
+    const allRetired = ppl.every((p) => ageIn(p, yEnd) >= p.retireAge);
+    for (const p of ppl) {
+      if (ageIn(p, yEnd) >= p.spa) fixedIncome += p.statePension * deflate;
+    }
+    for (const d of dbs) {
+      const owner = ppl.find((p) => p.id === d.owner) || ppl[0];
+      if (ageIn(owner, yEnd) >= d.from) fixedIncome += d.income * deflate;
+    }
+    if (allRetired) need += Math.max(0, num(a.targetIncome) * deflate - fixedIncome);
+    const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
+    need += bucketCost;
+    let drawn = 0;
+    if (need > 0) {
+      const fromSavings = Math.min(saved, need);
+      saved -= fromSavings; need -= fromSavings; drawn += fromSavings;
+      const open = pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return ageIn(o, yEnd) >= a.accessAge && pot.balance > 0; });
+      const avail = open.reduce((s, x) => s + x.balance, 0);
+      const take = Math.min(avail, need);
+      for (const pot of open) pot.balance -= take * (pot.balance / avail || 0);
+      need -= take; drawn += take;
+      if (need > 1 && allRetired) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
+    }
+    snapshot(yEnd, { drawn, fixedIncome, bucketCost, shortfall: need > 1 ? need : 0 });
+  }
+
+  const retireYear = lastRetireYear;
+  const atLast = years.find((y) => y.year === retireYear) || years[years.length - 1];
+  const potsAtLast = atLast.total;
+  const summary = {
+    retireYear,
+    atRetire,
+    totalAtRetire: potsAtLast,
+    totalAtRetireReal: potsAtLast / atLast.deflate,
+    // A rough sustainable income: 4% of the pot plus state and DB pensions, today's money.
+    incomeReal: (potsAtLast / atLast.deflate) * 0.04
+      + ppl.reduce((s, p) => s + p.statePension, 0)
+      + dbs.reduce((s, d) => s + d.income, 0),
+    ranOut,
+    ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
+    shortfallYears,
+  };
+  return { years, people: ppl, summary };
+}

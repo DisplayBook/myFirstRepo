@@ -259,3 +259,29 @@ On iPhone, notifications only work when the app is added to the Home Screen (Saf
 - `tests/unit/ai-proxy.test.js` checks the AI server: token signatures, trip membership, admins-only mode, allowed requests, daily limit, CORS.
 - Sharing tests (need Java and `npm install`): `npm run test:rules` checks `firestore.rules` in the Firestore emulator (viewers can't write, admin links, new admin links); `npm run test:e2e:cloud` runs several phones against the Auth + Firestore emulators with the real Firebase SDK.
 - Icons: `node scripts/make-travel-icons.cjs`. After changing files, bump `VERSION` in `travel-planner/sw.js`.
+
+# Family Finance (in `family-finance/`)
+
+A fourth, separate app: a **family financial planner for two people**, kept in sync between your phones and computers. It's a web app (works in any browser, installable on iPhone and Android) and uses the same Firebase project as the Trip Planner.
+
+| Tab | What it does |
+|---|---|
+| **Home** | Personal net worth, property business equity, rental cash flow and everything together, kept separate. A retirement summary, **renewals coming up** (insurance and mortgage deal ends, overdue ones flagged) with **📅 Add to calendar** (.ics with reminders 30 and 7 days before), and bucket-list progress. |
+| **Personal** | Accounts and savings per person or joint (current, savings, ISAs, LISA, investments, Premium Bonds, crypto, your home), **pensions** (workplace/SIPP/personal with % of gross salary or a fixed monthly amount, employer contribution and fees; final-salary/DB pensions as an income from an age), the home mortgage and other debts (with deal-end dates), and personal insurance with renewal dates. |
+| **Retirement** | Projects every pension pot and the savings you mark "count towards retirement" year by year. **Sliders** for each person's retirement age, extra contribution (% of salary), investment growth and spending in retirement redraw the chart straight away. Shows the pots at retirement (in today's money or future money), an estimated income (4% of pots plus state and DB pensions), and whether the money lasts to 95. **Bucket list** with costs and target years; items with a year are paid from savings in the projection and shown as ★ on the chart. "Save as our plan" stores the slider settings. |
+| **Property** | The rental business: each property's value, mortgage (interest-only or repayment, rate, monthly payment, deal end), rent, empty-period allowance, agent fee and running costs. Shows equity, LTV, gross yield and monthly/yearly cash flow per property and for the portfolio, plus business insurance (landlord, rent guarantee, liability…) linked to properties. |
+| **Settings** | The two of you (date of birth, salary, retirement age, state pension and its age), assumptions (currency, growth, inflation, salary growth, retirement spending), the **invite link**, which devices are in the household, and JSON backup/restore. |
+
+The projection is an estimate before tax, not financial advice; *How this is worked out* on the Retirement tab explains the model.
+
+URL once GitHub Pages is on: `https://<user>.github.io/<repo>/family-finance/`.
+
+## Sharing it between the two of you
+
+1. **Publish the updated rules once:** Firebase console → Firestore → Rules, paste the whole of [`travel-planner/firestore.rules`](travel-planner/firestore.rules) (it now has a *Family Finance* section) and click **Publish**. Until then, creating a shared household is refused.
+2. One of you opens the app and taps **Create**. Then **Settings → People**: add dates of birth and salaries.
+3. **Settings → Share with your partner → Copy** the invite link and send it to the other person. Opening it on their phone or computer adds that device to the household. On iPhone, add the app to the Home Screen first and paste the link into **Join your partner** inside the app (the Home Screen app and Safari count as different devices).
+
+Privacy: unlike trips, a household has no view link. **Only devices that joined with the invite link can read anything**, and this is enforced by the database rules. A new invite link cancels the old one, and Settings lets you remove a device. Each device signs in anonymously, so if you clear the browser's data, join again with a fresh invite link. The figures are stored in your own Firebase project; don't store account numbers or passwords in notes.
+
+Tests: `npm test` (calculations), `npm run test:rules` (security rules), `npm run test:e2e:finance` (two devices syncing through the Firebase emulators). After changing files, bump `VERSION` in `family-finance/sw.js`.
