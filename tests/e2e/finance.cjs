@@ -69,6 +69,13 @@ async function main() {
     return page;
   }
   const sheet = (page) => page.locator('#sheet form');
+  // What Firebase itself holds (read past the security rules, as the project owner could).
+  const rawDb = async (path) => (await fetch(`http://127.0.0.1:8085/v1/projects/demo-trips/databases/(default)/documents/${path}${path.includes("/records") && !path.split("/records")[1] ? "?pageSize=500" : ""}`, { headers: { authorization: 'Bearer owner' } })).text();
+  const rawHas = async (path, re, want = true) => {
+    for (let i = 0; i < 40; i++) { if (re.test(await rawDb(path)) === want) return; await new Promise((r) => setTimeout(r, 250)); }
+    assert.fail(`${path} ${want ? 'has' : 'lacks'} ${re}`);
+  };
+  const hid = () => invite.match(/#\/join\/([0-9A-Za-z]{24})\//)[1];
   async function add(page, kind, values, preset) {
     await page.locator(`[data-add="${kind}"]`).first().click();
     const f = sheet(page);
@@ -616,6 +623,65 @@ async function main() {
       await alex.locator('.estate-card').getByText('In trust: Aviva').waitFor();
     });
 
+    await check('encrypt with a passphrase: Firebase holds only scrambled figures', async () => {
+      assert.match(await rawDb(`households/${hid()}/records`), /Aviva/);
+      await alex.goto(`${BASE}#/settings`);
+      await alex.locator('#storage').getByText('Not encrypted').waitFor();
+      await alex.locator('[data-pass=on]').click();
+      const f = alex.locator('#pass-form');
+      await f.locator('[name=pass]').fill('blue kettle river');
+      await f.locator('[name=pass2]').fill('blue kettle rivers');
+      await f.locator('[name=ok]').check();
+      await f.locator('button.primary').click();
+      await f.getByText('The two passphrases are different.').waitFor();
+      await f.locator('[name=pass2]').fill('blue kettle river');
+      await f.locator('button.primary').click();
+      await alex.locator('.lock-on').waitFor({ timeout: 20000 });
+      await rawHas(`households/${hid()}/records`, /Aviva/, false);
+      await shot(alex, 'settings-encrypted');
+      const recs = await rawDb(`households/${hid()}/records`);
+      const meta = await rawDb(`households/${hid()}`);
+      for (const plain of ['Aviva', 'Mill Lane', 'Northern Lights']) assert.ok(!recs.includes(plain), `records hide ${plain}`);
+      assert.ok(recs.includes('"enc"') && recs.includes('e1:'));
+      for (const plain of ['Alex', 'targetIncome']) assert.ok(!meta.includes(plain), `household hides ${plain}`);
+      assert.ok(meta.includes('"lock"'));
+      // This device still reads it all.
+      await alex.goto(`${BASE}#/business`);
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
+      // The phone asks for the passphrase once.
+      await sam.goto(`${BASE}#/home`);
+      await sam.reload();
+      await sam.getByText('Enter your household passphrase').waitFor({ timeout: 15000 });
+      await shot(sam, 'locked-phone');
+      await sam.fill('#unlock [name=pass]', 'blue kettle');
+      await sam.click('#unlock button');
+      await sam.getByText('That passphrase isn’t right.').waitFor({ timeout: 15000 });
+      await sam.fill('#unlock [name=pass]', 'blue kettle river');
+      await sam.click('#unlock button');
+      await sam.getByText('Hi Sam').waitFor({ timeout: 15000 });
+      await sam.reload();
+      await sam.getByText('Hi Sam').waitFor({ timeout: 15000 });
+      // A change saved encrypted on the phone reaches the laptop: turn the AI adviser off.
+      await sam.goto(`${BASE}#/settings`);
+      await sam.locator('#ai-on').uncheck();
+      await alex.goto(`${BASE}#/home`);
+      await alex.locator('.tabbar a[data-tab=ask]').waitFor({ state: 'hidden', timeout: 10000 });
+      assert.ok(!(await rawDb(`households/${hid()}`)).includes('aiOff":{"booleanValue'), 'the setting is sealed too');
+      const calls = aiCalls.length;
+      await alex.goto(`${BASE}#/ask`);
+      await alex.getByText('The AI adviser is turned off').waitFor();
+      assert.equal(aiCalls.length, calls);
+      await alex.goto(`${BASE}#/settings`);
+      await alex.locator('#ai-on').check();
+      await sam.locator('.tabbar a[data-tab=ask]').waitFor({ state: 'visible', timeout: 10000 });
+      // Turn it off again: plain text in Firebase, and the phone carries on without asking.
+      await alex.locator('[data-pass-off]').click();
+      await alex.locator('[data-pass=on]').waitFor({ timeout: 20000 });
+      await rawHas(`households/${hid()}/records`, /Aviva/);
+      await sam.reload();
+      await sam.locator('#storage').getByText('Not encrypted').waitFor({ timeout: 15000 });
+    });
+
     await check('a big computer screen uses the whole window', async () => {
       await alex.setViewportSize({ width: 1920, height: 1080 });
       await alex.goto(`${BASE}#/home`);
@@ -641,6 +707,34 @@ async function main() {
       await shot(alex, 'wide-adviser');
       await alex.locator('[data-rtab=overview]').click();
       await alex.setViewportSize({ width: 1280, height: 900 });
+    });
+    await check('keep on this device only, deleting the shared copy, and back again', async () => {
+      await alex.goto(`${BASE}#/settings`);
+      await alex.locator('[data-to-device]').click();
+      await shot(alex, 'to-device');
+      await alex.locator('#to-device button.primary').click();
+      await alex.locator('#storage').getByText('This device only.').waitFor({ timeout: 20000 });
+      assert.equal((await rawDb(`households/${hid()}/records`)).replace(/\s/g, ''), '{}', 'shared figures deleted');
+      assert.ok(!(await rawDb(`households/${hid()}`)).includes('Alex'));
+      await sam.reload();
+      await sam.getByText('Not in this household').waitFor({ timeout: 15000 });
+      // Everything is still here, with a reminder to back it up.
+      await alex.goto(`${BASE}#/business`);
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
+      await alex.goto(`${BASE}#/home`);
+      await alex.locator('.nag').getByText('You haven’t downloaded a backup yet.').waitFor();
+      await shot(alex, 'backup-nag');
+      const [dl] = await Promise.all([alex.waitForEvent('download'), alex.locator('[data-backup]').click()]);
+      const backup = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+      assert.ok(backup.records.some((r) => r.provider === 'Aviva'));
+      assert.ok(!('owner' in backup.meta));
+      await alex.locator('.nag').waitFor({ state: 'detached' });
+      // The adviser chat history came along; and back to shared sync.
+      await alex.goto(`${BASE}#/settings`);
+      await alex.locator('[data-move-cloud]').click();
+      await alex.getByText('Devices in the household (1)').waitFor({ timeout: 15000 });
+      await alex.goto(`${BASE}#/business`);
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
     });
   } finally {
     await browser.close();
