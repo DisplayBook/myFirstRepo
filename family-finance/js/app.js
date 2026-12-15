@@ -490,7 +490,7 @@ function viewBusiness() {
   <section class="card">${sectionHead('Properties', 'property')}
     ${props.length ? `<div class="props">${props.map(card).join('')}</div>` : empty('Add each rental property with its value, mortgage, rent and costs.')}
   </section>
-  ${props.length ? `<section class="card"><h2>Income from the business</h2>
+  ${props.length ? `<section class="card span2"><h2>Income from the business</h2>
     <div class="tscroll"><table class="tbl"><thead><tr><th>Property</th><th>Income</th><th>Costs</th><th>Mortgage</th><th>Cash flow</th><th>Est. tax</th><th>After tax</th></tr></thead><tbody>
     ${props.map((p) => {
       const m = propertyMetrics(p);
@@ -668,6 +668,13 @@ function renderAdviser() {
   $('[data-use-earliest]', host)?.addEventListener('click', () => { state.whatIf.retireAges = { ...state.whatIf.retireAges, ...dwz.earliest.ages }; route(); toast('Retirement ages updated'); });
 }
 let adviserTimer = null;
+// Redraw the chart at the new size when the window changes.
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (route.last === 'retire' && $('#chart')) renderRetireResults(); }, 200);
+});
+
 function scheduleAdviser() { clearTimeout(adviserTimer); adviserTimer = setTimeout(renderAdviser, 250); }
 
 function renderRetireResults() {
@@ -1394,6 +1401,7 @@ function route() {
   // don't redraw it (each question is sent with the latest figures anyway).
   if (view === 'ask' && route.last === 'ask') return;
   main.classList.toggle('wide', view === 'retire');
+  main.classList.toggle('dash', ['home', 'personal', 'business', 'settings'].includes(view));
   main.innerHTML = VIEWS[view]();
   route.last = view;
   document.querySelectorAll('.tabbar a').forEach((a) => a.toggleAttribute('aria-current', a.dataset.tab === view));
