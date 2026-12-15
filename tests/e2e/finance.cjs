@@ -1,0 +1,200 @@
+/**
+ * End-to-end test of Family Finance with two devices (a laptop and a phone)
+ * sharing one household through the local Auth + Firestore emulators.
+ *
+ *   npm run test:e2e:finance     (needs Java and `npm install` for firebase-tools)
+ *   SHOTS=dir npm run test:e2e:finance   also saves screenshots
+ *
+ * Firebase is served from node_modules/firebase instead of gstatic.com, and
+ * family-finance/js/config.js is replaced with an emulator config.
+ */
+const { chromium, devices } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const assert = require('assert/strict');
+
+const PORT = 8768;
+const BASE = `http://localhost:${PORT}/family-finance/`;
+const SHOTS = process.env.SHOTS;
+const FB_DIR = path.dirname(require.resolve('firebase/package.json'));
+const CONFIG = `export const firebaseConfig = {
+  apiKey: 'demo-key', authDomain: 'demo-trips.firebaseapp.com', projectId: 'demo-trips', appId: '1:1:web:1',
+  emulators: { firestore: '127.0.0.1:8085', auth: '127.0.0.1:9099' },
+};`;
+
+async function main() {
+  const server = spawn(process.execPath, [path.join(__dirname, '../../scripts/serve.mjs'), String(PORT)], { stdio: 'ignore' });
+  await new Promise((r) => setTimeout(r, 600));
+  const browser = await chromium.launch();
+  const results = [];
+  const errors = [];
+  const check = async (name, fn) => {
+    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n').slice(0, 3).join(' | ')]); }
+  };
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+  const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); };
+
+  async function device(name, opts) {
+    const context = await browser.newContext({ ...opts, bypassCSP: true });
+    await context.route('https://www.gstatic.com/firebasejs/**', (route) => {
+      const file = path.join(FB_DIR, path.basename(new URL(route.request().url()).pathname));
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(file) });
+    });
+    await context.route('**/family-finance/js/config.js', (route) => route.fulfill({ contentType: 'text/javascript', body: CONFIG }));
+    const page = await context.newPage();
+    page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+    page.on('dialog', (d) => d.accept());
+    return page;
+  }
+  const sheet = (page) => page.locator('#sheet form');
+  async function add(page, kind, values, preset) {
+    await page.locator(`[data-add="${kind}"]`).first().click();
+    const f = sheet(page);
+    for (const [k, v] of Object.entries(values)) {
+      const input = f.locator(`[name="${k}"]`);
+      const tag = await input.evaluate((e) => e.tagName + (e.type || ''));
+      if (tag === 'SELECTselect-one') await input.selectOption(String(v));
+      else if (tag === 'INPUTcheckbox') await input.setChecked(!!v);
+      else await input.fill(String(v));
+    }
+    await f.locator('button[type=submit]').click();
+    await page.locator('#sheet').waitFor({ state: 'hidden' });
+  }
+
+  const alex = await device('alex', { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const sam = await device('sam', { ...devices['iPhone 13'] });
+  let invite = '';
+  try {
+    await check('Alex creates a shared household', async () => {
+      await alex.goto(BASE);
+      await alex.fill('#create [name=me]', 'Alex');
+      await alex.fill('#create [name=partner]', 'Sam');
+      await alex.click('#create button.primary');
+      await alex.waitForURL(/#\/settings/);
+      await alex.getByText('Devices in the household (1)').waitFor({ timeout: 15000 });
+      invite = await alex.inputValue('#invite');
+      assert.match(invite, /#\/join\/[0-9A-Za-z]{24}\/[0-9A-Za-z]{24}$/);
+    });
+
+    await check('people details and assumptions', async () => {
+      for (const [who, dob, salary] of [['Alex', '1978-03-10', 65000], ['Sam', '1980-07-22', 42000]]) {
+        await alex.locator('[data-person]', { hasText: who }).click();
+        const f = sheet(alex);
+        await f.locator('[name=dob]').fill(dob);
+        await f.locator('[name=salary]').fill(String(salary));
+        await f.locator('button.primary').click();
+      }
+      await alex.getByText('salary £65,000').waitFor();
+    });
+
+    await check('personal: accounts, pensions, mortgage and insurance', async () => {
+      await alex.goto(`${BASE}#/personal`);
+      await add(alex, 'account', { name: 'Easy access saver', type: 'savings', balance: 25000, monthly: 300 });
+      await add(alex, 'account', { name: 'Stocks ISA', type: 'ss_isa', balance: 40000, monthly: 500, growth: 5 });
+      await add(alex, 'account', { name: 'Our home', type: 'home', owner: 'joint', balance: 450000 });
+      await add(alex, 'pension', { name: 'Work pension', provider: 'Aviva', value: 180000, employeePct: 5, employerPct: 5, fee: 0.5 });
+      await alex.locator('[data-add="pension"]').click();
+      await sheet(alex).locator('[name=owner]').selectOption({ label: 'Sam' });
+      await sheet(alex).locator('[name=name]').fill('NHS pension');
+      await sheet(alex).locator('[name=type]').selectOption('db');
+      await sheet(alex).locator('[name=dbIncome]').fill('9000');
+      await sheet(alex).locator('[name=dbAge]').fill('67');
+      assert.equal(await sheet(alex).locator('[data-k=value]').isHidden(), true, 'pot value hidden for DB pensions');
+      await sheet(alex).locator('button[type=submit]').click();
+      await add(alex, 'liability', { name: 'Home mortgage', lender: 'Nationwide', balance: 180000, rate: 4.2, payment: 1100, dealEnd: '2027-02-28' });
+      await add(alex, 'policy', { type: 'car', provider: 'Admiral', premium: 620, renewal: '2027-01-10' });
+      await alex.getByText('Work pension').waitFor();
+      await alex.getByText('Net worth').waitFor();
+      const nw = await alex.locator('.tile', { hasText: 'Net worth' }).locator('.tv').textContent();
+      assert.equal(nw, '£515,000'); // 25k + 40k + 450k + 180k - 180k
+      await shot(alex, 'personal');
+    });
+
+    await check('business: properties, mortgage deal end and landlord insurance', async () => {
+      await alex.goto(`${BASE}#/business`);
+      await add(alex, 'property', { name: '14 Mill Lane', value: 240000, lender: 'TMW', mortgageBalance: 168000, mortgageRate: 4.5, mortgageEnd: '2027-01-31', rent: 1250, insurance: 320, maintenance: 900, otherCosts: 300 });
+      await add(alex, 'property', { name: 'Flat 3, Quay House', value: 185000, lender: 'Paragon', mortgageBalance: 120000, mortgageRate: 5.1, mortgageEnd: '2028-05-31', rent: 950, serviceCharge: 1800 });
+      await alex.locator('[data-add="policy"]').click();
+      await sheet(alex).locator('[name=type]').selectOption('landlord');
+      await sheet(alex).locator('[name=propertyId]').selectOption({ label: '14 Mill Lane' });
+      await sheet(alex).locator('[name=provider]').fill('Simply Business');
+      await sheet(alex).locator('[name=premium]').fill('410');
+      await sheet(alex).locator('[name=renewal]').fill('2027-03-15');
+      await sheet(alex).locator('button[type=submit]').click();
+      await alex.getByText('Simply Business').waitFor();
+      const eq = await alex.locator('.tile', { hasText: 'Equity' }).locator('.tv').textContent();
+      assert.equal(eq, '£137,000');
+      await shot(alex, 'business');
+    });
+
+    await check('Sam joins with the invite link on a phone and sees the same figures', async () => {
+      await sam.goto(BASE);
+      await sam.fill('#join [name=me]', 'Sam');
+      await sam.fill('#join [name=link]', invite);
+      await sam.click('#join button');
+      await sam.getByText('Hi Sam').waitFor({ timeout: 15000 });
+      await sam.goto(`${BASE}#/business`);
+      await sam.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
+      await sam.goto(`${BASE}#/home`);
+      await sam.getByText('Mortgage deal ends · TMW').waitFor();
+      await shot(sam, 'home-phone');
+    });
+
+    await check('a change on the phone shows up on the laptop live', async () => {
+      await sam.goto(`${BASE}#/retire`);
+      await add(sam, 'bucket', { name: 'Northern Lights in Norway', cost: 6000, year: 2029, priority: 'must' });
+      await add(sam, 'bucket', { name: 'Campervan round New Zealand', cost: 18000, year: 2040 });
+      await alex.goto(`${BASE}#/retire`);
+      await alex.getByText('Northern Lights in Norway').waitFor({ timeout: 10000 });
+      const row = alex.locator('.row', { hasText: 'Campervan' });
+      await alex.locator('.row', { hasText: 'Northern Lights' }).locator('[data-tick]').click();
+      await sam.locator('.row.done', { hasText: 'Northern Lights' }).waitFor({ timeout: 10000 });
+      assert.ok(await row.count());
+    });
+
+    await check('retirement sliders change the projection', async () => {
+      await alex.locator('#chart svg').waitFor();
+      const potTile = alex.locator('.tile', { hasText: 'All pots & savings' }).locator('.tv');
+      const before = await potTile.textContent();
+      const slider = alex.locator('input[type=range][data-w^="age:"]').first();
+      await slider.fill('60');
+      const later = await potTile.textContent();
+      const toNum = (s) => Number(s.replace(/[^\d]/g, ''));
+      assert.ok(toNum(later) !== toNum(before), `${before} -> ${later}`);
+      await alex.locator('input[data-w=growthOverride]').fill('7');
+      const higher = await potTile.textContent();
+      assert.ok(toNum(higher) > toNum(later), `${later} -> ${higher}`);
+      await alex.locator('input[data-w=growthOverride]').fill('5');
+      await alex.locator('input[data-w^="age:"]').first().fill('62');
+      await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
+      await alex.locator('.tip').waitFor();
+      await shot(alex, 'retirement');
+    });
+
+    await check('a device with an old or wrong invite cannot get in', async () => {
+      const eve = await device('eve', { viewport: { width: 800, height: 800 } });
+      const bad = invite.replace(/\/[0-9A-Za-z]{24}$/, '/WrongCode0123456789abcdef').replace(/^https?:\/\/[^/]+/, `http://localhost:${PORT}`);
+      await eve.goto(bad);
+      await eve.getByText('That invite link has expired').waitFor({ timeout: 15000 });
+    });
+
+    await check('home: renewals in date order and calendar export', async () => {
+      await alex.goto(`${BASE}#/home`);
+      const items = await alex.locator('.ren b:first-child').allTextContents();
+      assert.ok(items[0].startsWith('Car'), items.join(' / '));
+      const [dl] = await Promise.all([alex.waitForEvent('download'), alex.click('[data-ics]')]);
+      const ics = fs.readFileSync(await dl.path(), 'utf8');
+      assert.match(ics, /SUMMARY:Renewal: Mortgage deal ends · TMW/);
+      assert.match(ics, /TRIGGER:-P30D/);
+      await shot(alex, 'home');
+    });
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+  for (const r of results) console.log(r.join('  '));
+  if (errors.length) console.log('Page errors:\n' + errors.join('\n'));
+  if (results.some((r) => r[0] === 'FAIL') || errors.length) process.exit(1);
+}
+main().catch((e) => { console.error(e); process.exit(1); });

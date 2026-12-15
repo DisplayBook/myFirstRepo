@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Trip Planner security rules. Paste into Firebase console → Firestore → Rules.
+// Security rules for the Trip Planner and Family Finance (one Firebase project). Paste into Firebase console → Firestore → Rules.
 //
 // Access model
 // - A trip id is a long random code. The VIEW link contains only the trip id:
@@ -113,6 +113,62 @@ service cloud.firestore {
             && request.resource.data.b.size() <= 1000000;
           allow delete: if isAdmin(tripId);
         }
+      }
+    }
+
+    // ---------- Family Finance (family-finance/) ----------
+    // A household's figures are private: only member devices can read or write.
+    // - The device that creates a household is its owner and first member.
+    // - The invite link holds a secret code (households/{hid}/invites/{code},
+    //   readable only by members). A device that knows a valid code can add
+    //   itself as a member. A new code cancels the old link.
+    // - Nobody can list households.
+    function validHouseId(id) { return id.matches('^[0-9A-Za-z]{20,40}$'); }
+    function isMember(hid) {
+      return signedIn() && exists(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid));
+    }
+
+    match /households/{hid} {
+      allow get: if isMember(hid);
+      allow list: if false;
+      allow create: if signedIn() && validHouseId(hid)
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.size() < 30
+        && existsAfter(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid));
+      allow update: if isMember(hid)
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.size() < 30;
+      allow delete: if false;
+
+      match /members/{uid} {
+        allow get: if signedIn() && (request.auth.uid == uid || isMember(hid));
+        allow list: if isMember(hid);
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at', 'code', 'name'])
+          && (getAfter(/databases/$(database)/documents/households/$(hid)).data.owner == uid
+              || ('code' in request.resource.data
+                  && request.resource.data.code is string
+                  && request.resource.data.code.size() >= 20
+                  && exists(/databases/$(database)/documents/households/$(hid)/invites/$(request.resource.data.code))));
+        allow update: if false;
+        allow delete: if isMember(hid);
+      }
+
+      match /invites/{code} {
+        allow read: if isMember(hid);
+        allow create: if signedIn()
+          && existsAfter(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid))
+          && code.size() >= 20 && request.resource.data.keys().hasOnly(['at']);
+        allow update: if false;
+        allow delete: if isMember(hid);
+      }
+
+      match /records/{recId} {
+        allow read, delete: if isMember(hid);
+        allow create, update: if isMember(hid)
+          && recId.size() <= 40
+          && request.resource.data.size() < 60
+          && request.resource.data.kind in ['account', 'pension', 'liability', 'policy', 'property', 'bucket'];
       }
     }
   }
