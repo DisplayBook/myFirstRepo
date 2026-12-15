@@ -302,7 +302,58 @@ export const DEFAULT_ASSUMPTIONS = {
   targetIncome: 40000, // household, a year, today's money, before tax
   endAge: 95,
   accessAge: 57, // earliest age private pensions can be drawn (UK from 2028)
+  propertyGrowth: 3, // % a year rise in property values (long-run UK house prices, roughly)
 };
+
+/**
+ * Each rental property's parts for the projection: owners (company = []), rent a year
+ * after empty periods, letting fee, fixed costs, mortgage, value and its own growth
+ * rate (blank = the plan's `propertyGrowth`).
+ */
+export function propertyList(people, records) {
+  return records.filter((x) => x.kind === 'property').map((x) => {
+    const owners = x.heldBy === 'company' ? [] : people.some((p) => p.id === x.heldBy) ? [x.heldBy] : people.map((p) => p.id);
+    return {
+      id: x.id, name: x.name || 'Property',
+      company: x.heldBy === 'company', owners,
+      rent: (num(x.rent) + num(x.otherIncome)) * 12 * (1 - pct(x.voidPct)),
+      mgmtPct: pct(x.mgmtPct),
+      fixed: num(x.insurance) + num(x.maintenance) + num(x.serviceCharge) + num(x.otherCosts),
+      mortgage: { balance: num(x.mortgageBalance), rate: pct(x.mortgageRate), repayment: x.mortgageType === 'repayment', years: num(x.mortgageYears), payment: num(x.mortgagePayment) },
+      value: num(x.value),
+      growth: x.growth === undefined || x.growth === '' || x.growth === null ? null : num(x.growth),
+    };
+  });
+}
+
+/**
+ * The property business in year `t` from now (nominal pounds): what the properties are
+ * worth (each rising at its own rate, or `growth` %), the mortgages left, the equity,
+ * and the cash it makes that year after running costs, mortgage payments and
+ * corporation tax (before personal tax). Rents rise at `rentGrowth` %, costs at `infl` %.
+ */
+export function propertyYear(list, t, { growth = 3, rentGrowth = 2.5, infl = 2.5 } = {}) {
+  let value = 0, debt = 0;
+  for (const x of list) {
+    value += x.value * (1 + pct(x.growth ?? growth)) ** t;
+    debt += mortgageBalance(x.mortgage, t);
+  }
+  const cash = t > 0 ? businessYear({ props: list }, t, { rentF: (1 + pct(rentGrowth)) ** t, costF: (1 + pct(infl)) ** t }).cash
+    : businessYear({ props: list }, 1, {}).cash;
+  return { value, debt, equity: value - debt, cash };
+}
+
+/** What is left on a buy-to-let mortgage after `t` years (interest-only: all of it). */
+export function mortgageBalance(m, t) {
+  if (!m || !m.balance) return 0;
+  if (!m.repayment || !(m.years > 0)) return m.balance;
+  const r = m.rate / 12;
+  const n = m.years * 12;
+  const k = Math.min(n, Math.round(t * 12));
+  if (k >= n) return 0;
+  const P = m.payment > 0 ? m.payment : (r ? (m.balance * r) / (1 - (1 + r) ** -n) : m.balance / n);
+  return Math.max(0, r ? m.balance * (1 + r) ** k - (P * ((1 + r) ** k - 1)) / r : m.balance - P * k);
+}
 
 /**
  * Year-by-year projection for the household.
@@ -392,6 +443,10 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const biz = a.business || null; // rental business before personal tax (today's money)
   const rentGrowth = pct(a.rentGrowth ?? a.inflation);
   const lumpTaxFree = (id) => (lumps[id] ? lumps[id].taxFreeLeft : 0.25);
+  // Rental properties: what they're worth and the income they make, every year
+  // (whether or not the income is counted towards retirement).
+  const propList = propertyList(people, records);
+  const propAt = (t) => (propList.length ? propertyYear(propList, t, { growth: num(a.propertyGrowth ?? 3), rentGrowth: num(a.rentGrowth ?? a.inflation), infl: num(a.inflation) }) : null);
   let lifetimeTax = 0;
   const atRetire = {};
 
@@ -401,7 +456,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     for (const pot of pots) byPerson[pot.owner] += pot.balance;
     const total = Object.values(byPerson).reduce((s, v) => s + v, 0) + saved;
     const deflate = (1 + infl) ** (y - year0);
-    years.push({ year: y, byPerson, savings: saved, total, real: total / deflate, deflate, ages: Object.fromEntries(ppl.map((p) => [p.id, ageIn(p, y)])), ...extraInfo });
+    years.push({ year: y, byPerson, savings: saved, total, real: total / deflate, deflate, ages: Object.fromEntries(ppl.map((p) => [p.id, ageIn(p, y)])), property: propAt(y - year0), ...extraInfo });
   };
   snapshot(year0);
 
@@ -631,6 +686,21 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       return { year: y.year, gross: y.gross, tax: y.tax, net: y.net, grossReal: y.gross / y.deflate, taxReal: y.tax / y.deflate, netReal: y.net / y.deflate, income, effective: income > 0 ? y.tax / income : 0, byPerson: y.taxBy };
     })(),
     lifetimeTax,
+    // The property business: now, when you've both retired and at the end of the plan
+    // (nominal and today's money), and the cash it makes over your retirement.
+    property: propList.length ? (() => {
+      const at = (y) => (y && y.property ? { year: y.year, ...y.property, real: Object.fromEntries(Object.entries(y.property).map(([k, v]) => [k, v / y.deflate])) } : null);
+      const last = years[years.length - 1];
+      const retired = years.filter((y) => y.year > retireYear);
+      return {
+        count: propList.length,
+        now: at(years[0]),
+        atRetire: at(atLast),
+        atEnd: at(last),
+        incomeInRetirementReal: retired.reduce((t, y) => t + Math.max(0, y.property.cash) / y.deflate, 0),
+        growth: num(a.propertyGrowth ?? 3),
+      };
+    })() : null,
     // What is left at the end of the plan, in today's money.
     leftAtEnd: years[years.length - 1].real,
     leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,

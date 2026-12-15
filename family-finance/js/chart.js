@@ -21,7 +21,7 @@ function niceMax(v) {
  * markers: [{x, label, kind: 'retire'|'bucket'|'out'}]
  * ageRows: [{label, cls, values: [age per point]}], shown under the years on the x axis.
  */
-export function stackedArea(host, { points, series, markers = [], fmt, fmtShort, ageRows = [] }) {
+export function stackedArea(host, { points, series, markers = [], fmt, fmtShort, ageRows = [], title = 'Projected savings and pension pots by year' }) {
   host.innerHTML = '';
   const ROW = 15;
   // Draw at the space available (text stays the same size on big screens), at least 640 wide.
@@ -34,7 +34,7 @@ export function stackedArea(host, { points, series, markers = [], fmt, fmtShort,
   const x0 = points[0].x, x1 = points[n - 1].x;
   const X = (x) => L + ((x - x0) / (x1 - x0)) * (W - L - R);
   const Y = (v) => T + (1 - v / yMax) * (H - T - B);
-  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Projected savings and pension pots by year' });
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': title });
 
   // Grid and y labels.
   for (let i = 0; i <= 4; i += 1) {

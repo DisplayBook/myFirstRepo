@@ -206,3 +206,42 @@ test('State Pension age from the date of birth, and the adviser flags a wrong on
   const item = res.items.find((i) => i.id === 'spa-a');
   assert.ok(item && item.level === 'act' && /68/.test(item.title), JSON.stringify(item));
 });
+
+test('property business: values rise, repayment mortgages fall, income projected every year', async () => {
+  const { mortgageBalance, propertyList, propertyYear } = await import('../../family-finance/js/calc.js');
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60 }, { id: 'b', name: 'B', dob: '1970-01-01', retireAge: 60 }];
+  const recs = [
+    { kind: 'property', id: 'p1', value: 300000, rent: 1500, mortgageBalance: 150000, mortgageRate: 5, mortgageType: 'repayment', mortgageYears: 10, heldBy: 'joint' },
+    { kind: 'property', id: 'p2', value: 200000, rent: 1000, mortgageBalance: 100000, mortgageRate: 5, heldBy: 'a', growth: 5 },
+  ];
+  // Mortgage balance: interest-only stays, repayment falls to nothing at the end.
+  const m = { balance: 150000, rate: 0.05, repayment: true, years: 10, payment: 0 };
+  assert.equal(mortgageBalance(m, 0), 150000);
+  assert.ok(mortgageBalance(m, 5) < 150000 && mortgageBalance(m, 5) > 75000); // more than half left after half the term
+  assert.equal(mortgageBalance(m, 10), 0);
+  assert.equal(mortgageBalance({ ...m, repayment: false }, 20), 150000);
+  const list = propertyList(people, recs);
+  const y10 = propertyYear(list, 10, { growth: 3, rentGrowth: 2, infl: 2 });
+  near(y10.value, 300000 * 1.03 ** 10 + 200000 * 1.05 ** 10, 1); // p2 at its own rate
+  near(y10.debt, 100000, 1); // the repayment mortgage is paid off
+  near(y10.equity, y10.value - 100000, 1);
+  // The year after the repayment mortgage is paid off, the cash it makes jumps.
+  assert.ok(propertyYear(list, 11, { growth: 3, rentGrowth: 2, infl: 2 }).cash > y10.cash + 15000);
+  // In the projection: every year has the property, and the summary has now/retired/end.
+  const proj = project(people, recs, { propertyGrowth: 3, rentGrowth: 2, inflation: 2 }, NOW);
+  assert.ok(proj.years.every((y) => y.property && y.property.value > 0));
+  const P = proj.summary.property;
+  assert.equal(P.now.value, 500000);
+  assert.equal(P.now.debt, 250000);
+  assert.equal(P.atRetire.year, proj.summary.retireYear);
+  assert.ok(P.atEnd.value > P.atRetire.value && P.atEnd.debt === 100000);
+  near(P.atEnd.real.value, P.atEnd.value / proj.years[proj.years.length - 1].deflate, 1);
+  assert.ok(P.incomeInRetirementReal > 0);
+  // Higher growth means more at the end; no properties means no property summary.
+  assert.ok(project(people, recs, { propertyGrowth: 5 }, NOW).summary.property.atEnd.value > P.atEnd.value);
+  assert.equal(project(people, [], {}, NOW).summary.property, null);
+  // The adviser explains it.
+  const { advise } = await import('../../family-finance/js/advice.js');
+  const res = advise({ people, records: recs, assumptions: {}, now: NOW, money: (v) => `£${Math.round(v)}` });
+  assert.ok(res.items.some((i) => i.id === 'prop-growth'));
+});

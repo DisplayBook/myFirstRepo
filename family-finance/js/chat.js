@@ -161,6 +161,11 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
         L.push(`Income tax in retirement (projection, spending target is after tax): in ${t.year}, the first year both retired, about ${gbp(t.grossReal)} comes in before tax, ${gbp(t.taxReal)} income tax (${(t.effective * 100).toFixed(1)}% of income), leaving ${gbp(t.netReal)} to spend (today's money). Per person: ${people.map((p) => { const b = t.byPerson[p.id]; return b ? `${clip(p.name, 60)} draws ${gbp(b.pension / (t.gross / t.grossReal || 1))} from pensions, pays ${gbp(b.tax / (t.gross / t.grossReal || 1))} tax, average ${(b.effective * 100).toFixed(1)}%, top rate ${Math.round(b.marginal * 100)}%` : ''; }).join('; ')}. Tax over the whole retirement about ${gbp(s.lifetimeTax)} in today's money.`);
       }
       L.push(s.ranOut ? `The money runs out in ${s.ranOut} (ages ${people.map((p) => `${clip(p.name, 60)} ${s.ranOutAges[p.id]}`).join(', ')}).` : `It lasts the plan; left at the end ${gbp(s.leftAtEnd)} (of which pensions ${gbp(s.leftPensionsAtEnd)}), plus the home and the business.`);
+      if (s.property) {
+        const P = s.property;
+        const f = (o) => `${o.year}: worth ${gbp(o.real.value)}, mortgages ${gbp(o.real.debt)}, equity ${gbp(o.real.equity)}, cash it makes that year ${gbp(o.real.cash)}`;
+        L.push(`Property business projection (today's money; values rise ${num(assumptions.propertyGrowth ?? 3)}% a year unless a property has its own rate, rents ${num(assumptions.rentGrowth ?? assumptions.inflation)}% a year; cash is after running costs, mortgage payments and corporation tax, before personal tax): now ${f(P.now)}; both retired ${f(P.atRetire)}; end of plan ${f(P.atEnd)}. Total cash from it over retirement about ${gbp(P.incomeInRetirementReal)}. Equity is before selling costs and Capital Gains Tax.`);
+      }
       const ys = proj.years.filter((y, i) => i % 5 === 0 || i === proj.years.length - 1);
       L.push(`Total savings and pensions by year (today's money): ${ys.map((y) => `${y.year} ${gbp(y.real)}`).join(', ')}.`);
     }
