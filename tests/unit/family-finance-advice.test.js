@@ -119,3 +119,57 @@ test('adviser: says when the money runs out, and when you could spend more', () 
   assert.ok(ids(rich).includes('dwz-more'));
   assert.ok(ids(rich).includes('lsa-a'));
 });
+
+import { portfolioSummary, personalSummary } from '../../family-finance/js/calc.js';
+import { businessIncome } from '../../family-finance/js/advice.js';
+import { corporationTax } from '../../family-finance/js/rules.js';
+
+test('business accounts and the director\'s loan: business net assets and personal net worth', () => {
+  const recs = [
+    { kind: 'property', value: 300000, mortgageBalance: 200000, rent: 0 },
+    { kind: 'account', scope: 'business', type: 'biz_savings', balance: 40000 },
+    { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 25000 },
+    { kind: 'account', type: 'savings', balance: 10000 },
+  ];
+  const t = portfolioSummary(recs.filter((r) => r.kind === 'property'), recs);
+  assert.deepEqual([t.equity, t.cash, t.dla, t.netAssets], [100000, 40000, 25000, 115000]);
+  const ps = personalSummary(recs, NOW);
+  assert.equal(ps.cash, 10000, 'business accounts are not personal savings');
+  assert.equal(ps.dla, 25000);
+  assert.equal(ps.netWorth, 35000);
+  // Overall it adds up: the DLA moves from the business to you.
+  assert.equal(ps.netWorth + t.netAssets, 150000);
+});
+
+test('rental income after tax: personally owned (income tax) and company (corporation + dividend tax)', () => {
+  const people = [{ id: 'a', name: 'A', salary: 30000, statePension: 12548 }, { id: 'b', name: 'B', salary: 0, statePension: 12548 }];
+  const flat = { kind: 'property', id: 'p1', name: 'Flat', heldBy: 'a', value: 200000, rent: 1000, voidPct: 0, mgmtPct: 0 };
+  const now = businessIncome(people, [flat], { retired: false, now: NOW });
+  near(now.cashFlow, 12000);
+  near(now.tax, 2400); // 20% on £12,000 on top of a £30,000 salary (2026/27 rates)
+  const later = businessIncome(people, [flat], { retired: true, now: NOW });
+  near(later.tax, (12548 + 12000 - 12570) * 0.22 - (12548 - 12570 > 0 ? 0 : 0), 2); // 22% from April 2027, allowance mostly used by the State Pension
+  const co = businessIncome(people, [{ ...flat, heldBy: 'company' }], { retired: true, now: NOW });
+  near(co.tax, 12000 * 0.19 + 12000 * 0.81 * 0.1075, 1);
+  assert.equal(corporationTax(50000), 9500);
+  assert.equal(corporationTax(250000), 62500);
+  near(corporationTax(100000), 25000 - 2250);
+});
+
+test('rental income in retirement means less comes out of the pots', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 67, statePension: 0 }];
+  const recs = [{ kind: 'pension', owner: 'a', value: 300000, contribMode: 'fixed', monthly: 0 }];
+  const a = { growth: 0, inflation: 0, targetIncome: 20000 };
+  const without = project(people, recs, a, NOW).years.find((y) => y.year === 2030);
+  const withBiz = project(people, recs, { ...a, businessIncome: 15000 }, NOW).years.find((y) => y.year === 2030);
+  assert.ok(withBiz.byPerson.a > without.byPerson.a + 40000);
+});
+
+test('adviser: director\'s loan to draw tax-free, or an overdrawn one to fix', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60 }];
+  const credit = advise({ people, records: [{ kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 30000 }], assumptions: { targetIncome: 20000 }, now: NOW, money });
+  assert.ok(ids(credit).includes('dla'));
+  const owed = advise({ people, records: [{ kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: -12000 }], assumptions: { targetIncome: 20000 }, now: NOW, money });
+  assert.ok(ids(owed).includes('dla-owed'));
+  assert.equal(owed.items.find((i) => i.id === 'dla-owed').level, 'act');
+});

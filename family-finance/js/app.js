@@ -1,11 +1,11 @@
 // Family Finance planner: screens, forms and routing.
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
-  personalSummary, assetValue, BELONGINGS, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
+  personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
   annualPremium, project, ageOn, mortgagePayment,
 } from './calc.js';
 import { stackedArea } from './chart.js';
-import { advise } from './advice.js';
+import { advise, businessIncome } from './advice.js';
 import { RULES } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId } from './store.js';
 
@@ -71,8 +71,18 @@ const ownerOptions = (joint = true) => [...people().map((p) => [p.id, `${p.name}
 
 const FORMS = {
   account: {
-    title: 'Saving, investment or asset',
-    fields: () => [
+    title: (r) => (r.scope === 'business' ? (r.type === 'dla' ? 'Director’s loan account' : 'Business account or asset') : 'Saving, investment or asset'),
+    fields: (r) => (r.scope === 'business' ? [
+      { k: 'name', label: 'Name', placeholder: r.type === 'dla' ? 'e.g. Director’s loan – Alex' : 'e.g. Business reserve account' },
+      { k: 'type', label: 'Type', type: 'select', options: Object.entries(BUSINESS_ACCOUNT_TYPES) },
+      { k: 'owner', label: r.type === 'dla' ? 'Owed to' : 'Held by', type: 'select', options: r.type === 'dla' ? ownerOptions() : [['company', 'The limited company'], ...ownerOptions()] },
+      { k: 'provider', label: 'Bank / provider', show: (x) => x.type !== 'dla' },
+      { k: 'balance', label: r.type === 'dla' ? 'Amount the business owes you' : 'Current balance / value', type: 'money', hint: r.type === 'dla' ? 'Money you have lent to or left in the company (from its accounts or your accountant). Enter a minus figure if you owe the company.' : '' },
+      { k: 'monthly', label: 'Added each month', type: 'money', show: (x) => x.type !== 'dla' },
+      { k: 'growth', label: 'Interest or growth (% a year)', type: 'pct', show: (x) => x.type !== 'dla' },
+      { k: 'inRetirement', label: 'Count towards retirement', type: 'check', show: (x) => x.type !== 'dla', hint: 'Tick if you plan to take this money out of the business to spend in retirement.' },
+      { k: 'notes', label: 'Notes', type: 'textarea' },
+    ] : [
       { k: 'name', label: 'Name', placeholder: 'e.g. Marcus easy access' },
       { k: 'type', label: 'Type', type: 'select', options: Object.entries(ACCOUNT_TYPES) },
       { k: 'owner', label: 'Owned by', type: 'select', options: ownerOptions(), hint: 'Joint for anything you own together (joint accounts, the family home). Pick one of you for things in a single name (ISAs, cars, sole accounts).' },
@@ -83,7 +93,7 @@ const FORMS = {
       { k: 'growth', label: 'Expected growth or interest (% a year)', type: 'pct', show: (r) => !BELONGINGS.includes(r.type), hint: 'Leave blank to use 3% (or your default growth if lower).' },
       { k: 'inRetirement', label: 'Count towards retirement', type: 'check', show: (r) => !BELONGINGS.includes(r.type), hint: 'Tick for long-term savings you’d use in retirement or for the bucket list. Leave unticked for everyday money and your emergency fund.' },
       { k: 'notes', label: 'Notes', type: 'textarea' },
-    ],
+    ]),
   },
   pension: {
     title: 'Pension',
@@ -162,6 +172,7 @@ const FORMS = {
       { section: 'Income' },
       { k: 'tenant', label: 'Tenant' },
       { k: 'rent', label: 'Rent a month', type: 'money' },
+      { k: 'otherIncome', label: 'Other income a month', type: 'money', hint: 'e.g. parking, bills you recharge to tenants. Leave blank if none.' },
       { k: 'tenancyEnd', label: 'Tenancy ends', type: 'date' },
       { k: 'voidPct', label: 'Allow for empty periods (% of the year)', type: 'pct', hint: 'e.g. 4% ≈ 2 weeks a year.' },
       { section: 'Expenses (estimated)' },
@@ -242,13 +253,15 @@ function openSheet(html) {
 function closeSheet() { sheet.close(); }
 sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
 
+const titleOf = (spec, rec) => (typeof spec.title === 'function' ? spec.title(rec) : spec.title);
+
 function editRecord(kind, existing, preset = {}) {
   const spec = FORMS[kind];
   let rec = existing ? { ...existing } : { ...DEFAULTS[kind](), ...preset };
   const render = () => {
     const fields = spec.fields(rec);
     openSheet(`<form class="form" novalidate>
-      <header class="sheet-head"><h2>${existing ? 'Edit' : 'Add'} ${esc(spec.title.toLowerCase())}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
+      <header class="sheet-head"><h2>${existing ? 'Edit' : 'Add'} ${esc(titleOf(spec, rec).toLowerCase())}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
       ${fields.map((f) => fieldHtml(f, rec)).join('')}
       ${existing?.by ? `<p class="muted small">Last changed by ${esc(existing.by)} · ${dateFmt(existing.at)}</p>` : ''}
       <div class="actions">
@@ -262,6 +275,11 @@ function editRecord(kind, existing, preset = {}) {
     form.addEventListener('change', (e) => {
       rec = { ...rec, ...readForm(form, fields) };
       if (e.target.name === 'scope') { rec.type = Object.keys(POLICY_TYPES[rec.scope])[0]; render(); return; }
+      if (kind === 'account' && e.target.name === 'type' && rec.scope === 'business') {
+        if (!existing) rec.inRetirement = false;
+        render();
+        return;
+      }
       if (kind === 'account' && e.target.name === 'type' && !existing) {
         rec.inRetirement = !NOT_RETIREMENT_BY_DEFAULT.includes(rec.type);
         const box = form.elements.inRetirement;
@@ -278,7 +296,7 @@ function editRecord(kind, existing, preset = {}) {
       const data = { ...rec, ...readForm(form, fields) };
       for (const f of fields) if (f.show && !f.show(data)) delete data[f.k];
       if (kind === 'account') {
-        if (BELONGINGS.includes(data.type)) data.inRetirement = false;
+        if (BELONGINGS.includes(data.type) || data.type === 'dla') data.inRetirement = false;
         if (data.type === 'vehicle' && (!existing?.valuedOn || existing.balance !== data.balance || existing.type !== 'vehicle')) data.valuedOn = new Date().toISOString().slice(0, 10);
         if (data.type !== 'vehicle') delete data.valuedOn;
       }
@@ -292,7 +310,7 @@ function editRecord(kind, existing, preset = {}) {
     });
     form.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
     $('[data-del]', form)?.addEventListener('click', async () => {
-      if (!confirm(`Delete “${existing.name || spec.title}”?`)) return;
+      if (!confirm(`Delete “${existing.name || titleOf(spec, existing)}”?`)) return;
       await deleteRecord(existing.id);
       closeSheet();
     });
@@ -305,19 +323,20 @@ async function saveRecord(rec) {
   // Update the screen straight away; Firestore queues the write when offline.
   state.records = [...state.records.filter((r) => r.id !== full.id), full];
   route();
-  try { await store.saveRecord(getSettings().household, full); } catch (err) { toast(`Not saved: ${err.message}`); }
+  // Don't wait for the server: offline, Firestore keeps the change and sends it later.
+  store.saveRecord(getSettings().household, full).catch((err) => toast(`Not saved: ${err.message}`));
 }
 async function deleteRecord(id) {
   const old = state.records.find((r) => r.id === id);
   state.records = state.records.filter((r) => r.id !== id);
   route();
-  try { await store.deleteRecord(getSettings().household, id); } catch (err) { toast(`Not deleted: ${err.message}`); }
+  store.deleteRecord(getSettings().household, id).catch((err) => toast(`Not deleted: ${err.message}`));
   if (old) toast('Deleted');
 }
 async function saveMeta(patch) {
   state.meta = { ...state.meta, ...patch };
   route();
-  try { await store.saveMeta(getSettings().household, patch); } catch (err) { toast(`Not saved: ${err.message}`); }
+  store.saveMeta(getSettings().household, patch).catch((err) => toast(`Not saved: ${err.message}`));
 }
 
 // ---------- shared pieces ----------
@@ -337,7 +356,7 @@ function renewalRow(r) {
 
 function viewHome() {
   const ps = personalSummary(state.records);
-  const bs = portfolioSummary(ofKind('property'));
+  const bs = portfolioSummary(ofKind('property'), state.records);
   const ren = renewals(state.records);
   const soon = ren.filter((r) => r.days <= 90);
   const proj = project(people(), state.records, assumptions());
@@ -348,9 +367,9 @@ function viewHome() {
   return `<h1>${hello}</h1>
   <div class="tiles">
     ${tile('Personal net worth', money(ps.netWorth), `Savings ${moneyShort(ps.cash)} · Pensions ${moneyShort(ps.pensions)}`)}
-    ${tile('Business equity (property)', money(bs.equity), `${bs.count} propert${bs.count === 1 ? 'y' : 'ies'} · LTV ${pctFmt(bs.ltv, 0)}`)}
+    ${tile('Business net assets', money(bs.netAssets), `${bs.count} propert${bs.count === 1 ? 'y' : 'ies'} · LTV ${pctFmt(bs.ltv, 0)}`)}
     ${tile('Rental cash flow', `${money(bs.netMonth)}<small>/month</small>`, 'after mortgages & costs', bs.net < 0 ? 'neg' : '')}
-    ${tile('Everything together', money(ps.netWorth + bs.equity), 'net of all debts')}
+    ${tile('Everything together', money(ps.netWorth + bs.netAssets), 'net of all debts')}
   </div>
   <a class="card link" href="#/retire">
     <h2>Retirement</h2>
@@ -371,7 +390,7 @@ function listRows(items, rowFn) { return items.length ? `<ul class="list">${item
 
 function viewPersonal() {
   const ps = personalSummary(state.records);
-  const accounts = ofKind('account');
+  const accounts = ofKind('account').filter((a) => !isBusinessAccount(a));
   const pensions = ofKind('pension');
   const debts = ofKind('liability');
   const pols = ofKind('policy').filter((p) => p.scope !== 'business');
@@ -387,7 +406,7 @@ function viewPersonal() {
   const order = [...people().map((p) => p.id), 'joint'].filter((k) => groups[k]);
   return `<h1>Personal</h1>
   <div class="tiles">
-    ${tile('Net worth', money(ps.netWorth), ps.debt ? `after ${money(ps.debt)} of mortgage & debts` : '')}
+    ${tile('Net worth', money(ps.netWorth), [ps.debt ? `after ${money(ps.debt)} of mortgage & debts` : '', ps.dla ? `incl. ${money(ps.dla)} the business owes you` : ''].filter(Boolean).join(' · '))}
     ${tile('Savings & investments', money(ps.cash))}
     ${tile('Pensions', money(ps.pensions))}
     ${tile('Home & cars', money(ps.home + ps.vehicles), ps.vehicles ? `Home ${moneyShort(ps.home)} · Cars ${moneyShort(ps.vehicles)}` : '')}
@@ -424,8 +443,17 @@ function policyList(pols) {
 
 function viewBusiness() {
   const props = ofKind('property');
-  const t = portfolioSummary(props);
+  const t = portfolioSummary(props, state.records);
   const pols = ofKind('policy').filter((p) => p.scope === 'business');
+  const bizAccounts = ofKind('account').filter(isBusinessAccount).sort((a, b) => (a.type === 'dla') - (b.type === 'dla'));
+  const incNow = businessIncome(people(), state.records, { retired: false });
+  const incRet = businessIncome(people(), state.records, { retired: true });
+  const accRow = (a) => {
+    const dla = a.type === 'dla';
+    const v = Number(a.balance) || 0;
+    return `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted"><span class="own ${a.owner === 'joint' ? 'joint' : ''}">${esc(dla ? `Owed to ${a.owner === 'joint' ? 'you both' : personName(a.owner)}` : ownerLabel(a.owner || 'company'))}</span> · ${esc(BUSINESS_ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}</span></div>
+      <div class="rside"><b class="${dla && v < 0 ? 'neg' : ''}">${dla ? (v < 0 ? `you owe ${money(-v)}` : money(v)) : money(v)}</b>${dla ? '<span class="muted">tax-free to take out</span>' : a.inRetirement ? '<span class="badge">retirement</span>' : ''}</div></li>`;
+  };
   const card = (p) => {
     const m = propertyMetrics(p);
     const d = p.mortgageEnd ? renewals([p])[0] : null;
@@ -435,7 +463,7 @@ function viewBusiness() {
         <span>Value</span><b>${money(m.value)}</b>
         <span>Mortgage</span><b>${money(m.debt)} <small>${p.mortgageRate ? `@ ${p.mortgageRate}%` : ''}</small></b>
         <span>Equity</span><b>${money(m.equity)} <small>LTV ${pctFmt(m.ltv, 0)}</small></b>
-        <span>Rent</span><b>${money(p.rent)}<small>/mo · gross yield ${pctFmt(m.grossYield)}</small></b>
+        <span>Rent</span><b>${money((Number(p.rent) || 0) + (Number(p.otherIncome) || 0))}<small>/mo${p.otherIncome ? ' incl. other' : ''} · gross yield ${pctFmt(m.grossYield)}</small></b>
         <span>Costs</span><b>${money(m.expenses / 12)}<small>/mo + mortgage ${money(mortgagePayment(p))}/mo</small></b>
         <span>Cash flow</span><b class="${m.net < 0 ? 'neg' : 'pos'}">${money(m.netMonth)}<small>/mo · ${money(m.net)}/yr</small></b>
       </div>
@@ -446,19 +474,32 @@ function viewBusiness() {
   <div class="tiles">
     ${tile('Portfolio value', money(t.value), `${t.count} propert${t.count === 1 ? 'y' : 'ies'}`)}
     ${tile('Mortgages', money(t.debt), `LTV ${pctFmt(t.ltv, 0)}`)}
-    ${tile('Equity', money(t.equity))}
+    ${tile('Net assets', money(t.netAssets), `equity ${moneyShort(t.equity)}${t.cash ? ` + cash ${moneyShort(t.cash)}` : ''}${t.dla ? ` − owed to you ${moneyShort(t.dla)}` : ''}`)}
     ${tile('Net cash flow', `${money(t.netMonth)}<small>/mo</small>`, `Rent ${moneyShort(t.rentYear)}/yr · gross yield ${pctFmt(t.grossYield)}`, t.net < 0 ? 'neg' : '')}
   </div>
   <section class="card">${sectionHead('Properties', 'property')}
     ${props.length ? `<div class="props">${props.map(card).join('')}</div>` : empty('Add each rental property with its value, mortgage, rent and costs.')}
   </section>
-  ${props.length ? `<section class="card"><h2>Year at a glance</h2><table class="tbl"><tbody>
-    <tr><td>Rent (full year)</td><td>${money(t.rentYear)}</td></tr>
-    <tr><td>Less empty periods</td><td>−${money(t.rentYear - t.income)}</td></tr>
-    <tr><td>Less running costs & agent fees</td><td>−${money(t.expenses)}</td></tr>
-    <tr><td>Less mortgage payments</td><td>−${money(t.mortgageYear)}</td></tr>
-    <tr class="sum"><td>Cash left (before tax)</td><td>${money(t.net)}</td></tr></tbody></table>
-    <p class="muted small">Estimates from your figures. Tax depends on whether the properties are held personally or in a company: check with your accountant. See the adviser on the <a href="#/retire">Retirement</a> tab for tax suggestions.</p></section>` : ''}
+  ${props.length ? `<section class="card"><h2>Income from the business</h2>
+    <div class="tscroll"><table class="tbl"><thead><tr><th>Property</th><th>Income</th><th>Costs</th><th>Mortgage</th><th>Cash flow</th><th>Est. tax</th><th>After tax</th></tr></thead><tbody>
+    ${props.map((p) => {
+      const m = propertyMetrics(p);
+      const row = incNow.rows.find((x) => x.id === p.id) || { tax: 0, net: m.net };
+      return `<tr><td>${esc(p.name)}<br><small>${esc(ownerLabel(p.heldBy || 'joint'))}</small></td><td>${money(m.income)}</td><td>−${money(m.expenses)}</td><td>−${money(m.mortgageYear)}</td><td>${money(m.net)}</td><td>−${money(row.tax)}</td><td><b>${money(row.net)}</b></td></tr>`;
+    }).join('')}
+    <tr class="sum"><td>Total a year</td><td>${money(t.income)}</td><td>−${money(t.expenses)}</td><td>−${money(t.mortgageYear)}</td><td>${money(t.net)}</td><td>−${money(incNow.tax)}</td><td>${money(incNow.net)}</td></tr>
+    </tbody></table></div>
+    <div class="tiles inc-tiles">
+      ${tile('After tax now', `${money(incNow.net / 12)}<small>/mo</small>`, `${money(incNow.net)} a year on top of your salaries`)}
+      ${tile('After tax in retirement', `${money(incRet.net / 12)}<small>/mo</small>`, `${money(incRet.net)} a year: used in the <a href="#/retire">retirement plan</a>`)}
+    </div>
+    <p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a company pay corporation tax, then dividend tax when you take the money out. In retirement your other income is lower, so less tax. Check with your accountant.</p></section>` : ''}
+  <section class="card">${sectionHead('Business accounts & assets', 'account', { scope: 'business', type: 'biz_savings', owner: 'company', inRetirement: false })}
+    <p class="muted small">Business bank and savings accounts, investments and other assets, plus your director’s loan account (money the business owes you).</p>
+    ${listRows(bizAccounts, accRow) || empty('Add the business’s bank and savings accounts. For a director’s loan account, choose that type.')}
+    ${bizAccounts.length ? `<p class="muted small right">Business cash & assets ${money(t.cash)}${t.dla ? ` · owed to you ${money(t.dla)}` : ''}</p>` : ''}
+    <div class="actions"><button class="btn small" data-add="account" data-preset='${esc(JSON.stringify({ scope: 'business', type: 'dla', owner: people()[0]?.id || 'joint', inRetirement: false }))}'>＋ Add director’s loan account</button></div>
+  </section>
   <section class="card">${sectionHead('Business insurance', 'policy', { scope: 'business', type: 'landlord' })}
     ${policyList(pols) || empty('Add landlord, rent guarantee and liability policies with renewal dates.')}
   </section>`;
@@ -474,6 +515,7 @@ function viewRetire() {
     retireAges: Object.fromEntries(ppl.map((p) => [p.id, Number(p.retireAge) || 67])),
     extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
+    includeBusiness: a.includeBusiness !== false,
   });
   for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
   const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
@@ -502,6 +544,7 @@ function viewRetire() {
     </div>
     <div class="toggle-row">
       <label class="check"><input type="checkbox" id="real" ${state.realMoney ? 'checked' : ''}> Show in today’s money (after ${a.inflation}% inflation)</label>
+      ${ofKind('property').length ? `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Include rental income after tax (${money(businessIncome(ppl, state.records, { retired: true }).net)} a year)</label>` : ''}
       <span class="grow"></span>
       <button class="btn small" data-reset-whatif>Reset</button>
       <button class="btn small primary" data-save-plan>Save as our plan</button>
@@ -523,6 +566,7 @@ function viewRetire() {
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
       <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85). State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
       <li>Bucket-list items with a year are paid that year the same way.</li>
+      <li>With “Include rental income”, the business’s cash flow after mortgage payments, costs and estimated tax (worked out on retirement incomes) is counted every year once you have both retired, rising with inflation. Business accounts count only if you tick “Count towards retirement”; a director’s loan is shown in the adviser.</li>
       <li>The adviser uses UK rules for the ${RULES.taxYear} tax year and changes already announced (checked ${dateFmt(RULES.checked)}). Income tax uses the rates for England, Wales and Northern Ireland.</li>
       <li>Figures are before tax. This is an estimate to help you plan, not financial advice.</li>
     </ul></details>`;
@@ -530,7 +574,8 @@ function viewRetire() {
 
 function whatIfAssumptions() {
   const w = state.whatIf;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder };
+  const biz = w.includeBusiness && ofKind('property').length ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz };
 }
 
 // ----- the adviser -----
@@ -609,7 +654,7 @@ function renderRetireResults() {
   host.innerHTML = `<div class="tiles">
       ${potTiles}
       ${tile('All pots & savings when both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}`)}
-      ${tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, '4% of pots + state & DB pensions, today’s money')}
+      ${tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
       ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : 'To age 95 ✓', s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)}/yr`, s.ranOut ? 'neg' : 'pos')}
     </div>
     <section class="card">
@@ -637,12 +682,13 @@ function bindRetire() {
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
   $('#real')?.addEventListener('change', (e) => { state.realMoney = e.target.checked; renderRetireResults(); });
+  $('#biz')?.addEventListener('change', (e) => { state.whatIf.includeBusiness = e.target.checked; renderRetireResults(); });
   $('[data-reset-whatif]')?.addEventListener('click', () => { state.whatIf = null; route(); });
   $('[data-save-plan]')?.addEventListener('click', async () => {
     const w = state.whatIf;
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness },
     });
     toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
   });

@@ -6,6 +6,14 @@ export const ACCOUNT_TYPES = {
   lisa: 'Lifetime ISA', gia: 'General investment account', premium_bonds: 'Premium Bonds', crypto: 'Crypto',
   home: 'Home (main residence)', vehicle: 'Car / vehicle', other: 'Other asset',
 };
+/** Accounts and assets held for the business. */
+export const BUSINESS_ACCOUNT_TYPES = {
+  biz_current: 'Business current account', biz_savings: 'Business savings / deposit', biz_invest: 'Business investments',
+  dla: 'Director’s loan account', biz_other: 'Other business asset',
+};
+/** A business account or asset (rather than a personal one). */
+export const isBusinessAccount = (r) => r.kind === 'account' && r.scope === 'business';
+
 /** Things you own rather than save: never used to pay for retirement. */
 export const BELONGINGS = ['home', 'vehicle'];
 /** Types that start with "Count towards retirement" unticked. */
@@ -87,7 +95,9 @@ export function assetValue(a, today = new Date()) {
 }
 
 export function personalSummary(records, today = new Date()) {
-  const accounts = records.filter((r) => r.kind === 'account');
+  const accounts = records.filter((r) => r.kind === 'account' && !isBusinessAccount(r));
+  // A director's loan account in credit is money the business owes you: yours, not the business's.
+  const dla = records.filter((r) => isBusinessAccount(r) && r.type === 'dla').reduce((s, a) => s + num(a.balance), 0);
   const pensions = records.filter((r) => r.kind === 'pension');
   const debts = records.filter((r) => r.kind === 'liability');
   const sum = (list) => list.reduce((s, a) => s + assetValue(a, today), 0);
@@ -96,7 +106,7 @@ export function personalSummary(records, today = new Date()) {
   const vehicles = sum(accounts.filter((a) => a.type === 'vehicle'));
   const pensionTotal = pensions.filter((p) => p.type !== 'db').reduce((s, p) => s + num(p.value), 0);
   const debt = debts.reduce((s, d) => s + num(d.balance), 0);
-  return { cash, home, vehicles, pensions: pensionTotal, debt, netWorth: cash + home + vehicles + pensionTotal - debt };
+  return { cash, home, vehicles, dla, pensions: pensionTotal, debt, netWorth: cash + home + vehicles + dla + pensionTotal - debt };
 }
 
 // ---------- business (rental property) ----------
@@ -117,7 +127,7 @@ export function mortgagePayment(p) {
 export function propertyMetrics(p) {
   const value = num(p.value);
   const debt = num(p.mortgageBalance);
-  const rentYear = num(p.rent) * 12;
+  const rentYear = num(p.rent) * 12 + num(p.otherIncome) * 12;
   const income = rentYear * (1 - pct(p.voidPct));
   const management = income * pct(p.mgmtPct);
   const fixedCosts = num(p.insurance) + num(p.maintenance) + num(p.serviceCharge) + num(p.otherCosts);
@@ -133,8 +143,16 @@ export function propertyMetrics(p) {
   };
 }
 
-export function portfolioSummary(properties) {
+/**
+ * The business in total. `accounts` are its accounts and assets (business cash and
+ * investments add to it; a director's loan account is money it owes you, so it is
+ * taken off). Net assets = property equity + business cash - DLA.
+ */
+export function portfolioSummary(properties, accounts = []) {
   const t = { value: 0, debt: 0, equity: 0, rentYear: 0, income: 0, expenses: 0, mortgageYear: 0, net: 0, count: properties.length };
+  const biz = accounts.filter(isBusinessAccount);
+  t.cash = biz.filter((a) => a.type !== 'dla').reduce((s, a) => s + num(a.balance), 0);
+  t.dla = biz.filter((a) => a.type === 'dla').reduce((s, a) => s + num(a.balance), 0);
   for (const p of properties) {
     const m = propertyMetrics(p);
     for (const k of ['value', 'debt', 'equity', 'rentYear', 'income', 'expenses', 'mortgageYear', 'net']) t[k] += m[k];
@@ -142,6 +160,7 @@ export function portfolioSummary(properties) {
   t.ltv = t.value ? t.debt / t.value : 0;
   t.grossYield = t.value ? t.rentYear / t.value : 0;
   t.netMonth = t.net / 12;
+  t.netAssets = t.equity + t.cash - t.dla;
   return t;
 }
 
@@ -228,7 +247,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const dbs = records.filter((r) => r.kind === 'pension' && r.type === 'db').map((p) => ({
     owner: p.owner, income: num(p.dbIncome), from: num(p.dbAge) || 67,
   }));
-  const savings = records.filter((r) => r.kind === 'account' && r.inRetirement && !BELONGINGS.includes(r.type)).map((s) => ({
+  const savings = records.filter((r) => r.kind === 'account' && r.inRetirement && !BELONGINGS.includes(r.type) && r.type !== 'dla').map((s) => ({
     balance: num(s.balance), monthly: num(s.monthly),
     growth: s.growth !== undefined && s.growth !== '' ? num(s.growth) : Math.min(num(a.growth), 3),
   }));
@@ -305,6 +324,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // in the "slow-go" years (75+) and the "no-go" years (85+), by the older person's age.
     const oldest = Math.max(...ppl.map((p) => ageIn(p, yEnd)));
     const phase = a.spendPattern === 'dwz' ? (oldest >= 85 ? 0.7 : oldest >= 75 ? 0.85 : 1) : 1;
+    // Income from the rental business (after tax, today's money) once you've both retired.
+    if (allRetired && num(a.businessIncome)) fixedIncome += num(a.businessIncome) * deflate;
     if (allRetired) need += Math.max(0, num(a.targetIncome) * phase * deflate - fixedIncome);
     const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
     need += bucketCost;
@@ -354,7 +375,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // A rough sustainable income: 4% of the pot plus state and DB pensions, today's money.
     incomeReal: (potsAtLast / atLast.deflate) * 0.04
       + ppl.reduce((s, p) => s + p.statePension, 0)
-      + dbs.reduce((s, d) => s + d.income, 0),
+      + dbs.reduce((s, d) => s + d.income, 0)
+      + num(a.businessIncome),
     ranOut,
     ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
     shortfallYears,

@@ -6,8 +6,8 @@
 // This is guidance to help you plan and ask the right questions. It is not regulated
 // financial advice: check big decisions with an adviser or accountant.
 
-import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate } from './rules.js';
-import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn } from './calc.js';
+import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax } from './rules.js';
+import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount } from './calc.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const pct = (v) => num(v) / 100;
@@ -36,6 +36,50 @@ export function propertyShares(people, properties) {
     }
   }
   return { byPerson: out, company };
+}
+
+/**
+ * Income from the rental business after tax, a year, in today's money.
+ * `retired`: work the tax out as it would be in retirement (other income = State
+ * Pension, 2027 property rates); otherwise on today's salaries.
+ * Properties held personally: the extra income tax each owner pays on their share.
+ * Properties in a company: corporation tax, then dividend tax at the basic rate
+ * (in retirement) or each owner's current rate.
+ * Returns { cashFlow, tax, net, rows: [{id, name, heldBy, cashFlow, tax, net}] }.
+ */
+export function businessIncome(people, records, { retired = true, now = new Date() } = {}) {
+  const props = records.filter((x) => x.kind === 'property');
+  const shares = propertyShares(people, props);
+  const date = retired ? new Date(Math.max(now, new Date(`${RULES.propertyRates.from}T00:00:00`))) : now;
+  const baseIncome = (p) => (retired ? (p.statePension === undefined || p.statePension === '' ? RULES.statePensionFull : num(p.statePension)) : Math.max(0, num(p.salary) + num(p.bonus)));
+  const extraTax = {};
+  for (const p of people) {
+    const sh = shares.byPerson[p.id];
+    const base = baseIncome(p);
+    extraTax[p.id] = incomeTax({ earned: base, property: sh.profit, interest: sh.interest, date }).tax - incomeTax({ earned: base, date }).tax;
+  }
+  const companyProfit = shares.company;
+  const ct = corporationTax(companyProfit);
+  const divRate = retired ? RULES.dividendRates.basic : (people.some((p) => num(p.salary) + num(p.bonus) > RULES.higherRateStart) ? RULES.dividendRates.higher : RULES.dividendRates.basic);
+  const rows = props.map((prop) => {
+    const m = propertyMetrics(prop);
+    const profit = m.income - m.expenses;
+    let tax = 0;
+    if (prop.heldBy === 'company') {
+      const share = companyProfit > 0 ? Math.max(0, profit - mortgageInterest(prop)) / companyProfit : 0;
+      const afterCt = Math.max(0, m.net - ct * share);
+      tax = ct * share + afterCt * divRate;
+    } else {
+      const owners = people.some((p) => p.id === prop.heldBy) ? [prop.heldBy] : people.map((p) => p.id);
+      for (const id of owners) {
+        const total = shares.byPerson[id].profit;
+        if (total > 0) tax += extraTax[id] * (profit / owners.length) / total;
+      }
+    }
+    return { id: prop.id, name: prop.name, heldBy: prop.heldBy || 'joint', cashFlow: m.net, tax, net: m.net - tax };
+  });
+  const sum = (k) => rows.reduce((t, x) => t + x[k], 0);
+  return { cashFlow: sum('cashFlow'), tax: sum('tax'), net: sum('net'), rows };
 }
 
 /**
@@ -176,13 +220,13 @@ export function advise({ people, records, assumptions, now = new Date(), money }
 
   // ---------- inheritance tax ----------
   const ps = personalSummary(records, now);
-  const biz = portfolioSummary(props);
-  const estateNow = ps.netWorth - ps.pensions + biz.equity;
+  const biz = portfolioSummary(props, records);
+  const estateNow = ps.netWorth - ps.pensions + biz.netAssets;
   const ihtNow = inheritanceTax({ estate: estateNow, pensions: ps.pensions, home: ps.home, couple: people.length > 1, date: new Date(Math.max(now, new Date(`${r.iht.pensionsIncludedFrom}T00:00:00`))) });
   const last = proj.years[proj.years.length - 1];
   // At the end of the plan: what isn't part of the retirement money (home, other assets
   // and the business, less debts, kept at today's values) plus what the plan has left.
-  const retirementSavingsNow = records.filter((x) => x.kind === 'account' && x.inRetirement && !['home', 'vehicle'].includes(x.type)).reduce((t, x) => t + num(x.balance), 0);
+  const retirementSavingsNow = records.filter((x) => x.kind === 'account' && x.inRetirement && !['home', 'vehicle', 'dla'].includes(x.type)).reduce((t, x) => t + num(x.balance), 0);
   const keptAssets = Math.max(0, estateNow - retirementSavingsNow - ps.vehicles);
   const leftPensions = s.leftPensionsAtEnd;
   const leftSavings = s.leftAtEnd - leftPensions;
@@ -268,6 +312,34 @@ export function advise({ people, records, assumptions, now = new Date(), money }
           + 'Moving a mortgaged property can trigger Stamp Duty and lender consent, so ask your accountant first.');
       }
     }
+  }
+
+  // ---------- the business: income, cash and the director's loan ----------
+  const bizAccounts = records.filter(isBusinessAccount);
+  const dla = bizAccounts.filter((x) => x.type === 'dla').reduce((t, x) => t + num(x.balance), 0);
+  if (dla > 0) {
+    add('consider', 'Business', 'dla', `Draw your ${money(dla)} director's loan tax-free`,
+      `The business owes you ${money(dla)} on the director's loan account. Repaying it is tax-free, because it is your own money coming back, so take it before salary or dividends. `
+      + 'Good times to draw it: the years between retiring and the State Pension, or to pay for bucket-list items. It is already yours, so it counts in your net worth (and your estate). Keep the company\'s records up to date with your accountant.');
+  } else if (dla < 0) {
+    add('act', 'Business', 'dla-owed', `You owe the company ${money(-dla)}`,
+      `The director's loan account is overdrawn by ${money(-dla)}. If it is not repaid within 9 months of the company's year end, the company pays ${Math.round(RULES.s455Rate * 1000) / 10}% tax on it (refunded when repaid), and a loan over £10,000 can be a taxable benefit. Talk to your accountant about clearing it, for example by declaring a dividend.`);
+  }
+  const bizCashOut = bizAccounts.filter((x) => x.type !== 'dla' && !x.inRetirement).reduce((t, x) => t + num(x.balance), 0);
+  if (bizCashOut > 5000) {
+    add('consider', 'Business', 'biz-cash', `${money(bizCashOut)} in the business isn't in your retirement plan`,
+      `Money held by the business isn't yours until you take it out. Repaying a director's loan is tax-free; dividends are taxed at ${RULES.dividendRates.basic * 100}% in the basic-rate band and ${RULES.dividendRates.higher * 100}% above it (after a £500 allowance each). `
+      + 'Plan to take it in low-income years after you retire, using each person\'s allowances, and tick “Count towards retirement” on the accounts you mean to spend.');
+  }
+  const income = businessIncome(people, records, { retired: true, now });
+  if (props.length && assumptions.businessIncome) {
+    add('good', 'Business', 'biz-income', `Your rentals add about ${money(income.net)} a year to retirement income`,
+      `After mortgage payments, running costs and an estimated ${money(income.tax)} of tax, the properties bring in about ${money(income.net)} a year (today's money). The plan counts this once you have both retired, which means less has to come out of your pensions.`);
+  }
+  if (biz.equity > 150000) {
+    add('consider', 'Die with Zero', 'biz-exit', `Plan what happens to ${money(biz.equity)} of property equity`,
+      'Equity in rental properties is money you can only spend by selling, remortgaging or handing them on. Die with Zero would say: decide now when to sell some (perhaps in your 70s, to fund the slow-go years and avoid managing tenants at 85) or pass them to your children while they can use them. '
+      + 'Selling means Capital Gains Tax (18% / 24% on residential property); giving them away counts as a sale for CGT and is free of inheritance tax only after 7 years. Ask your accountant to model both.');
   }
 
   // ---------- always worth knowing ----------
