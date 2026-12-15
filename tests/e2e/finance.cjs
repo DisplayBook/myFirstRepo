@@ -106,6 +106,9 @@ async function main() {
         await f.locator('button.primary').click();
       }
       await alex.getByText('salary £65,000').waitFor();
+      // The State Pension age comes from the date of birth (current law, same for men and women).
+      await alex.getByText(/retires at 67 · State Pension at 67 and 11 months/).waitFor();
+      await alex.getByText(/State Pension at 68/).waitFor();
       await alex.locator('[data-person]', { hasText: 'Alex' }).click();
       await sheet(alex).locator('[name=bonus]').fill('5000');
       await sheet(alex).locator('[name=bonusPensionable]').check();

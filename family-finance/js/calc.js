@@ -1,7 +1,7 @@
 // Pure calculations for the Family Finance planner: no DOM, no storage.
 // Everything here is unit-tested (tests/unit/family-finance.test.js).
 
-import { RULES, personIncomeTax, rulesForYear, corporationTax } from './rules.js';
+import { RULES, personIncomeTax, rulesForYear, corporationTax, statePensionAge } from './rules.js';
 
 export const ACCOUNT_TYPES = {
   current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
@@ -339,7 +339,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const ppl = people.map((p) => {
     const age = ageOn(p.dob, now) ?? 40;
     const retireAge = num(a.retireAges?.[p.id]) || num(p.retireAge) || 67;
-    return { ...p, age0: age, retireAge, spa: num(p.spa) || 67, statePension: p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension) };
+    return { ...p, age0: age, retireAge, spa: num(p.spa) || statePensionAge(p.dob)?.age || 67, statePension: p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension) };
   });
   if (!ppl.length) return { years: [], people: [], summary: null };
 
