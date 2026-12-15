@@ -2,8 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge,
-} from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue } from './calc.js';
 import { stackedArea } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel } from './rules.js';
@@ -93,6 +92,7 @@ const FORMS = {
       { k: 'depreciation', label: 'Loses value each year (%)', type: 'pct', show: (r) => r.type === 'vehicle', hint: 'Leave blank for 15%, typical for a car a few years old. The value shown goes down from the date you enter it.' },
       { k: 'monthly', label: 'Paying in each month', type: 'money', show: (r) => !BELONGINGS.includes(r.type) },
       { k: 'growth', label: 'Expected growth or interest (% a year)', type: 'pct', show: (r) => !BELONGINGS.includes(r.type), hint: 'Leave blank to use 3% (or your default growth if lower).' },
+      { k: 'valueGrowth', label: 'Value grows (% a year)', type: 'pct', show: (r) => r.type === 'home', hint: 'Leave blank to use the property increase in Settings → Assumptions.' },
       { k: 'inRetirement', label: 'Count towards retirement', type: 'check', show: (r) => !BELONGINGS.includes(r.type), hint: 'Tick for long-term savings you’d use in retirement or for the bucket list. Leave unticked for everyday money and your emergency fund.' },
       { k: 'notes', label: 'Notes', type: 'textarea' },
     ]),
@@ -346,6 +346,19 @@ async function saveMeta(patch) {
 
 // ---------- shared pieces ----------
 
+// The year you've both retired on the saved plan, and a home or property's value then.
+const bothRetiredYear = () => {
+  const y0 = new Date().getFullYear();
+  const ppl = people();
+  if (!ppl.length) return null;
+  return Math.max(...ppl.map((p) => y0 + Math.max(0, Math.ceil((Number(p.retireAge) || 67) - (ageOn(p.dob) ?? 40)))));
+};
+const valueLater = (r, value) => {
+  const yr = bothRetiredYear();
+  if (!yr || !(Number(value) > 0)) return '';
+  const g = valueGrowth(r, assumptions());
+  return `≈ ${money(futureValue(value, g, yr - new Date().getFullYear()))} by ${yr} (${g}% a year)`;
+};
 const tile = (label, value, sub = '', cls = '') => `<div class="tile ${cls}"><span class="tl">${label}</span><b class="tv">${value}</b>${sub ? `<span class="ts">${sub}</span>` : ''}</div>`;
 const sectionHead = (title, kind, preset = {}) => `<div class="sec-head"><h2>${title}</h2>${kind ? `<button class="btn small" data-add="${kind}" data-preset='${esc(JSON.stringify(preset))}'>＋ Add</button>` : ''}</div>`;
 const empty = (text) => `<p class="empty">${text}</p>`;
@@ -404,7 +417,7 @@ function viewPersonal() {
     for (const r of list) (groups[r.owner || 'joint'] ||= []).push(r);
     return groups;
   };
-  const accRow = (a) => `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted">${esc(ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}${a.monthly ? ` · +${money(a.monthly)}/mo` : ''}</span></div><div class="rside"><b>${money(assetValue(a))}</b>${a.type === 'vehicle' && a.valuedOn && Math.round(assetValue(a)) !== Math.round(Number(a.balance) || 0) ? `<span class="muted">was ${money(a.balance)} on ${dateFmt(a.valuedOn)}</span>` : ''}${a.inRetirement && !BELONGINGS.includes(a.type) ? '<span class="badge">retirement</span>' : ''}</div></li>`;
+  const accRow = (a) => `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted">${esc(ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}${a.monthly ? ` · +${money(a.monthly)}/mo` : ''}</span></div><div class="rside"><b>${money(assetValue(a))}</b>${a.type === 'vehicle' && a.valuedOn && Math.round(assetValue(a)) !== Math.round(Number(a.balance) || 0) ? `<span class="muted">was ${money(a.balance)} on ${dateFmt(a.valuedOn)}</span>` : ''}${a.type === 'home' && valueLater(a, a.balance) ? `<span class="muted">${valueLater(a, a.balance)}</span>` : ''}${a.inRetirement && !BELONGINGS.includes(a.type) ? '<span class="badge">retirement</span>' : ''}</div></li>`;
   const penRow = (p) => `<li class="row" data-edit="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${esc(personName(p.owner))} · ${esc(PENSION_TYPES[p.type] || '')}${p.type !== 'db' ? ` · +${money(pensionMonthly(p, people()))}/mo` : ''}</span></div><div class="rside"><b>${p.type === 'db' ? `${money(p.dbIncome)}/yr` : money(p.value)}</b>${p.type === 'db' ? `<span class="muted">from ${esc(p.dbAge || 67)}</span>` : ''}</div></li>`;
   const debtRow = (d) => {
     const io = isInterestOnly(d);
@@ -471,7 +484,7 @@ function viewBusiness() {
     return `<article class="prop" data-edit="${p.id}">
       <header><h3>${esc(p.name)}</h3><span class="muted"><span class="own ${!p.heldBy || p.heldBy === 'joint' ? 'joint' : ''}">${esc(ownerLabel(p.heldBy || 'joint'))}</span>${p.tenant ? ` · Tenant: ${esc(p.tenant)}` : ''}</span></header>
       <div class="kv">
-        <span>Value</span><b>${money(m.value)}</b>
+        <span>Value</span><b>${money(m.value)}${valueLater(p, m.value) ? ` <small>${valueLater(p, m.value)}</small>` : ''}</b>
         <span>Mortgage</span><b>${money(m.debt)} <small>${p.mortgageRate ? `@ ${p.mortgageRate}%` : ''}</small></b>
         <span>Equity</span><b>${money(m.equity)} <small>LTV ${pctFmt(m.ltv, 0)}</small></b>
         <span>Rent</span><b>${money((Number(p.rent) || 0) + (Number(p.otherIncome) || 0))}<small>/mo${p.otherIncome ? ' incl. other' : ''} · gross yield ${pctFmt(m.grossYield)}</small></b>
@@ -759,6 +772,7 @@ function renderAssets(proj, a, { pts, markers, val }) {
   host.innerHTML = `<div class="tiles">
       ${cols.map(([l, o]) => tile(l === 'Now' ? 'Net worth now' : `Net worth ${l === 'End of the plan' ? 'at the end of the plan' : 'when you’ve both retired'}`, money(pick(o).total), `${o.year} (${agesIn(o.year)}) · personal ${money(pick(o).personal)} · business ${money(pick(o).business)}`)).join('')}
     </div>
+    ${valuesCard(proj, a)}
     <section class="card assets-card">
       <h2>Everything you own</h2>
       <p class="muted small">Personal and business, as the plan goes on${real ? ', in today’s money' : ''}: pensions and savings as in the projection (after what you spend), your home and rental properties rising ${a.propertyGrowth ?? 3}% a year, cars losing value, mortgages and debts paid down.</p>
@@ -801,6 +815,34 @@ function renderAssets(proj, a, { pts, markers, val }) {
       markers, fmt: (v) => money(v), fmtShort: moneyShort, title: 'Projected property values by year', ageRows,
     });
   }
+}
+
+// Your home and each rental property: what they're worth now, when you've both retired
+// and at the end of the plan, at their growth rate (actual prices, not today's money).
+function valuesCard(proj, a) {
+  const items = [
+    ...state.records.filter((r) => r.kind === 'account' && r.type === 'home').map((r) => ({ r, name: r.name || 'Home', kind: 'Home', value: Number(r.balance) || 0 })),
+    ...ofKind('property').map((r) => ({ r, name: r.name || 'Property', kind: 'Rental', value: Number(r.value) || 0 })),
+  ].filter((x) => x.value > 0);
+  if (!items.length) return '';
+  const y0 = proj.years[0].year;
+  const A = proj.summary.assets;
+  const cols = [['Now', A.now.year], ['When you’ve both retired', A.atRetire.year], ['End of the plan', A.atEnd.year]];
+  const defl = (yr) => proj.years.find((y) => y.year === yr)?.deflate || 1;
+  const cell = (v, yr) => `${money(v)}${state.realMoney && yr > y0 ? `<small class="muted note">${money(v / defl(yr))} in today’s money</small>` : ''}`;
+  const rowsFor = (list) => list.map((x) => {
+    const g = valueGrowth(x.r, a);
+    return `<tr><td>${esc(x.name)}<small class="muted note">${x.kind} · ${g}% a year${(x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== undefined && (x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== '' ? ' (its own rate)' : ''}</small></td>${cols.map(([, yr]) => `<td>${cell(futureValue(x.value, g, yr - y0), yr)}</td>`).join('')}</tr>`;
+  }).join('');
+  const total = (yr) => items.reduce((t, x) => t + futureValue(x.value, valueGrowth(x.r, a), yr - y0), 0);
+  return `<section class="card values-card">
+    <h2>Home &amp; property values</h2>
+    <p class="muted small">Actual prices, rising ${a.propertyGrowth ?? 3}% a year (Settings → Assumptions, or the “Property values rise” slider in your plan), unless a home or property has its own rate.${state.realMoney ? ` Under each: the same in today’s money, after ${a.inflation}% inflation.` : ''}</p>
+    <div class="assets-wrap"><table class="tbl assets-tbl"><thead><tr><th></th>${cols.map(([l, yr]) => `<th>${l}<br><small class="muted">${yr}</small></th>`).join('')}</tr></thead><tbody>
+      ${rowsFor(items)}
+      ${items.length > 1 ? `<tr class="sum"><td><b>Total</b></td>${cols.map(([, yr]) => `<td>${cell(total(yr), yr)}</td>`).join('')}</tr>` : ''}
+    </tbody></table></div>
+  </section>`;
 }
 
 // The property business over time: what it's worth, the mortgages left and the cash
@@ -1573,6 +1615,8 @@ function start() {
   if (!s.household) { route(); return; }
   store = backend(s.kind === 'cloud' ? 'cloud' : 'local');
   stopListening = store.open(s.household, (data) => {
+    // Assumptions changed on the other device: start the plan sliders from them again.
+    if (state.meta?.assumptions && JSON.stringify(data.meta?.assumptions || {}) !== JSON.stringify(state.meta.assumptions)) state.whatIf = null;
     state.meta = data.meta;
     state.records = data.records;
     state.member = data.member !== false;

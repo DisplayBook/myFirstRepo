@@ -43,10 +43,10 @@ async function main() {
   const results = [];
   const errors = [];
   const check = async (name, fn) => {
-    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n').slice(0, 8).join(' | ')]); }
+    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n').slice(0, 8).join(' | ') + (process.env.VERBOSE ? ' @ ' + (e.stack.match(/finance\.cjs:\d+/g) || []).join(',') : '')]); }
   };
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
-  const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); };
+  const shot = async (page, name) => { if (SHOTS) { await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); await page.waitForTimeout(400); } }; // a full-page shot resizes the window, which redraws the charts
 
   async function device(name, opts) {
     const context = await browser.newContext({ ...opts, bypassCSP: true });
@@ -121,6 +121,8 @@ async function main() {
       await add(alex, 'account', { name: 'Easy access saver', type: 'savings', balance: 25000, monthly: 300 });
       await add(alex, 'account', { name: 'Stocks ISA', type: 'ss_isa', balance: 40000, monthly: 500, growth: 5 });
       await add(alex, 'account', { name: 'Our home', type: 'home', owner: 'joint', balance: 450000 });
+      // The home shows what it will be worth when you've both retired, at the property increase in Settings.
+      await alex.locator('.row', { hasText: 'Our home' }).locator('.rside', { hasText: /≈ £[\d,]+ by 20\d\d \(3% a year\)/ }).waitFor();
       // A car: "count towards retirement" unticks itself and the field is hidden.
       await alex.locator('[data-add="account"]').click();
       await sheet(alex).locator('[name=type]').selectOption('vehicle');
@@ -280,6 +282,11 @@ async function main() {
       await alex.locator('.assets-tbl tr', { hasText: 'Personal total' }).waitFor();
       await alex.locator('.assets-tbl tr', { hasText: 'Business total' }).waitFor();
       await alex.locator('.tile', { hasText: 'Net worth when you’ve both retired' }).waitFor();
+      const homeRow = alex.locator('.values-card tr', { hasText: 'Our home' });
+      await homeRow.waitFor();
+      const homeCells = await homeRow.locator('td').allTextContents();
+      const amt = (t) => Number((t.match(/£([\d,]+)/) || [])[1].replace(/,/g, ''));
+      if (!(amt(homeCells[2]) > amt(homeCells[1]) && amt(homeCells[3]) > amt(homeCells[2]))) throw new Error(`home value should rise: ${homeCells.join(' | ')}`);
       await shot(alex, 'retirement-assets');
       const propCard = alex.locator('.prop-card');
       await propCard.locator('h2', { hasText: 'Your property business' }).waitFor();
@@ -291,8 +298,11 @@ async function main() {
       if ((await endTile.textContent()) === endBefore) throw new Error('property growth should change what the properties are worth');
       await alex.locator('input[data-w=propertyGrowth]').fill('3');
       await alex.locator('input[data-w=propertyGrowth]').locator('xpath=..').locator('output', { hasText: /^3%$/ }).waitFor();
-      await alex.waitForTimeout(300);
-      await alex.locator('.prop-card h2').scrollIntoViewIfNeeded();
+      // The card is redrawn as the slider settles: retry the scroll until it holds still.
+      for (let i = 0; i < 5; i += 1) {
+        await alex.waitForTimeout(300);
+        try { await alex.locator('.prop-card h2').scrollIntoViewIfNeeded({ timeout: 2000 }); break; } catch (e) { if (i === 4) throw e; }
+      }
       await shot(alex, 'retirement-property');
       await alex.locator('[data-rtab=overview]').click();
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
