@@ -47,6 +47,7 @@ async function main() {
   };
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
   const shot = async (page, name) => { if (SHOTS) { await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); await page.waitForTimeout(400); } }; // a full-page shot resizes the window, which redraws the charts
+  const openPlanGroups = (page) => page.$$eval('details.plan-group:not([open]) > summary', (ss) => ss.forEach((x) => x.click()));
 
   async function device(name, opts) {
     const context = await browser.newContext({ ...opts, bypassCSP: true });
@@ -231,6 +232,10 @@ async function main() {
       const later = await potTile.textContent();
       const toNum = (s) => Number(s.replace(/[^\d]/g, ''));
       assert.ok(toNum(later) !== toNum(before), `${before} -> ${later}`);
+      // The plan's sections fold away and show a one-line summary.
+      await alex.locator('.gsum[data-gsum=grow]', { hasText: '% growth' }).waitFor();
+      if (await alex.locator('input[data-w=growthOverride]').isVisible()) throw new Error('Saving & growth should start folded');
+      await openPlanGroups(alex);
       await alex.locator('input[data-w=growthOverride]').fill('7');
       const higher = await potTile.textContent();
       assert.ok(toNum(higher) > toNum(later), `${later} -> ${higher}`);
@@ -436,13 +441,15 @@ async function main() {
       await card.locator(':scope > .legend span', { hasText: 'Rental income (owned personally)' }).waitFor();
       // How much to take from the company: as needed (default), all, or a set amount.
       await alex.locator('input[name=co-mode][value=needed]:checked').waitFor({ state: 'attached' });
+      await openPlanGroups(alex);
       await alex.locator('.seg label', { hasText: 'Set amount' }).click();
       const slider = alex.locator('input[data-w=companyDraw]');
       await slider.waitFor();
       await slider.fill('0');
       await slider.locator('xpath=..').locator('output', { hasText: '£0' }).waitFor();
       if (await card.locator(':scope > .legend span', { hasText: 'Company rental income' }).count()) throw new Error('taking nothing from the company should remove company income');
-      await card.locator('p', { hasText: 'Not taken from the company' }).waitFor();
+      await card.locator('p', { hasText: 'is still in the company at the end' }).waitFor();
+      await alex.locator('#retire-results > .card .legend span', { hasText: 'Cash kept in the company' }).waitFor();
       await alex.locator('.seg label', { hasText: /^All$/ }).click();
       await card.locator(':scope > .legend span', { hasText: 'Company rental income – taxed as dividends' }).waitFor();
       await alex.locator('.tile', { hasText: 'to spend' }).first().waitFor();

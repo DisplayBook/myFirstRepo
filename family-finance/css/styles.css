@@ -240,10 +240,19 @@ h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
 .plan-person { background: var(--bg); border-radius: 12px; padding: .7rem .9rem .3rem; }
 .plan-person h3 { margin: 0 0 .3rem; display: flex; align-items: center; gap: .45rem; }
 .plan-person h3 small { margin-left: auto; }
-.plan-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .75rem; }
-.plan-group { border: 1px solid var(--line); border-radius: 12px; padding: .5rem .9rem .7rem; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: .5rem; }
-.plan-group legend { font-weight: 700; font-size: .95rem; padding: 0 .3rem; }
+.plan-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .6rem; align-items: start; }
+.plan-group { border: 1px solid var(--line); border-radius: 12px; margin: 0; min-width: 0; }
+.plan-group > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: .5rem; padding: .65rem .9rem; }
+.plan-group > summary::-webkit-details-marker { display: none; }
+.plan-group > summary b { font-size: .95rem; }
+.plan-group > summary .gsum { margin-left: auto; color: var(--muted); font-size: .85rem; text-align: right; }
+.plan-group > summary::after { content: '▸'; color: var(--muted); transition: transform .15s; }
+.plan-group[open] > summary::after { transform: rotate(90deg); }
+.plan-group[open] > summary .gsum { display: none; }
+.plan-group .gbody { display: flex; flex-direction: column; gap: .5rem; padding: 0 .9rem .8rem; }
 .plan-group .field { margin: 0; }
+.retire-head { flex-wrap: wrap; }
+.retire-head .money-mode { margin: 0 0 1rem; }
 .plan-foot { margin-top: .8rem; padding-top: .6rem; border-top: 1px solid var(--line); }
 .chart .rowname { font-weight: 600; }
 .chart .tick.s1.age, .chart .rowname.s1 { fill: var(--s1); }
@@ -334,7 +343,6 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 /* Retirement: actual prices vs today's money. */
 .money-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
 .money-mode .seg { margin: 0; }
-.money-mode .money-hint { flex: 1 1 260px; }
 
 /* Income in retirement by source. */
 :root { --inc-state: #3b82f6; --inc-db: #93c5fd; --inc-pension: #1e3a8a; --inc-savings: #10b981; --inc-rentals: #e2a72e; --inc-loan: #c4b5fd; --inc-dividends: #7c5cd6; --inc-tax: #ef6b5b; }
