@@ -138,6 +138,26 @@ export function inheritanceTax({ estate = 0, pensions = 0, home = 0, couple = tr
   return { total, threshold, tax, fromPensions: tax - taxWithout, withPensions };
 }
 
+/**
+ * Personal tax on dividends, taken on top of `otherIncome` (dividends are the top
+ * slice): the unused personal allowance, then the £500 dividend allowance, then
+ * dividend rates by band.
+ */
+export function dividendTax(dividends, otherIncome = 0, r = RULES) {
+  const div = Math.max(0, num(dividends));
+  const other = Math.max(0, num(otherIncome));
+  const pa = personalAllowance(other + div, r);
+  const basicTop = pa + r.basicBand;
+  const d = r.dividendRates;
+  let from = Math.max(other, pa); // dividends covered by the personal allowance are tax-free
+  const to = other + div;
+  from = Math.min(to, from + d.allowance); // the dividend allowance (still uses up the band)
+  const bands = [[0, basicTop, d.basic], [basicTop, r.additionalRateStart, d.higher], [r.additionalRateStart, Infinity, d.additional]];
+  let tax = 0;
+  for (const [lo, hi, rate] of bands) tax += Math.max(0, Math.min(to, hi) - Math.max(from, lo)) * rate;
+  return tax;
+}
+
 /** Corporation tax on a year's profit (small profits rate, marginal relief, main rate). */
 export function corporationTax(profit, r = RULES) {
   const p = Math.max(0, num(profit));

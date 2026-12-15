@@ -6,7 +6,7 @@
 // This is guidance to help you plan and ask the right questions. It is not regulated
 // financial advice: check big decisions with an adviser or accountant.
 
-import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax } from './rules.js';
+import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax, dividendTax } from './rules.js';
 import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount } from './calc.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -43,8 +43,11 @@ export function propertyShares(people, properties) {
  * `retired`: work the tax out as it would be in retirement (other income = State
  * Pension, 2027 property rates); otherwise on today's salaries.
  * Properties held personally: the extra income tax each owner pays on their share.
- * Properties in a company: corporation tax, then dividend tax at the basic rate
- * (in retirement) or each owner's current rate.
+ * Properties in a limited company: business tax (corporation tax on the company's
+ * profit after mortgage interest). Today the money stays in the company, so that is
+ * all. In retirement (`retired`) it is drawn as income, so it is also taxed at
+ * personal rates: paid out as dividends, shared equally, on top of each person's
+ * State Pension and rental profit.
  * Returns { cashFlow, tax, net, rows: [{id, name, heldBy, cashFlow, tax, net}] }.
  */
 export function businessIncome(people, records, { retired = true, now = new Date() } = {}) {
@@ -60,15 +63,24 @@ export function businessIncome(people, records, { retired = true, now = new Date
   }
   const companyProfit = shares.company;
   const ct = corporationTax(companyProfit);
-  const divRate = retired ? RULES.dividendRates.basic : (people.some((p) => num(p.salary) + num(p.bonus) > RULES.higherRateStart) ? RULES.dividendRates.higher : RULES.dividendRates.basic);
+  // In retirement the company's cash after corporation tax is drawn as dividends.
+  const companyCash = props.filter((x) => x.heldBy === 'company').reduce((t, x) => {
+    const share = companyProfit > 0 ? Math.max(0, propertyMetrics(x).income - propertyMetrics(x).expenses - mortgageInterest(x)) / companyProfit : 0;
+    return t + Math.max(0, propertyMetrics(x).net - ct * share);
+  }, 0);
+  let divTax = 0;
+  if (retired && companyCash > 0 && people.length) {
+    for (const p of people) divTax += dividendTax(companyCash / people.length, baseIncome(p) + Math.max(0, shares.byPerson[p.id].profit));
+  }
   const rows = props.map((prop) => {
     const m = propertyMetrics(prop);
     const profit = m.income - m.expenses;
     let tax = 0;
     if (prop.heldBy === 'company') {
       const share = companyProfit > 0 ? Math.max(0, profit - mortgageInterest(prop)) / companyProfit : 0;
-      const afterCt = Math.max(0, m.net - ct * share);
-      tax = ct * share + afterCt * divRate;
+      tax = ct * share;
+      const cash = Math.max(0, m.net - tax);
+      if (companyCash > 0) tax += divTax * (cash / companyCash);
     } else {
       const owners = people.some((p) => p.id === prop.heldBy) ? [prop.heldBy] : people.map((p) => p.id);
       for (const id of owners) {

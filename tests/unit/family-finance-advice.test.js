@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { incomeTax, annualAllowance, inheritanceTax, personalAllowance, marginalRate } from '../../family-finance/js/rules.js';
+import { incomeTax, annualAllowance, inheritanceTax, personalAllowance, marginalRate, dividendTax } from '../../family-finance/js/rules.js';
 import { advise, propertyShares } from '../../family-finance/js/advice.js';
 import { maxSpend, earliestRetirement, project } from '../../family-finance/js/calc.js';
 
@@ -141,7 +141,7 @@ test('business accounts and the director\'s loan: business net assets and person
   assert.equal(ps.netWorth + t.netAssets, 150000);
 });
 
-test('rental income after tax: personally owned (income tax) and company (corporation + dividend tax)', () => {
+test('rental income after tax: personally owned (income tax) and limited company (corporation tax; personal dividend tax when drawn in retirement)', () => {
   const people = [{ id: 'a', name: 'A', salary: 30000, statePension: 12548 }, { id: 'b', name: 'B', salary: 0, statePension: 12548 }];
   const flat = { kind: 'property', id: 'p1', name: 'Flat', heldBy: 'a', value: 200000, rent: 1000, voidPct: 0, mgmtPct: 0 };
   const now = businessIncome(people, [flat], { retired: false, now: NOW });
@@ -150,7 +150,17 @@ test('rental income after tax: personally owned (income tax) and company (corpor
   const later = businessIncome(people, [flat], { retired: true, now: NOW });
   near(later.tax, (12548 + 12000 - 12570) * 0.22 - (12548 - 12570 > 0 ? 0 : 0), 2); // 22% from April 2027, allowance mostly used by the State Pension
   const co = businessIncome(people, [{ ...flat, heldBy: 'company' }], { retired: true, now: NOW });
-  near(co.tax, 12000 * 0.19 + 12000 * 0.81 * 0.1075, 1);
+  // Drawn in retirement: corporation tax, then £4,860 of dividends each on top of the State Pension:
+  // £22 of personal allowance left, then the £500 allowance, the rest at 10.75%.
+  near(co.tax, 12000 * 0.19 + 2 * (4860 - 22 - 500) * 0.1075, 1);
+  // Left in the company (today): business tax only, no personal tax.
+  const coNow = businessIncome(people, [{ ...flat, heldBy: 'company' }], { retired: false, now: NOW });
+  near(coNow.tax, 12000 * 0.19, 1);
+  near(coNow.net, 12000 * 0.81, 1);
+  // Dividend tax by band.
+  near(dividendTax(10000, 0), 0); // within the personal allowance
+  near(dividendTax(20000, 0), (20000 - 12570 - 500) * 0.1075);
+  near(dividendTax(10000, 60000), (10000 - 500) * 0.3575);
   assert.equal(corporationTax(50000), 9500);
   assert.equal(corporationTax(250000), 62500);
   near(corporationTax(100000), 25000 - 2250);
