@@ -462,7 +462,7 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   const keptReal = (s.companyKeptAtEnd || 0) / (lastY?.deflate || 1);
   if (keptReal > 25000) {
     add('consider', 'Property business', 'company-kept', `${money(keptReal)} would be left in the company`,
-      `On this plan you take ${money(num(assumptions.companyDraw))} a year from the company, so about ${money(keptReal)} (today's money) builds up in it by the end of the plan. `
+      `${assumptions.companyMode === 'fixed' || (assumptions.companyMode === undefined && assumptions.companyDraw !== undefined && assumptions.companyDraw !== null && assumptions.companyDraw !== '') ? `On this plan you take ${money(num(assumptions.companyDraw))} a year from the company` : 'On this plan you take from the company only what your spending needs'}, so about ${money(keptReal)} (today's money) is still in it at the end of the plan. `
       + 'Money left in a property company counts towards your estate for inheritance tax (letting businesses usually don\'t get Business Relief), and taking it out later as dividends is taxed then. '
       + 'In the spirit of Die with Zero, think about drawing more of it while you can enjoy it, giving some to the children (dividends paid to them as shareholders can use their own allowances), or talk to your accountant about how best to extract it.');
   }

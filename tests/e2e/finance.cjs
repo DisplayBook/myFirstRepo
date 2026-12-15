@@ -261,7 +261,7 @@ async function main() {
       await alex.locator('select[data-w=lumpUse]').selectOption('debts');
       await alex.locator('.tile', { hasText: /tax-free cash at 62 pays off debts/ }).first().waitFor();
       // Rent increases change the retirement income.
-      const netTile = alex.locator('.tile', { hasText: 'Net income in retirement' }).locator('.ts');
+      const netTile = alex.locator('.tile', { hasText: 'Your first year both retired' }).locator('.ts');
       await alex.locator('input[data-w=rentGrowth]').fill('0');
       const rentBefore = await alex.locator('.tax-summary .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
       await alex.locator('input[data-w=rentGrowth]').fill('6');
@@ -317,7 +317,7 @@ async function main() {
       await alex.locator('#chart .tip').waitFor();
       await shot(alex, 'retirement');
       // Net income after tax and the tax calculator.
-      await alex.locator('.tile', { hasText: 'Net income in retirement' }).waitFor();
+      await alex.locator('.tile', { hasText: 'Your first year both retired' }).waitFor();
       await alex.locator('[data-rtab=tax]').click();
       await shot(alex, 'retirement-tax-tab');
       const card = alex.locator('.tax-card');
@@ -434,14 +434,20 @@ async function main() {
       await card.locator('#income-chart svg rect.bar').first().waitFor();
       await card.locator(':scope > .legend span', { hasText: 'Company rental income – taxed as dividends' }).waitFor();
       await card.locator(':scope > .legend span', { hasText: 'Rental income (owned personally)' }).waitFor();
+      // How much to take from the company: as needed (default), all, or a set amount.
+      await alex.locator('input[name=co-mode][value=needed]:checked').waitFor({ state: 'attached' });
+      await alex.locator('.seg label', { hasText: 'Set amount' }).click();
       const slider = alex.locator('input[data-w=companyDraw]');
-      await slider.locator('xpath=..').locator('output', { hasText: /^All$/ }).waitFor();
+      await slider.waitFor();
       await slider.fill('0');
       await slider.locator('xpath=..').locator('output', { hasText: '£0' }).waitFor();
-      if (await card.locator(':scope > .legend span', { hasText: 'Company rental income – taxed as dividends' }).count()) throw new Error('taking nothing from the company should remove dividends');
+      if (await card.locator(':scope > .legend span', { hasText: 'Company rental income' }).count()) throw new Error('taking nothing from the company should remove company income');
       await card.locator('p', { hasText: 'Not taken from the company' }).waitFor();
-      await slider.fill(await slider.getAttribute('max'));
+      await alex.locator('.seg label', { hasText: /^All$/ }).click();
       await card.locator(':scope > .legend span', { hasText: 'Company rental income – taxed as dividends' }).waitFor();
+      await alex.locator('.tile', { hasText: 'to spend' }).first().waitFor();
+      await alex.locator('.seg label', { hasText: 'As needed' }).click();
+      await card.locator(':scope > .legend span', { hasText: 'Company rental income – tax-free' }).waitFor();
       await card.locator('#income-chart svg').hover({ position: { x: 400, y: 120 } });
       await card.locator('.tip', { hasText: 'Before tax' }).waitFor();
       await shot(alex, 'retirement-income');
