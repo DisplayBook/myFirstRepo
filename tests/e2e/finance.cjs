@@ -139,12 +139,17 @@ async function main() {
       assert.equal(await sheet(alex).locator('[data-k=value]').isHidden(), true, 'pot value hidden for DB pensions');
       await sheet(alex).locator('button[type=submit]').click();
       await add(alex, 'liability', { name: 'Home mortgage', lender: 'Nationwide', balance: 180000, rate: 4.2, payment: 1100, dealEnd: '2027-02-28' });
+      await add(alex, 'liability', { name: 'Old flat loan', repayType: 'interest', lender: 'Halifax', balance: 50000, rate: 4.8, endDate: '2034-05-01', repayFrom: 'savings' });
+      await alex.locator('.row', { hasText: 'Old flat loan' }).getByText('Interest-only mortgage').waitFor();
+      await alex.locator('.row', { hasText: 'Old flat loan' }).getByText(/£50,000 due (1 May|May 1,) 2034/).waitFor();
+      await alex.locator('.row', { hasText: 'Old flat loan' }).getByText(/£200\/mo \(est\.\)/).waitFor();
+      await alex.locator('.row', { hasText: 'Home mortgage' }).getByText('Repayment mortgage').waitFor();
       await add(alex, 'policy', { type: 'car', provider: 'Admiral', premium: 620, renewal: '2027-01-10' });
       await alex.getByText('Work pension').waitFor();
       await alex.getByText('+£583/mo').waitFor(); // 10% of £65,000 salary + £5,000 pensionable bonus
       await alex.getByText('Net worth').waitFor();
       const nw = await alex.locator('.tile', { hasText: 'Net worth' }).locator('.tv').textContent();
-      assert.equal(nw, '£530,000'); // 25k + 40k + 450k + 15k car + 180k - 180k (before the DLA is added)
+      assert.equal(nw, '£480,000'); // 25k + 40k + 450k + 15k car + 180k - 180k mortgage - 50k interest-only loan (before the DLA is added)
       const hc = await alex.locator('.tile', { hasText: 'Home & cars' }).locator('.tv').textContent();
       assert.equal(hc, '£465,000');
       await shot(alex, 'personal');

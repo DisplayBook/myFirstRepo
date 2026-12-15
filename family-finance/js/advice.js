@@ -7,7 +7,7 @@
 // financial advice: check big decisions with an adviser or accountant.
 
 import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax, dividendTax } from './rules.js';
-import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount } from './calc.js';
+import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount, isInterestOnly, debtPayment, debtBalanceOn } from './calc.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const pct = (v) => num(v) / 100;
@@ -239,7 +239,11 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   // At the end of the plan: what isn't part of the retirement money (home, other assets
   // and the business, less debts, kept at today's values) plus what the plan has left.
   const retirementSavingsNow = records.filter((x) => x.kind === 'account' && x.inRetirement && !['home', 'vehicle', 'dla'].includes(x.type)).reduce((t, x) => t + num(x.balance), 0);
-  const keptAssets = Math.max(0, estateNow - retirementSavingsNow - ps.vehicles);
+  // Debts paid off by then (repayment mortgages and loans, and interest-only mortgages
+  // repaid from savings, which the plan has already paid) no longer reduce the estate.
+  const endDate = new Date(`${last.year}-06-01T00:00:00`);
+  const debtsAtEnd = records.filter((x) => x.kind === 'liability').reduce((t, d) => t + (isInterestOnly(d) && (d.repayFrom || 'savings') !== 'savings' ? num(d.balance) : debtBalanceOn(d, endDate, now)), 0);
+  const keptAssets = Math.max(0, estateNow - retirementSavingsNow - ps.vehicles + ps.debt - debtsAtEnd);
   const leftPensions = s.leftPensionsAtEnd;
   const leftSavings = s.leftAtEnd - leftPensions;
   const ihtEnd = inheritanceTax({ estate: keptAssets + leftSavings, pensions: leftPensions, home: ps.home, couple: people.length > 1, date: new Date(`${last.year}-06-01T00:00:00`) });
@@ -352,6 +356,30 @@ export function advise({ people, records, assumptions, now = new Date(), money }
     add('consider', 'Die with Zero', 'biz-exit', `Plan what happens to ${money(biz.equity)} of property equity`,
       'Equity in rental properties is money you can only spend by selling, remortgaging or handing them on. Die with Zero would say: decide now when to sell some (perhaps in your 70s, to fund the slow-go years and avoid managing tenants at 85) or pass them to your children while they can use them. '
       + 'Selling means Capital Gains Tax (18% / 24% on residential property); giving them away counts as a sale for CGT and is free of inheritance tax only after 7 years. Ask your accountant to model both.');
+  }
+
+  // ---------- mortgages & debts ----------
+  const lastRetire = Math.max(...proj.people.map((p) => now.getFullYear() + Math.max(0, Math.ceil(p.retireAge - p.age0))));
+  for (const d of records.filter((x) => x.kind === 'liability' && num(x.balance) > 0)) {
+    const name = d.name || 'Your mortgage';
+    const endYear = d.endDate ? Number(String(d.endDate).slice(0, 4)) : null;
+    if (isInterestOnly(d)) {
+      const from = d.repayFrom || 'savings';
+      if (!endYear) {
+        add('act', 'Mortgage', `io-noend-${d.id}`, `${name}: add the end of the interest-only term`,
+          `On an interest-only mortgage the whole ${money(num(d.balance))} is due when the term ends. Add the end date so the plan can show how it will be repaid.`);
+      } else if (from === 'savings') {
+        add(endYear >= lastRetire ? 'act' : 'consider', 'Mortgage', `io-${d.id}`, `${name}: ${money(num(d.balance))} due in ${endYear}`,
+          `It's interest only (${money(debtPayment(d, now))} a month), so the whole balance is due in ${endYear}. The plan pays it from your savings and pensions that year${endYear >= lastRetire ? ', after you have retired' : ''}. `
+          + 'Ways to soften it: overpay while you are working (most lenders allow 10% a year without a charge), switch part of it to repayment at the next deal, or use tax-free cash from a pension (up to 25%). Paying a 4–5% mortgage off is a guaranteed return; compare it with what your savings earn after tax.');
+      } else {
+        add('info', 'Mortgage', `io-${d.id}`, `${name}: ${money(num(d.balance))} due in ${endYear}, repaid ${from === 'sell' ? 'by selling or downsizing' : 'another way'}`,
+          `It's interest only, so the whole balance is due in ${endYear}. You plan to repay it ${from === 'sell' ? 'by selling or downsizing the home, so plan where you will live and allow for moving costs and Stamp Duty' : 'from money not in the app (such as an endowment); check every year that it is on track to cover it'}. The retirement plan doesn't pay it from your savings.`);
+      }
+    } else if (endYear && endYear > lastRetire && debtPayment(d, now) > 0) {
+      add('consider', 'Mortgage', `debt-late-${d.id}`, `${name}: payments carry on ${endYear - lastRetire} year${endYear - lastRetire > 1 ? 's' : ''} into retirement`,
+        `${money(debtPayment(d, now))} a month runs until ${endYear}, after you have both retired. The plan pays it on top of your spending. Overpaying while you still earn, or using some tax-free pension cash when you retire, would free that money for the active years.`);
+    }
   }
 
   // ---------- always worth knowing ----------

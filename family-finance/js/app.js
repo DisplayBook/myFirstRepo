@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment,
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment,
 } from './calc.js';
 import { stackedArea } from './chart.js';
 import { advise, businessIncome } from './advice.js';
@@ -125,11 +125,13 @@ const FORMS = {
       { k: 'type', label: 'Type', type: 'select', options: Object.entries(LIABILITY_TYPES) },
       { k: 'owner', label: 'Owed by', type: 'select', options: ownerOptions() },
       { k: 'lender', label: 'Lender' },
+      { k: 'repayType', label: 'Repayment type', type: 'select', options: [['repayment', 'Repayment (capital and interest)'], ['interest', 'Interest only']], show: (r) => r.type === 'mortgage', hint: 'Repayment: the balance goes down each month and is cleared by the end of the term. Interest only: you pay just the interest and owe the whole amount at the end.' },
       { k: 'balance', label: 'Amount outstanding', type: 'money' },
       { k: 'rate', label: 'Interest rate (%)', type: 'pct' },
-      { k: 'payment', label: 'Monthly payment', type: 'money' },
+      { k: 'payment', label: 'Monthly payment', type: 'money', hint: 'Leave blank to work it out from the balance, rate and end date.' },
       { k: 'dealEnd', label: 'Fixed rate / deal ends (renewal date)', type: 'date' },
-      { k: 'endDate', label: 'Paid off by', type: 'date' },
+      { k: 'endDate', label: 'Mortgage term ends / paid off by', type: 'date', hint: 'For interest only, the whole balance is due on this date.' },
+      { k: 'repayFrom', label: 'How you will repay the balance', type: 'select', options: [['savings', 'From savings and pensions (counted in the retirement plan)'], ['sell', 'By selling or downsizing the home'], ['other', 'Something else (an endowment, investment or inheritance not in the app)']], show: (r) => r.type === 'mortgage' && r.repayType === 'interest' },
       { k: 'notes', label: 'Notes', type: 'textarea' },
     ],
   },
@@ -203,7 +205,7 @@ const FORMS = {
 const DEFAULTS = {
   account: () => ({ type: 'savings', owner: people()[0]?.id || 'joint', inRetirement: true }),
   pension: () => ({ type: 'workplace', owner: people()[0]?.id, contribMode: 'percent' }),
-  liability: () => ({ type: 'mortgage', owner: 'joint' }),
+  liability: () => ({ type: 'mortgage', owner: 'joint', repayType: 'repayment', repayFrom: 'savings' }),
   policy: () => ({ scope: 'personal', type: 'home', frequency: 'annual' }),
   property: () => ({ heldBy: 'joint', mortgageType: 'interest', voidPct: 4, mgmtPct: 10 }),
   bucket: () => ({ who: 'joint', priority: 'want', year: new Date().getFullYear() + 2 }),
@@ -403,7 +405,13 @@ function viewPersonal() {
   };
   const accRow = (a) => `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted">${esc(ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}${a.monthly ? ` · +${money(a.monthly)}/mo` : ''}</span></div><div class="rside"><b>${money(assetValue(a))}</b>${a.type === 'vehicle' && a.valuedOn && Math.round(assetValue(a)) !== Math.round(Number(a.balance) || 0) ? `<span class="muted">was ${money(a.balance)} on ${dateFmt(a.valuedOn)}</span>` : ''}${a.inRetirement && !BELONGINGS.includes(a.type) ? '<span class="badge">retirement</span>' : ''}</div></li>`;
   const penRow = (p) => `<li class="row" data-edit="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${esc(personName(p.owner))} · ${esc(PENSION_TYPES[p.type] || '')}${p.type !== 'db' ? ` · +${money(pensionMonthly(p, people()))}/mo` : ''}</span></div><div class="rside"><b>${p.type === 'db' ? `${money(p.dbIncome)}/yr` : money(p.value)}</b>${p.type === 'db' ? `<span class="muted">from ${esc(p.dbAge || 67)}</span>` : ''}</div></li>`;
-  const debtRow = (d) => `<li class="row" data-edit="${d.id}"><div class="rmain"><b>${esc(d.name)}</b><span class="muted"><span class="own ${d.owner === 'joint' || !d.owner ? 'joint' : ''}">${esc(ownerLabel(d.owner))}</span> · ${esc(LIABILITY_TYPES[d.type] || '')}${d.lender ? ` · ${esc(d.lender)}` : ''}${d.rate ? ` · ${d.rate}%` : ''}${d.payment ? ` · ${money(d.payment)}/mo` : ''}</span></div><div class="rside"><b>${money(d.balance)}</b>${d.dealEnd ? `<span class="muted">deal ends ${dateFmt(d.dealEnd)}</span>` : ''}</div></li>`;
+  const debtRow = (d) => {
+    const io = isInterestOnly(d);
+    const kind = d.type === 'mortgage' ? (io ? 'Interest-only mortgage' : 'Repayment mortgage') : LIABILITY_TYPES[d.type] || '';
+    const pay = debtPayment(d);
+    const end = d.endDate ? (io ? `${money(d.balance)} due ${dateFmt(d.endDate)}` : `paid off ${dateFmt(d.endDate)}`) : '';
+    return `<li class="row" data-edit="${d.id}"><div class="rmain"><b>${esc(d.name)}</b><span class="muted"><span class="own ${d.owner === 'joint' || !d.owner ? 'joint' : ''}">${esc(ownerLabel(d.owner))}</span> · ${esc(kind)}${d.lender ? ` · ${esc(d.lender)}` : ''}${d.rate ? ` · ${d.rate}%` : ''}${pay ? ` · ${money(pay)}/mo${d.payment ? '' : ' (est.)'}` : ''}</span></div><div class="rside"><b>${money(d.balance)}</b>${end ? `<span class="muted">${end}</span>` : ''}${d.dealEnd ? `<span class="muted">deal ends ${dateFmt(d.dealEnd)}</span>` : ''}</div></li>`;
+  };
   const groups = byOwner(accounts);
   const order = [...people().map((p) => p.id), 'joint'].filter((k) => groups[k]);
   return `<h1>Personal</h1>
@@ -568,6 +576,7 @@ function viewRetire() {
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
       <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85). State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
       <li>Bucket-list items with a year are paid that year the same way.</li>
+      <li>Mortgages and loans: payments still running once you have both retired are paid on top of your spending (repayment mortgages until the end of the term; interest-only mortgages pay just the interest). An interest-only mortgage you plan to repay from savings is paid off in one go in its end year, from savings and pensions.</li>
       <li>With “Include rental income”, the business’s cash flow after mortgage payments, costs and estimated tax (worked out on retirement incomes) is counted every year once you have both retired, rising with inflation. Business accounts count only if you tick “Count towards retirement”; a director’s loan is shown in the adviser.</li>
       <li>The adviser uses UK rules for the ${RULES.taxYear} tax year and changes already announced (checked ${dateFmt(RULES.checked)}). Income tax uses the rates for England, Wales and Northern Ireland.</li>
       <li>Figures are before tax. This is an estimate to help you plan, not financial advice.</li>
@@ -999,7 +1008,7 @@ function viewAsk() {
     <p>${aiProxyUrl ? 'The adviser uses your shared AI server, which works for households shared through sync. This household is kept on this device only, so it needs' : 'The adviser needs'} an Anthropic API key, saved on this device only (never in the household data).</p>
     <form id="key-form" class="invite"><input name="key" type="password" autocomplete="off" placeholder="sk-ant-…" aria-label="Anthropic API key"><button class="btn primary">Save key</button></form>
   </section>`;
-  return `<h1>Ask the adviser</h1>
+  return `<div class="page-head"><h1>Ask the adviser</h1>${log.length ? '<button class="btn small" data-chat-clear title="Clear this conversation and start again">＋ New chat</button>' : ''}</div>
   ${setup}
   <section class="card chat">
     <p class="muted small">Ask anything about your money: pensions, tax, the property business, spending in retirement. Answers use the figures in this app and the UK rules for ${RULES.taxYear}. Your figures are sent to Claude (Anthropic) to answer; the conversation is kept on this device. Guidance, not regulated financial advice.</p>
@@ -1009,7 +1018,6 @@ function viewAsk() {
       <textarea name="q" rows="2" placeholder="e.g. Should Sam pay more into the pension this year?" aria-label="Your question" ${can ? '' : 'disabled'}></textarea>
       <button class="btn primary" id="chat-send" ${can ? '' : 'disabled'}>${chat.busy ? 'Stop' : 'Ask'}</button>
     </form>
-    ${log.length ? '<div class="toggle-row"><span class="grow"></span><button class="btn small" data-chat-clear>New conversation</button></div>' : ''}
   </section>`;
 }
 
@@ -1026,6 +1034,7 @@ function bindAsk() {
   });
   main.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => sendQuestion(b.dataset.ask)));
   $('[data-chat-clear]', main)?.addEventListener('click', () => {
+    if (!confirm('Start a new chat? This conversation will be cleared from this device.')) return;
     if (chat.busy) chat.controller?.abort();
     chat.log = [];
     saveChat();

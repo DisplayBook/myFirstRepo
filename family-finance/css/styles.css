@@ -228,3 +228,6 @@ h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
 @media (min-width: 900px) { .chat-input { bottom: 0; } }
 .chat-input textarea { flex: 1; font: inherit; resize: vertical; min-height: 44px; max-height: 160px; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); }
 .chat-input textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.page-head h1 { margin-bottom: 1rem; }
+.page-head .btn { margin-bottom: .6rem; }

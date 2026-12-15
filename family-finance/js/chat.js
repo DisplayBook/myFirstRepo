@@ -9,7 +9,7 @@
 
 import {
   ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES,
-  personalSummary, assetValue, isBusinessAccount, BELONGINGS, propertyMetrics, portfolioSummary,
+  personalSummary, assetValue, isBusinessAccount, BELONGINGS, isInterestOnly, debtPayment, propertyMetrics, portfolioSummary,
   pensionMonthly, annualPremium, project, ageOn, mortgagePayment, renewals,
 } from './calc.js';
 import { advise, businessIncome } from './advice.js';
@@ -101,7 +101,10 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
   L.push('\n## Mortgages & debts (personal)');
   if (!debts.length) L.push('None entered.');
   for (const d of debts) {
-    L.push(`- ${clip(d.name, 80) || 'Unnamed'} (${LIABILITY_TYPES[d.type] || d.type}; owed by ${ownerOf(d.owner, people)}${d.lender ? `; ${clip(d.lender, 60)}` : ''}): ${gbp(d.balance)} at ${num(d.rate)}%, ${gbp(d.payment)}/month${d.dealEnd ? `; deal ends ${d.dealEnd}` : ''}${d.endDate ? `; paid off by ${d.endDate}` : ''}`);
+    const io = isInterestOnly(d);
+    const kind = d.type === 'mortgage' ? (io ? 'interest-only mortgage' : 'repayment mortgage') : (LIABILITY_TYPES[d.type] || d.type);
+    const repay = io ? `; whole balance due ${d.endDate || '(end date not entered)'}, to be repaid ${{ sell: 'by selling or downsizing the home', other: 'from money not in the app' }[d.repayFrom] || 'from savings and pensions (included in the projection)'}` : (d.endDate ? `; paid off by ${d.endDate}` : '');
+    L.push(`- ${clip(d.name, 80) || 'Unnamed'} (${kind}; owed by ${ownerOf(d.owner, people)}${d.lender ? `; ${clip(d.lender, 60)}` : ''}): ${gbp(d.balance)} at ${num(d.rate)}%, ${gbp(debtPayment(d, now))}/month${d.payment ? '' : ' (estimated)'}${d.dealEnd ? `; deal ends ${d.dealEnd}` : ''}${repay}`);
   }
 
   // ----- business -----
@@ -179,7 +182,7 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
   L.push('\n## UK rules used by the app (England, Wales & NI income tax)');
   L.push(JSON.stringify(rules));
   L.push('Also: from April 2027 unused pensions count towards inheritance tax; property income tax rates become 22/42/47% from April 2027 with a 22% finance cost credit; salary sacrifice above £2,000 a year pays National Insurance from April 2029; minimum pension age 57 from 6 April 2028; Autumn Budget 2026: from April 2027 to April 2030, pensioners with income no more than the full new State Pension pay no income tax on it.');
-  L.push('\nHow the projection works: each pension grows at the growth rate minus fees with contributions until that person retires; savings counted towards retirement grow at their own rate; once both have retired the household spends the target (rising with inflation); state and final-salary pensions pay first, the rest comes from pension pots (once accessible) and savings in the chosen order; bucket-list items with a year are paid that year. Figures are before tax.');
+  L.push('\nHow the projection works: each pension grows at the growth rate minus fees with contributions until that person retires; savings counted towards retirement grow at their own rate; once both have retired the household spends the target (rising with inflation); state and final-salary pensions pay first, the rest comes from pension pots (once accessible) and savings in the chosen order; bucket-list items with a year are paid that year; mortgage and loan payments still running after both have retired are paid on top of spending, and an interest-only mortgage to be repaid from savings is paid in one go in its end year. Figures are before tax.');
   return L.join('\n');
 }
 
