@@ -355,6 +355,10 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .sw.inc-loan, .chart .bar.inc-loan { background: var(--inc-loan); fill: var(--inc-loan); }
 .sw.inc-dividends, .chart .bar.inc-dividends { background: var(--inc-dividends); fill: var(--inc-dividends); }
 .sw.inc-tax, .chart .bar.inc-tax { background: var(--inc-tax); fill: var(--inc-tax); }
+.sw.inc-short { background: color-mix(in srgb, var(--bad) 18%, transparent); border: 1.5px dashed var(--bad); }
+.chart .bar.inc-short { fill: color-mix(in srgb, var(--bad) 14%, transparent); stroke: var(--bad); stroke-width: 1.5; stroke-dasharray: 4 2; }
+.tip .short { color: var(--bad); font-weight: 600; }
+.warn-text { color: var(--bad); }
 .sw.inc-line { background: none; border-top: 2px solid var(--text); height: 0; margin-top: 6px; }
 .chart .line.inc-line { fill: none; stroke: var(--text); stroke-width: 2; stroke-dasharray: 5 3; }
 .chart .cross-band { fill: var(--text); opacity: .07; }

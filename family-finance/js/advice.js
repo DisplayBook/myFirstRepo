@@ -332,8 +332,13 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   const earliest = earliestRetirement(people, records, assumptions, now);
   const dwz = { target, max, earliest, leftAtEnd: s.leftAtEnd, ranOut: s.ranOut };
   if (s.ranOut) {
-    add('act', 'Die with Zero', 'dwz-short', `The money runs out in ${s.ranOut}`,
-      `At ${money(target)} a year it runs out when ${proj.people.map((p) => `${p.name} is ${s.ranOutAges[p.id]}`).join(' and ')}. You could spend up to ${money(max)} a year instead${earliest && earliest.years > 0 ? `, or both retire ${earliest.years} year${earliest.years > 1 ? 's' : ''} later` : ''}, or save more now. `
+    const sf = s.shortfall;
+    const lock = sf?.locked?.length ? sf.locked.map((l) => `${l.name} is ${l.age} and can't take their pensions until ${l.from}`).join(', and ') : '';
+    add('act', 'Die with Zero', 'dwz-short', `Not enough to spend ${money(target)} a year from ${s.ranOut}`,
+      `From ${s.ranOut}, when ${proj.people.map((p) => `${p.name} is ${s.ranOutAges[p.id]}`).join(' and ')}, your pensions and savings can't pay all of it`
+      + (sf ? `: you'd be short in ${sf.years} of ${sf.of} years, and from then on your income covers about ${Math.round(sf.cover * 100)}% of what you plan to spend` : '') + '. '
+      + (lock ? `Part of the reason: ${lock}, so there's a gap until then. ` : '')
+      + `You could spend up to ${money(max)} a year instead${earliest && earliest.years > 0 ? `, or both retire ${earliest.years} year${earliest.years > 1 ? 's' : ''} later` : ''}, or save more now. `
       + 'Your home is the backstop: downsizing or equity release later can top up the final years.');
   } else if (max > target * 1.08 && max - target > 2000) {
     add('consider', 'Die with Zero', 'dwz-more', `You could spend about ${money(max - target)} more every year`,

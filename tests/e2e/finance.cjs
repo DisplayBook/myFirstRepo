@@ -458,6 +458,20 @@ async function main() {
       await card.locator('#income-chart svg').hover({ position: { x: 400, y: 120 } });
       await card.locator('.tip', { hasText: 'Before tax' }).waitFor();
       await shot(alex, 'retirement-income');
+      // Spending too much: the tile says which years are short, and the chart shows what's missing.
+      const spend = alex.locator('input[data-w=targetIncome]');
+      const was = await spend.inputValue();
+      await spend.fill('150000');
+      await alex.locator('.tile', { hasText: 'Short from' }).locator('.ts', { hasText: 'Not enough for your spending' }).waitFor();
+      await card.locator('#income-chart svg rect.bar.inc-short').first().waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Not enough (short by)' }).waitFor();
+      const shortBar = card.locator('#income-chart svg rect.bar.inc-short').last();
+      const box = await shortBar.boundingBox();
+      await card.locator('#income-chart svg').hover({ position: { x: box.x - (await card.locator('#income-chart svg').boundingBox()).x + box.width / 2, y: 60 } });
+      await card.locator('.tip .short', { hasText: 'Short by' }).waitFor();
+      await shot(alex, 'retirement-short');
+      await spend.fill(was);
+      await alex.locator('.tile', { hasText: 'Will it last?' }).locator('.tv', { hasText: 'To age' }).waitFor();
       await setHeldBy('joint');
     });
 
