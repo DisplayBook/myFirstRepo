@@ -1,7 +1,7 @@
 // Family Finance planner: screens, forms and routing.
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
-  personalSummary, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
+  personalSummary, assetValue, BELONGINGS, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
   annualPremium, project, ageOn, mortgagePayment,
 } from './calc.js';
 import { stackedArea } from './chart.js';
@@ -74,10 +74,11 @@ const FORMS = {
       { k: 'type', label: 'Type', type: 'select', options: Object.entries(ACCOUNT_TYPES) },
       { k: 'owner', label: 'Whose', type: 'select', options: ownerOptions() },
       { k: 'provider', label: 'Provider / bank' },
-      { k: 'balance', label: 'Current value', type: 'money' },
-      { k: 'monthly', label: 'Paying in each month', type: 'money', show: (r) => r.type !== 'home' },
-      { k: 'growth', label: 'Expected growth or interest (% a year)', type: 'pct', show: (r) => r.type !== 'home', hint: 'Leave blank to use 3% (or your default growth if lower).' },
-      { k: 'inRetirement', label: 'Count towards retirement', type: 'check', show: (r) => r.type !== 'home', hint: 'Used to pay for the bucket list and retirement spending.' },
+      { k: 'balance', label: 'Current value', type: 'money', hint: 'For a car: what it would sell for today (e.g. a free online valuation).' },
+      { k: 'depreciation', label: 'Loses value each year (%)', type: 'pct', show: (r) => r.type === 'vehicle', hint: 'Leave blank for 15%, typical for a car a few years old. The value shown goes down from the date you enter it.' },
+      { k: 'monthly', label: 'Paying in each month', type: 'money', show: (r) => !BELONGINGS.includes(r.type) },
+      { k: 'growth', label: 'Expected growth or interest (% a year)', type: 'pct', show: (r) => !BELONGINGS.includes(r.type), hint: 'Leave blank to use 3% (or your default growth if lower).' },
+      { k: 'inRetirement', label: 'Count towards retirement', type: 'check', show: (r) => !BELONGINGS.includes(r.type), hint: 'Tick for long-term savings you’d use in retirement or for the bucket list. Leave unticked for everyday money and your emergency fund.' },
       { k: 'notes', label: 'Notes', type: 'textarea' },
     ],
   },
@@ -90,7 +91,7 @@ const FORMS = {
       { k: 'provider', label: 'Provider' },
       { k: 'value', label: 'Current pot value', type: 'money', show: (r) => r.type !== 'db' },
       { k: 'contribMode', label: 'Contributions', type: 'select', options: [['percent', '% of gross salary'], ['fixed', 'Fixed amount a month']], show: (r) => r.type !== 'db' },
-      { k: 'salary', label: 'Gross salary for this pension (a year)', type: 'money', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed', hint: 'Leave blank to use the salary in Settings → People.' },
+      { k: 'salary', label: 'Gross salary for this pension (a year)', type: 'money', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed', hint: 'Leave blank to use the salary in Settings → People (plus the bonus, if it is pensionable).' },
       { k: 'employeePct', label: 'Your contribution (% of gross)', type: 'pct', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed' },
       { k: 'employerPct', label: 'Employer contribution (% of gross)', type: 'pct', show: (r) => r.type !== 'db' && r.contribMode !== 'fixed' },
       { k: 'monthly', label: 'You pay in a month (incl. tax relief)', type: 'money', show: (r) => r.type !== 'db' && r.contribMode === 'fixed' },
@@ -257,6 +258,11 @@ function editRecord(kind, existing, preset = {}) {
     form.addEventListener('change', (e) => {
       rec = { ...rec, ...readForm(form, fields) };
       if (e.target.name === 'scope') { rec.type = Object.keys(POLICY_TYPES[rec.scope])[0]; render(); return; }
+      if (kind === 'account' && e.target.name === 'type' && !existing) {
+        rec.inRetirement = !NOT_RETIREMENT_BY_DEFAULT.includes(rec.type);
+        const box = form.elements.inRetirement;
+        if (box) box.checked = rec.inRetirement;
+      }
       for (const f of fields) {
         if (!f.show) continue;
         const row = form.querySelector(`[data-k="${f.k}"]`);
@@ -267,6 +273,11 @@ function editRecord(kind, existing, preset = {}) {
       e.preventDefault();
       const data = { ...rec, ...readForm(form, fields) };
       for (const f of fields) if (f.show && !f.show(data)) delete data[f.k];
+      if (kind === 'account') {
+        if (BELONGINGS.includes(data.type)) data.inRetirement = false;
+        if (data.type === 'vehicle' && (!existing?.valuedOn || existing.balance !== data.balance || existing.type !== 'vehicle')) data.valuedOn = new Date().toISOString().slice(0, 10);
+        if (data.type !== 'vehicle') delete data.valuedOn;
+      }
       if (!data.name && ['account', 'pension', 'liability', 'property', 'bucket'].includes(kind)) {
         $('[name="name"]', form)?.focus();
         toast('Please give it a name');
@@ -365,20 +376,20 @@ function viewPersonal() {
     for (const r of list) (groups[r.owner || 'joint'] ||= []).push(r);
     return groups;
   };
-  const accRow = (a) => `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted">${esc(ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}${a.monthly ? ` · +${money(a.monthly)}/mo` : ''}</span></div><div class="rside"><b>${money(a.balance)}</b>${a.inRetirement && a.type !== 'home' ? '<span class="badge">retirement</span>' : ''}</div></li>`;
+  const accRow = (a) => `<li class="row" data-edit="${a.id}"><div class="rmain"><b>${esc(a.name)}</b><span class="muted">${esc(ACCOUNT_TYPES[a.type] || '')}${a.provider ? ` · ${esc(a.provider)}` : ''}${a.monthly ? ` · +${money(a.monthly)}/mo` : ''}</span></div><div class="rside"><b>${money(assetValue(a))}</b>${a.type === 'vehicle' && a.valuedOn && Math.round(assetValue(a)) !== Math.round(Number(a.balance) || 0) ? `<span class="muted">was ${money(a.balance)} on ${dateFmt(a.valuedOn)}</span>` : ''}${a.inRetirement && !BELONGINGS.includes(a.type) ? '<span class="badge">retirement</span>' : ''}</div></li>`;
   const penRow = (p) => `<li class="row" data-edit="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${esc(personName(p.owner))} · ${esc(PENSION_TYPES[p.type] || '')}${p.type !== 'db' ? ` · +${money(pensionMonthly(p, people()))}/mo` : ''}</span></div><div class="rside"><b>${p.type === 'db' ? `${money(p.dbIncome)}/yr` : money(p.value)}</b>${p.type === 'db' ? `<span class="muted">from ${esc(p.dbAge || 67)}</span>` : ''}</div></li>`;
   const debtRow = (d) => `<li class="row" data-edit="${d.id}"><div class="rmain"><b>${esc(d.name)}</b><span class="muted">${esc(LIABILITY_TYPES[d.type] || '')}${d.lender ? ` · ${esc(d.lender)}` : ''}${d.rate ? ` · ${d.rate}%` : ''}${d.payment ? ` · ${money(d.payment)}/mo` : ''}</span></div><div class="rside"><b>${money(d.balance)}</b>${d.dealEnd ? `<span class="muted">deal ends ${dateFmt(d.dealEnd)}</span>` : ''}</div></li>`;
   const groups = byOwner(accounts);
   const order = [...people().map((p) => p.id), 'joint'].filter((k) => groups[k]);
   return `<h1>Personal</h1>
   <div class="tiles">
-    ${tile('Net worth', money(ps.netWorth))}
+    ${tile('Net worth', money(ps.netWorth), ps.debt ? `after ${money(ps.debt)} of mortgage & debts` : '')}
     ${tile('Savings & investments', money(ps.cash))}
     ${tile('Pensions', money(ps.pensions))}
-    ${tile('Debts', money(ps.debt), ps.home ? `Home value ${moneyShort(ps.home)}` : '')}
+    ${tile('Home & cars', money(ps.home + ps.vehicles), ps.vehicles ? `Home ${moneyShort(ps.home)} · Cars ${moneyShort(ps.vehicles)}` : '')}
   </div>
   <section class="card">${sectionHead('Accounts & savings', 'account')}
-    ${order.map((k) => `<h3 class="grp">${esc(personName(k))} · ${money(groups[k].reduce((s, a) => s + (Number(a.balance) || 0), 0))}</h3>${listRows(groups[k], accRow)}`).join('') || empty('Add current accounts, savings, ISAs, investments and your home.')}
+    ${order.map((k) => `<h3 class="grp">${esc(personName(k))} · ${money(groups[k].reduce((s, a) => s + assetValue(a), 0))}</h3>${listRows(groups[k], accRow)}`).join('') || empty('Add current accounts, savings, ISAs, investments, your home and cars.')}
   </section>
   <section class="card">${sectionHead('Pensions', 'pension')}
     ${listRows(pensions, penRow) || empty('Add each pension pot. Use “% of gross salary” for workplace pensions.')}
@@ -579,7 +590,7 @@ function viewSettings() {
     <label class="field"><span>Your name (shows who changed what)</span><input id="my-name" value="${esc(s.name)}"></label>
   </section>
   <section class="card"><div class="sec-head"><h2>People</h2><button class="btn small" data-person="">＋ Add person</button></div>
-    ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)}${p.salary ? ` · salary ${money(p.salary)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
+    ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)}${p.salary ? ` · salary ${money(p.salary)}` : ''}${p.bonus ? ` · bonus ${money(p.bonus)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
   </section>
   <section class="card"><h2>Assumptions</h2>
     <form id="assume" class="form">
@@ -694,6 +705,8 @@ function editPerson(id) {
     <label class="field"><span>Name</span><input name="name" value="${esc(p.name)}" required></label>
     <label class="field"><span>Date of birth</span><input name="dob" type="date" value="${esc(p.dob)}"></label>
     <label class="field"><span>Gross salary (a year)</span><input name="salary" type="number" step="100" value="${esc(p.salary)}"></label>
+    <label class="field"><span>Projected annual bonus</span><input name="bonus" type="number" step="100" value="${esc(p.bonus)}"><small>Your best estimate of this year’s bonus before tax. Leave blank if none.</small></label>
+    <label class="check"><input type="checkbox" name="bonusPensionable" ${p.bonusPensionable ? 'checked' : ''}> Pension contributions are also paid on the bonus<small>Tick if your workplace pension takes its % from bonuses too (check your payslip or scheme rules).</small></label>
     <label class="field"><span>Planned retirement age</span><input name="retireAge" type="number" value="${esc(p.retireAge)}"></label>
     <label class="field"><span>State pension a year (today’s money)</span><input name="statePension" type="number" step="1" value="${esc(p.statePension)}"><small>Full new state pension is £12,547.60 a year from April 2026. Check yours at gov.uk/check-state-pension. Put 0 if none.</small></label>
     <label class="field"><span>State pension age</span><input name="spa" type="number" value="${esc(p.spa)}"></label>
@@ -704,7 +717,7 @@ function editPerson(id) {
     e.preventDefault();
     const f = form.elements;
     const n = (k) => (f[k].value === '' ? '' : Number(f[k].value));
-    const next = { ...p, name: f.name.value.trim(), dob: f.dob.value, salary: n('salary'), retireAge: n('retireAge') || 67, statePension: n('statePension'), spa: n('spa') || 67 };
+    const next = { ...p, name: f.name.value.trim(), dob: f.dob.value, salary: n('salary'), bonus: n('bonus'), bonusPensionable: f.bonusPensionable.checked, retireAge: n('retireAge') || 67, statePension: n('statePension'), spa: n('spa') || 67 };
     if (!next.name) return;
     saveMeta({ people: existing ? people().map((x) => (x.id === p.id ? next : x)) : [...people(), next] });
     state.whatIf = null;
