@@ -326,3 +326,40 @@ test('home and rental values rise at the Settings rate unless they have their ow
   near(p5.years[10].assets.home, 400000 * 1.05 ** 10, 1);
   near(project(people, [{ ...home, valueGrowth: 1 }], { propertyGrowth: 5 }, NOW).years[10].assets.home, 400000 * 1.01 ** 10, 1);
 });
+
+test('income by source each retired year, and choosing how much to take from the company', async () => {
+  const people = [{ id: 'a', name: 'A', dob: '1962-01-01', retireAge: 66, statePension: 12000 }, { id: 'b', name: 'B', dob: '1962-01-01', retireAge: 66, statePension: 12000 }];
+  const recs = [
+    { kind: 'pension', owner: 'a', type: 'sipp', value: 400000 },
+    { kind: 'account', type: 'savings', balance: 50000, inRetirement: true },
+    { kind: 'property', id: 'c', value: 600000, rent: 3000, heldBy: 'company' },
+    { kind: 'property', id: 'p', value: 300000, rent: 1200, heldBy: 'joint' },
+  ];
+  const business = businessFlows(people, recs);
+  const base = { business, targetIncome: 60000, inflation: 2.5 };
+  const all = project(people, recs, base, NOW);
+  const y = all.years.find((x) => x.income);
+  // Sources add up to the gross income.
+  near(Object.values(y.income).reduce((t, v) => t + v, 0), y.gross, 1);
+  assert.ok(y.income.rentals > 0 && y.income.dividends > 0);
+  assert.ok(all.years.filter((x) => x.income).some((x) => x.income.state > 0)); // from State Pension age (67)
+  assert.equal(all.summary.companyKeptAtEnd, 0);
+  // Take nothing from the company: no dividends, more from pensions, cash builds up in it.
+  const none = project(people, recs, { ...base, companyDraw: 0 }, NOW);
+  const y0 = none.years.find((x) => x.income);
+  assert.equal(y0.income.dividends, 0);
+  assert.ok(y0.income.pension > y.income.pension);
+  assert.ok(none.summary.companyKeptAtEnd > 0);
+  assert.ok(none.summary.assets.atEnd.businessCash > all.summary.assets.atEnd.businessCash);
+  const { advise } = await import('../../family-finance/js/advice.js');
+  const adv = advise({ people, records: recs, assumptions: { ...base, companyDraw: 0 }, now: NOW, money: (v) => `£${Math.round(v)}` });
+  assert.ok(adv.items.some((i) => i.id === 'company-kept'));
+  // A set amount (today's money) is taken each year while the company has it.
+  const some = project(people, recs, { ...base, companyDraw: 10000 }, NOW);
+  const ys = some.years.find((x) => x.income);
+  near(ys.income.dividends, 10000 * ys.deflate, 1);
+  // Income beyond what you spend goes into savings.
+  const rich = project(people, recs, { ...base, targetIncome: 10000 }, NOW);
+  const yr = rich.years.find((x) => x.income);
+  assert.ok(yr.surplus > 0);
+});

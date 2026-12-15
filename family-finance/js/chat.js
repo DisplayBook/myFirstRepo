@@ -165,6 +165,12 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
         const f = (o) => `${o.year}: net worth ${gbp(o.real.total)} (personal ${gbp(o.real.personal)}: pensions ${gbp(o.real.pensions)}, savings ${gbp(o.real.savings + o.real.otherSavings)}, home ${gbp(o.real.home)}, cars ${gbp(o.real.vehicles)}, owed by the company ${gbp(o.real.dla)}, less debts ${gbp(o.real.debts)}; business ${gbp(o.real.business)}: properties ${gbp(o.real.propertyValue)} less mortgages ${gbp(o.real.propertyDebt)}, cash ${gbp(o.real.businessCash)}, less director's loans ${gbp(o.real.dla)})`;
         L.push(`Everything they own, projected (today's money, before selling costs and tax): now ${f(s.assets.now)}; both retired ${f(s.assets.atRetire)}; end of plan ${f(s.assets.atEnd)}.`);
       }
+      const firstInc = proj.years.find((y) => y.income);
+      if (firstInc) {
+        const lbl = { state: 'State Pensions', db: 'final salary pensions', pension: 'pension withdrawals', savings: 'savings and ISAs', rentals: 'rental income (owned personally)', business: 'rental business', loan: "director's loan repaid by the company (tax-free)", dividends: 'company dividends' };
+        const d = firstInc.deflate;
+        L.push(`Income by source in ${firstInc.year}, the first year both retired (today's money, before tax): ${Object.entries(firstInc.income).filter(([, v]) => v > 0.5).map(([k, v]) => `${lbl[k]} ${gbp(v / d)}`).join(', ')}; income tax ${gbp((firstInc.tax || 0) / d)}${firstInc.surplus > 0.5 ? `; ${gbp(firstInc.surplus / d)} more than they spend, which goes into savings` : ''}. Money taken from the company: ${assumptions.companyDraw === undefined || assumptions.companyDraw === null || assumptions.companyDraw === '' ? 'all it makes each year' : `${gbp(assumptions.companyDraw)} a year (today's money), the rest left in the company (${gbp((s.companyKeptAtEnd || 0) / proj.years[proj.years.length - 1].deflate)} by the end of the plan)`}.`);
+      }
       if (s.dla) L.push(`Director's loans (${gbp(s.dla.owed)} owed to them by the company): the projection repays these tax-free from the first company money taken out in retirement (${gbp(s.dla.repaidReal)} in today's money${s.dla.clearedYear ? `, cleared by ${s.dla.clearedYear}` : ', not fully repaid within the plan'}); only money taken above the loan is taxed, as dividends.`);
       if (s.property) {
         const P = s.property;

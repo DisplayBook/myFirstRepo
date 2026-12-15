@@ -495,6 +495,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const dlaLeft = dlaOwed(ppl, records);
   const dlaStart = Object.values(dlaLeft).reduce((t, v) => t + v, 0);
   let dlaRepaidReal = 0, dlaClearedYear = null;
+  let companyKept = 0; // company cash not taken out in retirement (nominal)
   // Everything else you own, for the assets view: other savings and investments (not
   // counted towards retirement) grow at their own rate with their monthly saving
   // until you've both retired; your home rises with property values; cars lose value;
@@ -518,7 +519,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       debts: allDebts.reduce((s, d) => s + (cleared.has(d) ? 0 : t === 0 ? num(d.balance) : debtBalanceOn(d, on, now)), 0),
       dla: Object.values(dlaLeft).reduce((s, v) => s + v, 0),
       propertyValue: prop ? prop.value : 0, propertyDebt: prop ? prop.debt : 0,
-      businessCash: others.filter((o) => o.business).reduce((s, o) => s + o.balance, 0),
+      businessCash: others.filter((o) => o.business).reduce((s, o) => s + o.balance, 0) + companyKept,
     };
     out.personal = out.pensions + out.savings + out.otherSavings + out.home + out.vehicles + out.dla - out.debts;
     out.business = out.propertyValue - out.propertyDebt + out.businessCash - out.dla;
@@ -586,14 +587,25 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const bizNow = !allRetired || !biz ? null
       : biz.props ? businessYear(biz, yEnd - year0, { rentF: (1 + rentGrowth) ** (yEnd - year0), costF: deflate })
         : { cash: num(biz.cash) * deflate, companyCash: num(biz.companyCash) * deflate, byPerson: Object.fromEntries(Object.entries(biz.byPerson || {}).map(([k, v]) => [k, { profit: num(v.profit) * deflate, interest: num(v.interest) * deflate }])) };
-    const coDraw = bizNow ? companyDraw(num(bizNow.companyCash), dlaLeft, ppl.map((p) => p.id)) : null;
+    // Money taken from the company: all it makes, or what you choose (`a.companyDraw`,
+    // £ a year in today's money); anything not taken builds up in the company.
+    let coTaken = 0;
+    if (bizNow) {
+      const avail = Math.max(0, num(bizNow.companyCash)) + companyKept;
+      const want = a.companyDraw === undefined || a.companyDraw === null || a.companyDraw === '' ? Infinity : Math.max(0, num(a.companyDraw)) * deflate;
+      coTaken = Math.min(avail, want);
+      companyKept = avail - coTaken;
+    }
+    const coDraw = bizNow ? companyDraw(coTaken, dlaLeft, ppl.map((p) => p.id)) : null;
     if (coDraw && coDraw.repaidTotal > 0) {
       dlaRepaidReal += coDraw.repaidTotal / deflate;
       if (dlaClearedYear === null && Object.values(dlaLeft).every((v) => v < 0.5)) dlaClearedYear = yEnd;
     }
+    let stateIn = 0, dbIn = 0;
     for (const p of ppl) {
       let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
-      for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) earned += d.income * deflate;
+      stateIn += earned;
+      for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) { earned += d.income * deflate; dbIn += d.income * deflate; }
       const bp = bizNow?.byPerson?.[p.id] || {};
       base[p.id] = {
         earned, property: num(bp.profit), interest: num(bp.interest),
@@ -603,7 +615,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       fixedIncome += earned;
     }
     if (allRetired) {
-      if (bizNow) fixedIncome += bizNow.cash;
+      if (bizNow) fixedIncome += bizNow.cash - Math.max(0, num(bizNow.companyCash)) + coTaken;
       else if (num(a.businessIncome)) fixedIncome += num(a.businessIncome) * deflate; // already after tax
     }
     const rules = rulesForYear(yEnd, infl);
@@ -745,7 +757,18 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     }
     const pensionGross = Object.values(pensionDrawn).reduce((s, v) => s + v, 0);
     const gross = allRetired ? fixedIncome + pensionGross + fromSavings : 0;
-    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    // Income left over after tax and spending (e.g. rents and pensions paying more than
+    // you spend) goes into savings rather than disappearing.
+    const surplus = allRetired ? Math.max(0, gross - (taxOn ? tax : 0) - spend - bucketCost - debtCost) : 0;
+    if (surplus > 1) saved += surplus;
+    // Where the year's income came from (nominal, before tax), once you've both retired.
+    const rentals = bizNow ? Math.max(0, bizNow.cash - Math.max(0, num(bizNow.companyCash))) : 0;
+    const income = allRetired ? {
+      state: stateIn, db: dbIn, pension: pensionGross, savings: fromSavings, rentals,
+      loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
+      business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
+    } : null;
+    snapshot(yEnd, { income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -774,6 +797,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     })(),
     lifetimeTax,
     lifetimeTaxNominal,
+    companyKeptAtEnd: companyKept,
     // Director's loans repaid tax-free from the company's cash in retirement.
     dla: dlaStart > 0 ? { owed: dlaStart, repaidReal: dlaRepaidReal, clearedYear: dlaClearedYear, left: Object.values(dlaLeft).reduce((t, v) => t + v, 0) } : null,
     // Everything you own, personal and business: now, when you've both retired and at
