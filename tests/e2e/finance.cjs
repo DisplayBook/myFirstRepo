@@ -111,7 +111,7 @@ async function main() {
       await alex.getByText('Family car').waitFor();
       await add(alex, 'pension', { name: 'Work pension', provider: 'Aviva', value: 180000, employeePct: 5, employerPct: 5, fee: 0.5 });
       await alex.locator('[data-add="pension"]').click();
-      await sheet(alex).locator('[name=owner]').selectOption({ label: 'Sam' });
+      await sheet(alex).locator('[name=owner]').selectOption({ label: 'Sam only' });
       await sheet(alex).locator('[name=name]').fill('NHS pension');
       await sheet(alex).locator('[name=type]').selectOption('db');
       await sheet(alex).locator('[name=dbIncome]').fill('9000');
@@ -132,7 +132,7 @@ async function main() {
 
     await check('business: properties, mortgage deal end and landlord insurance', async () => {
       await alex.goto(`${BASE}#/business`);
-      await add(alex, 'property', { name: '14 Mill Lane', value: 240000, lender: 'TMW', mortgageBalance: 168000, mortgageRate: 4.5, mortgageEnd: '2027-01-31', rent: 1250, insurance: 320, maintenance: 900, otherCosts: 300 });
+      await add(alex, 'property', { name: '14 Mill Lane', heldBy: await alex.evaluate(() => 'joint'), value: 240000, lender: 'TMW', mortgageBalance: 168000, mortgageRate: 4.5, mortgageEnd: '2027-01-31', rent: 1250, insurance: 320, maintenance: 900, otherCosts: 300 });
       await add(alex, 'property', { name: 'Flat 3, Quay House', value: 185000, lender: 'Paragon', mortgageBalance: 120000, mortgageRate: 5.1, mortgageEnd: '2028-05-31', rent: 950, serviceCharge: 1800 });
       await alex.locator('[data-add="policy"]').click();
       await sheet(alex).locator('[name=type]').selectOption('landlord');
@@ -185,6 +185,20 @@ async function main() {
       const higher = await potTile.textContent();
       assert.ok(toNum(higher) > toNum(later), `${later} -> ${higher}`);
       await alex.locator('input[data-w=growthOverride]').fill('5');
+      await alex.locator('input[data-w^="age:"]').first().fill('62');
+      // The adviser: recommendations, the Die with Zero figures and "try" buttons.
+      await alex.locator('.adviser').getByText('Your adviser').waitFor();
+      await alex.locator('.adv').first().waitFor();
+      const titles = await alex.locator('.adv summary b').allTextContents();
+      assert.ok(titles.some((t) => /inheritance tax/i.test(t)), titles.join(' / '));
+      assert.ok(titles.some((t) => /State Pension/.test(t)), titles.join(' / '));
+      await alex.locator('select[data-w=spendPattern]').selectOption('flat');
+      await alex.locator('select[data-w=spendPattern]').selectOption('dwz');
+      const tryBtn = alex.locator('[data-use-max]');
+      if (await tryBtn.count()) {
+        await tryBtn.click();
+        await alex.locator('.adviser').waitFor();
+      }
       await alex.locator('input[data-w^="age:"]').first().fill('62');
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
       await alex.locator('.tip').waitFor();

@@ -1,0 +1,290 @@
+// The family's "adviser": turns the figures and UK rules into recommendations.
+// Pure functions (no DOM). Inspired by Die with Zero (Bill Perkins): spend your money
+// on experiences while you can enjoy them, give to children when it helps most, and
+// plan to run down your savings rather than leave them unspent and taxed.
+//
+// This is guidance to help you plan and ask the right questions. It is not regulated
+// financial advice: check big decisions with an adviser or accountant.
+
+import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate } from './rules.js';
+import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn } from './calc.js';
+
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const pct = (v) => num(v) / 100;
+
+/** Mortgage interest a year on a property (the part relieved only as a tax credit). */
+function mortgageInterest(p) {
+  const bal = num(p.mortgageBalance);
+  if (!bal) return 0;
+  if (p.mortgageType !== 'repayment' && num(p.mortgagePayment) > 0) return num(p.mortgagePayment) * 12;
+  return bal * pct(p.mortgageRate);
+}
+
+/** Each person's share of rental profit (before mortgage interest) and interest. */
+export function propertyShares(people, properties) {
+  const out = Object.fromEntries(people.map((p) => [p.id, { profit: 0, interest: 0 }]));
+  let company = 0;
+  for (const prop of properties) {
+    const m = propertyMetrics(prop);
+    const profit = m.income - m.expenses; // before mortgage costs
+    const interest = mortgageInterest(prop);
+    if (prop.heldBy === 'company') { company += profit - interest; continue; }
+    const owners = people.some((p) => p.id === prop.heldBy) ? [prop.heldBy] : people.map((p) => p.id);
+    for (const id of owners) {
+      out[id].profit += profit / owners.length;
+      out[id].interest += interest / owners.length;
+    }
+  }
+  return { byPerson: out, company };
+}
+
+/**
+ * One person's tax and pension picture this year.
+ * Workplace pensions are treated as net pay / salary sacrifice (they reduce taxable pay);
+ * SIPPs and personal pensions as relief at source (the amount entered is gross).
+ */
+export function personPicture(person, records, shares, extraPct = 0, now = new Date()) {
+  const salary = num(person.salary);
+  const bonus = num(person.bonus);
+  const pensionable = salary + (person.bonusPensionable ? bonus : 0);
+  let netPay = pensionable * pct(extraPct);
+  let ras = 0;
+  let employer = 0;
+  for (const p of records.filter((r) => r.kind === 'pension' && r.owner === person.id && r.type !== 'db')) {
+    const pay = (num(p.salary) || salary) + (person.bonusPensionable ? bonus : 0);
+    const mine = p.contribMode === 'fixed' ? num(p.monthly) * 12 : pay * pct(p.employeePct);
+    const theirs = p.contribMode === 'fixed' ? num(p.employerMonthly) * 12 : pay * pct(p.employerPct);
+    if (p.type === 'workplace') netPay += mine; else ras += mine;
+    employer += theirs;
+  }
+  const prop = shares.byPerson[person.id] || { profit: 0, interest: 0 };
+  const earned = Math.max(0, salary + bonus - netPay);
+  const taxArgs = { earned, property: prop.profit, interest: prop.interest, reliefAtSource: ras, date: now };
+  const t = incomeTax(taxArgs);
+  const contributions = netPay + ras + employer;
+  const thresholdIncome = earned + prop.profit - ras;
+  const adjustedIncome = salary + bonus + prop.profit + employer;
+  const aa = annualAllowance(thresholdIncome, adjustedIncome);
+  return {
+    person, salary, bonus, earnings: salary + bonus, netPay, ras, employer, contributions,
+    property: prop.profit, interest: prop.interest, ani: t.ani, tax: t.tax, pa: t.pa, aa, taxArgs,
+    marginal: marginalRate(taxArgs),
+  };
+}
+
+/**
+ * All recommendations for the household.
+ * Returns { items: [{id, level, area, title, text, who}], dwz: {...}, estate: {...} }.
+ * level: 'act' (do something), 'consider', 'good' (on track), 'info' (good to know).
+ */
+export function advise({ people, records, assumptions, now = new Date(), money }) {
+  const items = [];
+  const add = (level, area, id, title, text, who = '') => items.push({ level, area, id, title, text, who });
+  if (!people.length) return { items, dwz: null, estate: null };
+  const r = RULES;
+  const props = records.filter((x) => x.kind === 'property');
+  const shares = propertyShares(people, props);
+  const pics = people.map((p) => personPicture(p, records, shares, assumptions.extraPct, now));
+  const proj = project(people, records, assumptions, now);
+  const s = proj.summary;
+  const hasDC = records.some((x) => x.kind === 'pension' && x.type !== 'db');
+
+  // ---------- this year's tax: thresholds where pension saving pays most ----------
+  for (const pic of pics) {
+    const name = pic.person.name;
+    if (pic.ani > r.paTaperStart && pic.ani <= r.additionalRateStart + 5000) {
+      const extra = Math.ceil(pic.ani - r.paTaperStart);
+      const after = incomeTax({ ...pic.taxArgs, earned: Math.max(0, pic.taxArgs.earned - extra) }).tax;
+      add('act', 'Tax', `trap-${pic.person.id}`, `${name}: avoid the 60% tax trap`,
+        `${name}'s adjusted net income is about ${money(pic.ani)}. Between £100,000 and £125,140 you lose £1 of personal allowance for every £2 earned, so that slice is taxed at about 60%. `
+        + `Paying an extra ${money(extra)} a year into ${name}'s pension (ideally by salary or bonus sacrifice) brings it back to £100,000 and saves about ${money(pic.tax - after)} of income tax: the pension gets ${money(extra)} for a real cost of about ${money(extra - (pic.tax - after))}.`, name);
+    } else if (pic.ani > r.additionalRateStart) {
+      add('consider', 'Tax', `add-${pic.person.id}`, `${name}: pension saving gets 45% relief`,
+        `${name} pays 45% tax on income above £125,140. Every £1 paid into a pension from that slice costs 55p (less with salary sacrifice, which also saves 2% National Insurance). Watch the annual allowance below.`, name);
+    } else if (pic.ani > r.higherRateStart) {
+      const room = Math.ceil(pic.ani - r.higherRateStart);
+      add('consider', 'Tax', `hr-${pic.person.id}`, `${name}: up to ${money(room)} a year gets 40% relief`,
+        `${name} is a higher-rate taxpayer. Pension contributions on the ${money(room)} of income above £50,270 get 40% tax relief, so £1,000 in the pension costs £600. `
+        + `${pic.ras ? 'For a SIPP or personal pension the provider adds only 20%: claim the other 20% through Self Assessment. ' : ''}A bonus paid into the pension (bonus sacrifice) is a simple way to do this.`, name);
+    }
+
+    // Annual allowance and the earnings cap.
+    if (pic.contributions > pic.aa) {
+      add('act', 'Pension limits', `aa-${pic.person.id}`, `${name}: over the annual allowance`,
+        `Total contributions to ${name}'s pensions (you, your employer and any extra) are about ${money(pic.contributions)} this year, above the ${money(pic.aa)} annual allowance${pic.aa < r.annualAllowance ? ' (reduced by the taper for incomes over £260,000)' : ''}. `
+        + `The excess, about ${money(pic.contributions - pic.aa)}, is added to ${name}'s income and taxed at ${Math.round(pic.marginal * 100)}%, which cancels the relief. Unused allowance from the last ${r.carryForwardYears} tax years can be carried forward to cover it: check before paying in more.`, name);
+    } else if (pic.contributions > pic.aa * 0.8 && pic.contributions > 0) {
+      add('info', 'Pension limits', `aa-near-${pic.person.id}`, `${name}: close to the annual allowance`,
+        `${name} is paying in about ${money(pic.contributions)} of the ${money(pic.aa)} allowed this year. Above it the excess is taxed. Unused allowance from the last 3 years can be carried forward.`, name);
+    }
+    if (pic.aa < r.annualAllowance) {
+      add('info', 'Pension limits', `taper-${pic.person.id}`, `${name}: tapered annual allowance`,
+        `Because ${name}'s income is over £260,000 (including employer contributions), the annual allowance falls by £1 for every £2, to about ${money(pic.aa)} (never below £10,000).`, name);
+    }
+    const personal = pic.netPay + pic.ras;
+    if (personal > Math.max(pic.earnings, r.noEarningsMax)) {
+      add('act', 'Pension limits', `cap-${pic.person.id}`, `${name}: paying in more than earnings`,
+        `Tax relief is only given on personal contributions up to 100% of earnings (salary and bonus; rental income does not count), or £3,600 a year with no earnings. ${name} pays in about ${money(personal)} against earnings of ${money(pic.earnings)}: the excess gets no relief.`, name);
+    }
+    if (!pic.earnings && hasDC) {
+      add('consider', 'Pension limits', `noearn-${pic.person.id}`, `${name}: £2,880 a year becomes £3,600`,
+        `With no earnings (rental profit doesn't count), ${name} can still pay £2,880 a year into a personal pension or SIPP and the government adds £720. It also builds a pot to use ${name}'s own tax-free allowances in retirement.`, name);
+    }
+    if (num(pic.person.retireAge) && num(pic.person.retireAge) < r.minPensionAge.from2028) {
+      add('act', 'Retirement', `access-${pic.person.id}`, `${name}: pensions can't be touched before 57`,
+        `${name} plans to retire at ${pic.person.retireAge}, but from April 2028 private pensions can't be accessed until 57. Bridge the gap with ISAs and savings, and keep enough there to cover those years.`, name);
+    }
+  }
+
+  // ---------- tax-free cash and balancing pots ----------
+  for (const p of proj.people) {
+    const at = s.atRetire[p.id];
+    if (at && at.pot * 0.25 > r.lumpSumAllowance) {
+      add('consider', 'Pension limits', `lsa-${p.id}`, `${p.name}: tax-free cash will hit the cap`,
+        `${p.name}'s pots could reach about ${money(at.pot)} by ${at.year}. Only ${money(r.lumpSumAllowance)} in total can be taken tax-free (25% would be ${money(at.pot * 0.25)}); the rest is taxed as income when drawn. `
+        + 'Consider putting new savings into ISAs or your partner\'s pension instead once the higher-rate relief has been used, and plan to draw it down steadily.', p.name);
+    }
+  }
+  if (proj.people.length === 2) {
+    const [a, b] = proj.people.map((p) => s.atRetire[p.id]?.pot || 0);
+    const [hi, lo] = a >= b ? [0, 1] : [1, 0];
+    const big = Math.max(a, b);
+    if (big > 300000 && Math.min(a, b) < big * 0.5) {
+      const ph = proj.people[hi], pl = proj.people[lo];
+      add('consider', 'Retirement', 'balance', 'Balance your pensions between the two of you',
+        `${ph.name}'s pots are heading for about ${money(big)} and ${pl.name}'s for ${money(Math.min(a, b))}. Each of you has a personal allowance (£12,570), a basic-rate band and up to £268,275 of tax-free cash. `
+        + `Drawing from two balanced pots keeps more of the income tax-free or at 20%. Consider paying some of the household's saving into ${pl.name}'s pension (the earnings rules still apply).`);
+    }
+  }
+
+  // ---------- tax in retirement ----------
+  for (const p of proj.people) {
+    const rows = proj.years.filter((y) => y.taxable?.[p.id] !== null && y.taxable?.[p.id] !== undefined);
+    if (!rows.length) continue;
+    const higher = rows.filter((y) => y.taxable[p.id] / y.deflate > r.higherRateStart);
+    const bridge = rows.filter((y) => y.ages[p.id] < p.spa && y.taxable[p.id] / y.deflate < r.personalAllowance * 0.9);
+    if (higher.length) {
+      add('consider', 'Retirement', `rtax-${p.id}`, `${p.name}: higher-rate tax in ${higher.length} retirement year${higher.length > 1 ? 's' : ''}`,
+        `On this plan ${p.name}'s taxable income goes above £50,270 (today's money) in ${higher[0].year}${higher.length > 1 ? ` and ${higher.length - 1} other year${higher.length > 2 ? 's' : ''}` : ''}, so some withdrawals are taxed at 40%. Spread withdrawals more evenly, draw more from ISAs in those years, or start drawing earlier.`, p.name);
+    }
+    if (bridge.length && hasDC) {
+      add('consider', 'Retirement', `bridge-${p.id}`, `${p.name}: use the tax-free years before the State Pension`,
+        `Between retiring and State Pension age (${p.spa}), ${p.name}'s personal allowance is largely unused. Drawing about ${money(r.personalAllowance / 0.75)} a year from pensions in those years is tax-free (25% tax-free cash plus the £12,570 allowance). `
+        + 'Once the State Pension starts it uses almost the whole allowance, so later withdrawals are taxed at 20% or more.', p.name);
+    }
+  }
+
+  // ---------- inheritance tax ----------
+  const ps = personalSummary(records, now);
+  const biz = portfolioSummary(props);
+  const estateNow = ps.netWorth - ps.pensions + biz.equity;
+  const ihtNow = inheritanceTax({ estate: estateNow, pensions: ps.pensions, home: ps.home, couple: people.length > 1, date: new Date(Math.max(now, new Date(`${r.iht.pensionsIncludedFrom}T00:00:00`))) });
+  const last = proj.years[proj.years.length - 1];
+  // At the end of the plan: what isn't part of the retirement money (home, other assets
+  // and the business, less debts, kept at today's values) plus what the plan has left.
+  const retirementSavingsNow = records.filter((x) => x.kind === 'account' && x.inRetirement && !['home', 'vehicle'].includes(x.type)).reduce((t, x) => t + num(x.balance), 0);
+  const keptAssets = Math.max(0, estateNow - retirementSavingsNow - ps.vehicles);
+  const leftPensions = s.leftPensionsAtEnd;
+  const leftSavings = s.leftAtEnd - leftPensions;
+  const ihtEnd = inheritanceTax({ estate: keptAssets + leftSavings, pensions: leftPensions, home: ps.home, couple: people.length > 1, date: new Date(`${last.year}-06-01T00:00:00`) });
+  const estate = { now: ihtNow, end: ihtEnd, endYear: last.year, leftAtEnd: s.leftAtEnd, leftPensions };
+  if (ihtNow.fromPensions > 0) {
+    add('act', 'Inheritance tax', 'iht-pensions', 'From April 2027 your pensions count for inheritance tax',
+      `From 6 April 2027 unused pensions are part of your estate. Your estate today (home, savings, pensions and the property business, less debts) is about ${money(ihtNow.total)}, against tax-free allowances of about ${money(ihtNow.threshold)} for the two of you. `
+      + `If you both died today the bill would be about ${money(ihtNow.tax)}, of which ${money(ihtNow.fromPensions)} comes from the pensions. If the second of you dies after 75, your children also pay income tax when they draw what's left, so up to two-thirds of an unspent pension could go in tax. `
+      + 'That turns the old advice around: spend pensions first and keep ISAs (the plan below now does this by default), give money away while you are alive, and keep your pension nomination forms up to date.');
+  } else if (ihtNow.tax > 0) {
+    add('consider', 'Inheritance tax', 'iht', `Inheritance tax of about ${money(ihtNow.tax)} today`,
+      `Your estate of about ${money(ihtNow.total)} is above the ${money(ihtNow.threshold)} you can pass on tax-free between you. Gifts out of regular surplus income, £3,000 a year each, and larger gifts that you survive by 7 years all reduce it.`);
+  } else {
+    add('good', 'Inheritance tax', 'iht-ok', 'No inheritance tax expected on today\'s figures',
+      `Your estate of about ${money(ihtNow.total)} (pensions included, as they will be from April 2027) is within the ${money(ihtNow.threshold)} you can pass on tax-free between you. The allowances are frozen until April 2031, so check again as your home and properties rise in value.`);
+  }
+
+  // ---------- Die with Zero ----------
+  const target = num(assumptions.targetIncome);
+  const max = maxSpend(people, records, assumptions, now);
+  const earliest = earliestRetirement(people, records, assumptions, now);
+  const dwz = { target, max, earliest, leftAtEnd: s.leftAtEnd, ranOut: s.ranOut };
+  if (s.ranOut) {
+    add('act', 'Die with Zero', 'dwz-short', `The money runs out in ${s.ranOut}`,
+      `At ${money(target)} a year it runs out when ${proj.people.map((p) => `${p.name} is ${s.ranOutAges[p.id]}`).join(' and ')}. You could spend up to ${money(max)} a year instead${earliest && earliest.years > 0 ? `, or both retire ${earliest.years} year${earliest.years > 1 ? 's' : ''} later` : ''}, or save more now. `
+      + 'Your home is the backstop: downsizing or equity release later can top up the final years.');
+  } else if (max > target * 1.08 && max - target > 2000) {
+    add('consider', 'Die with Zero', 'dwz-more', `You could spend about ${money(max - target)} more every year`,
+      `On this plan you'd still have about ${money(s.leftAtEnd)} (today's money) when the younger of you reaches ${assumptions.endAge || 95}, plus your home and the property business. `
+      + `Die with Zero's point is that money left at the end is time and experiences you never had. You could spend up to ${money(max)} a year and still not run out. Spend it while you're healthy, on the things on your bucket list.`);
+  } else {
+    add('good', 'Die with Zero', 'dwz-ok', 'Your spending plan uses your money well',
+      `At ${money(target)} a year the plan spends most of your savings by the end while keeping your home as a reserve.`);
+  }
+  if (earliest && earliest.years < 0) {
+    add('consider', 'Die with Zero', 'dwz-earlier', `You could both retire ${-earliest.years} year${earliest.years < -1 ? 's' : ''} earlier`,
+      `At ${money(target)} a year the money would still last if you retired at ${proj.people.map((p) => `${earliest.ages[p.id]} (${p.name})`).join(' and ')}. Die with Zero calls this buying back time: healthy years in your 50s and 60s are worth far more than extra money in your 90s.`);
+  }
+  if (assumptions.spendPattern !== 'dwz') {
+    add('consider', 'Die with Zero', 'dwz-pattern', 'Spend more in your active years',
+      'Most retirees spend most in their first 10–15 years ("go-go"), less from about 75 ("slow-go") and less again after 85 ("no-go"). Choose "More in the active years" above to plan that way: it lets you spend more early on for the same pot.');
+  }
+  const bucket = records.filter((x) => x.kind === 'bucket' && !x.done);
+  const late = bucket.filter((b) => num(b.year) && proj.people.some((p) => (ageOn(p.dob, now) ?? 40) + (num(b.year) - now.getFullYear()) >= 75));
+  const noYear = bucket.filter((b) => !num(b.year));
+  if (late.length) {
+    add('consider', 'Die with Zero', 'dwz-late', `Move ${late.length === 1 ? `“${late[0].name}”` : `${late.length} bucket-list items`} earlier`,
+      `${late.map((b) => `“${b.name}” (${b.year})`).join(', ')} ${late.length === 1 ? 'is' : 'are'} planned for when one of you is 75 or older. Die with Zero's "time buckets": active trips and adventures get harder with age, so do them in your 50s and 60s and keep the gentler ones for later.`);
+  }
+  if (noYear.length) {
+    add('consider', 'Die with Zero', 'dwz-noyear', `Give ${noYear.length === 1 ? `“${noYear[0].name}”` : `${noYear.length} bucket-list items`} a year`,
+      'An item with a year is planned and paid for in the projection; without one it tends to stay a someday.');
+  }
+  if (!bucket.length) {
+    add('consider', 'Die with Zero', 'dwz-list', 'Write your bucket list',
+      'List the experiences you want, with a rough cost and the age you want to do them by. Then check the plan can pay for them.');
+  }
+  if (ihtNow.tax > 0 || s.leftAtEnd > 100000) {
+    add('consider', 'Die with Zero', 'dwz-give', 'Give to your children when it helps them most',
+      'Die with Zero suggests giving when it makes the biggest difference (often between 26 and 35: a house deposit, a wedding, young children), not when you die and they are in their 60s. '
+      + 'Gifts out of regular surplus income are free of inheritance tax straight away, each of you can give £3,000 a year (plus last year\'s if unused), and larger gifts are free of it after 7 years.');
+  }
+  add('info', 'Die with Zero', 'annuity', 'Insure against living a long time',
+    'Running your savings down only works if you can\'t run out. Around 75, consider using part of the pots to buy an annuity: a guaranteed income for life. Combined with the State Pension it covers the essentials, so you can spend the rest freely.');
+
+  // ---------- property business ----------
+  if (props.length) {
+    const withProp = pics.filter((x) => x.property > 0);
+    add('info', 'Business', 'prop-rates', 'Rental income tax rises in April 2027',
+      `From 6 April 2027 rental profit is taxed at 22%, 42% or 47% (2 points more than other income) and mortgage interest relief becomes a 22% credit. Rental profit doesn't count as earnings for pension tax relief, and it can push salaries into higher bands. ${shares.company ? 'Properties in a company pay corporation tax instead; how you take money out matters.' : ''}`);
+    if (pics.length === 2 && withProp.length) {
+      const [x, y] = pics;
+      const total = (pi, profit, interest) => incomeTax({ ...pi.taxArgs, property: profit, interest }).tax;
+      const nowTax = x.tax + y.tax;
+      const toX = total(x, x.property + y.property, x.interest + y.interest) + total(y, 0, 0);
+      const toY = total(x, 0, 0) + total(y, x.property + y.property, x.interest + y.interest);
+      const best = Math.min(toX, toY);
+      if (nowTax - best > 750) {
+        const who = toX < toY ? x.person.name : y.person.name;
+        add('consider', 'Business', 'prop-split', `Up to ${money(nowTax - best)} a year less tax by changing who owns the rentals`,
+          `${who} pays a lower rate of tax. If more of the rental profit were in ${who}'s name, the household would pay about ${money(nowTax - best)} less income tax a year. Joint owners can split profits unequally with a declaration of trust and HMRC Form 17. `
+          + 'Moving a mortgaged property can trigger Stamp Duty and lender consent, so ask your accountant first.');
+      }
+    }
+  }
+
+  // ---------- always worth knowing ----------
+  if (hasDC) {
+    add('info', 'Pension limits', 'mpaa', 'Taking pension income can cut what you may pay in',
+      'Once you take taxable income from a pension (beyond the 25% tax-free cash), the yearly limit for paying into pensions drops from £60,000 to £10,000 (the money purchase annual allowance). Don\'t start drawing while you still want to pay in more than that.');
+  }
+  if (records.some((x) => x.kind === 'pension' && x.type === 'workplace' && x.contribMode !== 'fixed' && num(x.employeePct) > 0)) {
+    add('info', 'Tax', 'sacrifice', 'Salary sacrifice changes in April 2029',
+      'From April 2029 only the first £2,000 a year of salary-sacrifice pension contributions will be free of National Insurance. The income tax saving stays, so sacrifice is still worth it, just a little less.');
+  }
+  add('info', 'Retirement', 'state-pension', 'Check your State Pension forecasts',
+    `The full new State Pension is ${money(r.statePensionFull)} a year in 2026/27. You need 35 qualifying years for the full amount. Check each forecast at gov.uk/check-state-pension; filling gaps in your National Insurance record with voluntary contributions is often one of the best-value purchases there is.`);
+  add('info', 'Inheritance tax', 'wishes', 'Wills and pension nominations',
+    'Make sure you each have an up-to-date will and that every pension has an "expression of wish" naming who should get it. Pensions left to a husband, wife or civil partner remain free of inheritance tax.');
+
+  const order = { act: 0, consider: 1, good: 2, info: 3 };
+  items.sort((x, y) => order[x.level] - order[y.level]);
+  return { items, dwz, estate, pictures: pics };
+}

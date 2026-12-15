@@ -1,0 +1,134 @@
+// UK tax and pension rules used by the adviser (England, Wales and Northern Ireland
+// income tax; Scotland has its own income tax bands).
+//
+// Checked December 2026 for the 2026/27 tax year, plus changes already announced:
+// - Unused pensions count for inheritance tax for deaths from 6 April 2027.
+// - Property income rates 22% / 42% / 47% from 6 April 2027.
+// - Income tax thresholds and the inheritance tax nil-rate bands frozen to April 2031.
+// - Salary-sacrifice pension contributions above £2,000 a year pay National
+//   Insurance from April 2029.
+// - Minimum pension age rises from 55 to 57 on 6 April 2028.
+// - Autumn Budget 2026: a Pension Tax Allowance from April 2027 to April 2030 so
+//   pensioners with income up to the full new State Pension pay no income tax.
+// Update these figures each April (and after each Budget). The app shows RULES.checked.
+
+export const RULES = {
+  taxYear: '2026/27',
+  checked: '2026-12-15',
+  personalAllowance: 12570,
+  paTaperStart: 100000, // allowance falls £1 for every £2 above this
+  basicBand: 37700, // above the personal allowance: higher rate starts at £50,270
+  higherRateStart: 50270,
+  additionalRateStart: 125140,
+  rates: { basic: 0.20, higher: 0.40, additional: 0.45 },
+  propertyRates: { basic: 0.22, higher: 0.42, additional: 0.47, from: '2027-04-06' },
+  financeCostCredit: { before: 0.20, after: 0.22 }, // Section 24 mortgage interest credit
+  niMainRate: 0.08, niUpperRate: 0.02, niUpperLimit: 50270,
+
+  annualAllowance: 60000,
+  taperThresholdIncome: 200000,
+  taperAdjustedIncome: 260000,
+  taperMinimum: 10000,
+  mpaa: 10000, // money purchase annual allowance once taxable pension income is taken
+  noEarningsMax: 3600, // gross a year (you pay £2,880) with no relevant UK earnings
+  carryForwardYears: 3,
+
+  lumpSumAllowance: 268275, // most tax-free cash you can take
+  lumpSumDeathAllowance: 1073100,
+  minPensionAge: { now: 55, from2028: 57, date: '2028-04-06' },
+
+  statePensionFull: 12547.60, // a year, 2026/27 (£241.30 a week)
+  statePensionAge: 67, // for most people born after March 1961 (68 is legislated for 2044–46)
+
+  salarySacrificeNiCap: { amount: 2000, from: '2029-04-06' },
+
+  iht: {
+    nilRateBand: 325000,
+    residenceNilRateBand: 175000, // home left to children or grandchildren
+    rnrbTaperStart: 2000000,
+    rate: 0.40,
+    pensionsIncludedFrom: '2027-04-06',
+    annualExemption: 3000,
+    frozenUntil: '2031-04-05',
+  },
+  isaAllowance: 20000,
+
+  sources: [
+    ['Tax on your private pension (annual allowance)', 'https://www.gov.uk/tax-on-your-private-pension/annual-allowance'],
+    ['Lump sum allowance', 'https://www.gov.uk/tax-on-your-private-pension/lump-sum-allowance'],
+    ['Inheritance tax on pensions from April 2027', 'https://www.gov.uk/government/publications/inheritance-tax-on-pensions-liability-reporting-and-payment'],
+    ['Income tax rates and allowances', 'https://www.gov.uk/income-tax-rates'],
+    ['Check your State Pension forecast', 'https://www.gov.uk/check-state-pension'],
+    ['Free guidance from Pension Wise (MoneyHelper)', 'https://www.moneyhelper.org.uk/en/pensions-and-retirement/pension-wise'],
+  ],
+};
+
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+/** Personal allowance after the taper above £100,000. */
+export function personalAllowance(adjustedNetIncome, r = RULES) {
+  const cut = Math.max(0, (adjustedNetIncome - r.paTaperStart) / 2);
+  return Math.max(0, r.personalAllowance - cut);
+}
+
+/**
+ * Income tax for a year. `earned` is employment and pension income (after net-pay
+ * pension contributions), `property` is rental profit before mortgage interest,
+ * `interest` is the mortgage interest on it (relieved only as a tax credit),
+ * `reliefAtSource` is gross personal contributions to SIPPs/personal pensions
+ * (they extend the basic-rate band and reduce adjusted net income).
+ * Property income is taxed after earned income, at property rates from April 2027.
+ */
+export function incomeTax({ earned = 0, property = 0, interest = 0, reliefAtSource = 0, date = new Date() } = {}, r = RULES) {
+  earned = Math.max(0, num(earned));
+  property = Math.max(0, num(property));
+  const total = earned + property;
+  const ani = Math.max(0, total - num(reliefAtSource));
+  const pa = personalAllowance(ani, r);
+  const ext = num(reliefAtSource);
+  const basicTop = pa + r.basicBand + ext;
+  const higherTop = r.additionalRateStart + ext;
+  const propertyRatesApply = date >= new Date(`${r.propertyRates.from}T00:00:00`);
+  const pr = propertyRatesApply ? r.propertyRates : r.rates;
+  // Tax a slice of income [from, to) using the given rates.
+  const slice = (from, to, rates) => {
+    let tax = 0;
+    const bands = [[pa, basicTop, rates.basic], [basicTop, higherTop, rates.higher], [higherTop, Infinity, rates.additional]];
+    for (const [lo, hi, rate] of bands) tax += Math.max(0, Math.min(to, hi) - Math.max(from, lo)) * rate;
+    return tax;
+  };
+  let tax = slice(0, earned, r.rates) + slice(earned, total, pr);
+  const credit = propertyRatesApply ? r.financeCostCredit.after : r.financeCostCredit.before;
+  tax -= Math.min(num(interest), property) * credit;
+  return { tax: Math.max(0, tax), pa, ani };
+}
+
+/** Marginal tax rate on the next £1,000 of earned income. */
+export function marginalRate(args, r = RULES) {
+  const a = incomeTax(args, r).tax;
+  const b = incomeTax({ ...args, earned: num(args.earned) + 1000 }, r).tax;
+  return (b - a) / 1000;
+}
+
+/** Annual allowance after the taper for high earners. */
+export function annualAllowance(thresholdIncome, adjustedIncome, r = RULES) {
+  if (thresholdIncome <= r.taperThresholdIncome || adjustedIncome <= r.taperAdjustedIncome) return r.annualAllowance;
+  return Math.max(r.taperMinimum, r.annualAllowance - (adjustedIncome - r.taperAdjustedIncome) / 2);
+}
+
+/**
+ * Inheritance tax on the second death of a married couple (allowances pass to the
+ * survivor). `pensions` are counted only for deaths from 6 April 2027.
+ * `home` is the value of the family home left to children or grandchildren.
+ */
+export function inheritanceTax({ estate = 0, pensions = 0, home = 0, couple = true, date = new Date() }, r = RULES) {
+  const withPensions = date >= new Date(`${r.iht.pensionsIncludedFrom}T00:00:00`);
+  const total = num(estate) + (withPensions ? num(pensions) : 0);
+  const people = couple ? 2 : 1;
+  let rnrb = Math.min(num(home), r.iht.residenceNilRateBand * people);
+  rnrb = Math.max(0, rnrb - Math.max(0, (total - r.iht.rnrbTaperStart) / 2));
+  const threshold = r.iht.nilRateBand * people + rnrb;
+  const tax = Math.max(0, total - threshold) * r.iht.rate;
+  const taxWithout = Math.max(0, total - (withPensions ? num(pensions) : 0) - threshold) * r.iht.rate;
+  return { total, threshold, tax, fromPensions: tax - taxWithout, withPensions };
+}
