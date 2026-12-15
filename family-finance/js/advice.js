@@ -201,6 +201,27 @@ export function advise({ people, records, assumptions, now = new Date(), money }
         + 'Consider putting new savings into ISAs or your partner\'s pension instead once the higher-rate relief has been used, and plan to draw it down steadily.', p.name);
     }
   }
+  // The tax-free cash chosen on the sliders.
+  const use = assumptions.lumpUse || 'savings';
+  for (const p of proj.people) {
+    const l = s.lumps?.[p.id];
+    if (!l) continue;
+    const yr = proj.years.find((y) => y.year === l.year);
+    const what = use === 'debts'
+      ? `It pays off ${money(yr?.lumpToDebts || 0)} of debts${(yr?.taxFreeCash || 0) - (yr?.lumpToDebts || 0) > 1 ? ' and the rest goes into savings' : ''}. Clearing a mortgage at 4–5% is a guaranteed, tax-free return, and it lowers what you need to live on. `
+      : use === 'spend'
+        ? 'You plan to spend it straight away. That is very Die with Zero: the go-go years are when it buys the most. Just check the "Will it last?" figure still holds. '
+        : 'It moves into savings. Outside a pension its growth can be taxed, so put £20,000 a year each into ISAs, and use it first for the years before the State Pension, when your personal allowance is otherwise unused. ';
+    add('info', 'Retirement', `lump-${p.id}`, `${p.name}: ${money(l.amount)} tax-free cash in ${l.year}`,
+      `${p.name} takes ${money(l.amount)} (about ${money(l.real)} in today's money) tax-free from the pension. ${what}`
+      + `After that, later withdrawals from ${p.name}'s pension are ${l.taxFreeLeft > 0 ? `only ${Math.round(l.taxFreeLeft * 100)}% tax-free` : 'fully taxed as income'}. Taking only tax-free cash does not trigger the ${money(r.mpaa)} money purchase annual allowance. `
+      + 'Since pensions face inheritance tax from April 2027, taking cash out doesn\'t cost you an IHT shelter any more; the reason to leave it in is tax-free growth.', p.name);
+  }
+  const debtsAtRetire = records.filter((x) => x.kind === 'liability').reduce((t, d) => t + debtBalanceOn(d, new Date(`${s.retireYear}-01-01T00:00:00`), now), 0);
+  if (!Object.keys(s.lumps || {}).length && hasDC && debtsAtRetire > 5000) {
+    add('consider', 'Retirement', 'lump-debts', `Clear the ${money(debtsAtRetire)} still owed at retirement with tax-free cash`,
+      `About ${money(debtsAtRetire)} of mortgages and debts are still owed when you have both retired in ${s.retireYear}. Up to 25% of each pension can be taken tax-free. Try the "takes tax-free cash" sliders above with "Pay off mortgages and debts" to see the effect.`);
+  }
   if (proj.people.length === 2) {
     const [a, b] = proj.people.map((p) => s.atRetire[p.id]?.pot || 0);
     const [hi, lo] = a >= b ? [0, 1] : [1, 0];

@@ -243,6 +243,11 @@ async function main() {
         await alex.locator('.adviser').waitFor();
       }
       await alex.locator('input[data-w^="age:"]').first().fill('62');
+      // Tax-free cash at retirement, used to pay off debts.
+      await alex.locator('input[data-w^="lump:"]').first().fill('25');
+      await alex.locator('select[data-w=lumpUse]').selectOption('debts');
+      await alex.locator('.tile', { hasText: /tax-free cash/ }).getByText(/pays off debts/).waitFor();
+      await alex.locator('.adv summary b', { hasText: /tax-free cash in/ }).first().waitFor();
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
       await alex.locator('.tip').waitFor();
       await shot(alex, 'retirement');
