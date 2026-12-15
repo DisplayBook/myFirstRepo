@@ -13,7 +13,7 @@ import {
   pensionMonthly, annualPremium, project, ageOn, mortgagePayment, renewals,
 } from './calc.js';
 import { advise, businessIncome } from './advice.js';
-import { RULES } from './rules.js';
+import { RULES, statePensionAge, ageLabel } from './rules.js';
 
 export const MODEL = 'claude-opus-5-5';
 const SDK_URL = '../../travel-planner/vendor/anthropic/anthropic-sdk.js';
@@ -62,7 +62,7 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
   if (!people.length) L.push('None entered yet (add them in Settings → People).');
   for (const p of people) {
     const age = ageOn(p.dob, now);
-    L.push(`- ${clip(p.name, 60)}: ${age === null ? 'date of birth not entered' : `age ${Math.floor(age)} (born ${p.dob})`}; salary ${gbp(p.salary)} a year gross; projected bonus ${gbp(p.bonus)} (pensionable: ${yesNo(p.bonusPensionable)}); plans to retire at ${num(p.retireAge) || 67}; state pension ${gbp(p.statePension === undefined || p.statePension === '' ? RULES.statePensionFull : p.statePension)} a year from age ${num(p.spa) || 67}.`);
+    L.push(`- ${clip(p.name, 60)}: ${age === null ? 'date of birth not entered' : `age ${Math.floor(age)} (born ${p.dob})`}; salary ${gbp(p.salary)} a year gross; projected bonus ${gbp(p.bonus)} (pensionable: ${yesNo(p.bonusPensionable)}); plans to retire at ${num(p.retireAge) || 67}; state pension ${gbp(p.statePension === undefined || p.statePension === '' ? RULES.statePensionFull : p.statePension)} a year from age ${ageLabel(num(p.spa) || statePensionAge(p.dob)?.age || 67)} in the plan${statePensionAge(p.dob) ? ` (current law for this date of birth: ${statePensionAge(p.dob).label}, from ${statePensionAge(p.dob).date}; the same for men and women)` : ''}.`);
   }
 
   // ----- plan assumptions -----

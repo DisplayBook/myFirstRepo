@@ -188,3 +188,21 @@ test('drawdown calculator: each person set by hand adds up to the total', () => 
   const auto = drawdownTax(people, recs, {}, { gross: 40000, savings: 8000, statePension: true, now: NOW });
   assert.ok(auto.tax < r.tax); // sharing it saves tax
 });
+
+test('State Pension age from the date of birth, and the adviser flags a wrong one', async () => {
+  const { statePensionAge, ageLabel } = await import('../../family-finance/js/rules.js');
+  const { advise } = await import('../../family-finance/js/advice.js');
+  assert.equal(statePensionAge('1970-01-01').age, 67);
+  assert.equal(statePensionAge('1980-06-01').age, 68);
+  assert.equal(statePensionAge('1960-09-20').label, '66 and 6 months');
+  assert.equal(statePensionAge('1977-04-20').date, '2044-05-06');
+  assert.equal(statePensionAge('1978-03-10').date, '2046-03-06');
+  assert.equal(statePensionAge('1978-03-10').label, '67 and 11 months');
+  assert.equal(ageLabel(67.917), '67 and 11 months');
+  // Blank: the plan uses the legal age.
+  const people = [{ id: 'a', name: 'A', dob: '1980-06-01', retireAge: 65, statePension: 12000, spa: '' }];
+  assert.equal(project(people, [], {}, NOW).people[0].spa, 68);
+  const res = advise({ people: [{ ...people[0], spa: 67 }], records: [], assumptions: {}, now: NOW, money: (v) => `£${Math.round(v)}` });
+  const item = res.items.find((i) => i.id === 'spa-a');
+  assert.ok(item && item.level === 'act' && /68/.test(item.title), JSON.stringify(item));
+});

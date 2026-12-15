@@ -213,6 +213,53 @@ export function rulesForYear(year, infl = 0.025, r = RULES) {
   return { ...r, personalAllowance: r.personalAllowance * f, paTaperStart: r.paTaperStart * f, basicBand: r.basicBand * f, higherRateStart: r.higherRateStart * f, additionalRateStart: r.additionalRateStart * f };
 }
 
+/**
+ * State Pension age under current law (Pensions Acts 2011, 2014 and 2007), the same for
+ * men and women, from the date of birth (ISO yyyy-mm-dd). Returns { age (years, with
+ * months as a fraction), date (ISO), label } or null without a date of birth.
+ * - born before 6 Apr 1960: 66
+ * - 6 Apr 1960 to 5 Mar 1961: 66 and 1 to 11 months
+ * - 6 Mar 1961 to 5 Apr 1977: 67
+ * - 6 Apr 1977 to 5 Apr 1978: a date between 6 May 2044 and 6 Mar 2046
+ * - from 6 Apr 1978: 68
+ * The government reviews this regularly; the rise to 68 could be brought forward.
+ */
+export function statePensionAge(dob) {
+  if (!dob || !/^\d{4}-\d{2}-\d{2}/.test(dob)) return null;
+  const [y, m, d] = dob.slice(0, 10).split('-').map(Number);
+  const born = Date.UTC(y, m - 1, d);
+  const on = (yy, mm, dd) => Date.UTC(yy, mm - 1, dd);
+  const addYM = (years, months) => { const t = new Date(born); t.setUTCFullYear(t.getUTCFullYear() + years); t.setUTCMonth(t.getUTCMonth() + months); return t; };
+  let date;
+  if (born < on(1960, 4, 6)) date = addYM(66, 0);
+  else if (born < on(1961, 3, 6)) {
+    // One more month for each month born after 6 April 1960.
+    const months = (y - 1960) * 12 + (m - 4) + (d >= 6 ? 1 : 0);
+    date = addYM(66, Math.min(11, Math.max(1, months)));
+  } else if (born < on(1977, 4, 6)) date = addYM(67, 0);
+  else if (born < on(1978, 4, 6)) {
+    // Fixed dates, two months apart, for each month of birth.
+    const k = (y - 1977) * 12 + (m - 4) - (d < 6 ? 1 : 0); // 0 for 6 Apr–5 May 1977
+    const t = new Date(on(2044, 5, 6));
+    t.setUTCMonth(t.getUTCMonth() + 2 * Math.min(11, Math.max(0, k)));
+    date = t;
+  } else date = addYM(68, 0);
+  // Whole years and months from birth to that date (calendar months).
+  let total = (date.getUTCFullYear() - y) * 12 + (date.getUTCMonth() - (m - 1));
+  if (date.getUTCDate() < d) total -= 1;
+  const days = (date - addYM(0, total)) / 864e5;
+  const whole = Math.floor(total / 12);
+  const months = total % 12;
+  return { age: Math.round((total / 12 + days / 365.25) * 1000) / 1000, date: date.toISOString().slice(0, 10), label: months ? `${whole} and ${months} month${months > 1 ? 's' : ''}` : String(whole) };
+}
+
+/** An age in years (months as a fraction) as words: 67.92 → "67 and 11 months". */
+export function ageLabel(age) {
+  const total = Math.floor(Number(age) * 12 + 0.05); // whole months (67.98 is 67 and 11 months)
+  const whole = Math.floor(total / 12), months = total % 12;
+  return months ? `${whole} and ${months} month${months > 1 ? 's' : ''}` : String(whole);
+}
+
 /** Corporation tax on a year's profit (small profits rate, marginal relief, main rate). */
 export function corporationTax(profit, r = RULES) {
   const p = Math.max(0, num(profit));

@@ -6,7 +6,7 @@
 // This is guidance to help you plan and ask the right questions. It is not regulated
 // financial advice: check big decisions with an adviser or accountant.
 
-import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax, dividendTax } from './rules.js';
+import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax, dividendTax, statePensionAge, ageLabel } from './rules.js';
 import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount, isInterestOnly, debtPayment, debtBalanceOn } from './calc.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -270,6 +270,22 @@ export function advise({ people, records, assumptions, now = new Date(), money }
     }
   }
 
+  // ---------- State Pension age ----------
+  for (const p of people) {
+    const legal = statePensionAge(p.dob);
+    const entered = num(p.spa);
+    if (!legal || !entered || Math.abs(entered - legal.age) < 0.05) continue;
+    const sp = p.statePension === undefined || p.statePension === '' ? r.statePensionFull : num(p.statePension);
+    if (entered < legal.age) {
+      add('act', 'Retirement', `spa-${p.id}`, `${p.name}: State Pension from ${legal.label}, not ${ageLabel(entered)}`,
+        `Under current law ${p.name}'s State Pension starts on ${legal.date.split('-').reverse().join('/')}, at ${legal.label}. It depends only on the date of birth: it's the same for men and women. `
+        + `The plan uses ${ageLabel(entered)}, so it counts about ${money(sp * (legal.age - entered))} of State Pension (today's money) that won't be paid. Change it in Settings → People (the form offers the right age). The government reviews this regularly and the rise to 68 could come sooner, so check gov.uk/state-pension-age and your forecast.`, p.name);
+    } else {
+      add('info', 'Retirement', `spa-${p.id}`, `${p.name}: State Pension age set later than the law`,
+        `The plan starts ${p.name}'s State Pension at ${ageLabel(entered)}; under current law it starts at ${legal.label} (${legal.date.split('-').reverse().join('/')}). That's fine if you plan to defer it (it grows by about 5.8% for each year you wait) or want a safety margin; otherwise change it in Settings → People.`, p.name);
+    }
+  }
+
   // ---------- tax in retirement ----------
   for (const p of proj.people) {
     const rows = proj.years.filter((y) => y.taxable?.[p.id] !== null && y.taxable?.[p.id] !== undefined);
@@ -282,7 +298,7 @@ export function advise({ people, records, assumptions, now = new Date(), money }
     }
     if (bridge.length && hasDC) {
       add('consider', 'Retirement', `bridge-${p.id}`, `${p.name}: use the tax-free years before the State Pension`,
-        `Between retiring and State Pension age (${p.spa}), ${p.name}'s personal allowance is largely unused. Drawing about ${money(r.personalAllowance / 0.75)} a year from pensions in those years is tax-free (25% tax-free cash plus the £12,570 allowance). `
+        `Between retiring and State Pension age (${ageLabel(p.spa)}), ${p.name}'s personal allowance is largely unused. Drawing about ${money(r.personalAllowance / 0.75)} a year from pensions in those years is tax-free (25% tax-free cash plus the £12,570 allowance). `
         + 'Once the State Pension starts it uses almost the whole allowance, so later withdrawals are taxed at 20% or more.', p.name);
     }
   }

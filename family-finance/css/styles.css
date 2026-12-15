@@ -318,3 +318,4 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
   .adv-list { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem 1rem; align-items: start; }
 }
 @media (min-width: 1300px) { main.dash > .span2 { grid-column: span 2; } }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }

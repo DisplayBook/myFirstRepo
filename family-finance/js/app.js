@@ -6,7 +6,7 @@ import {
 } from './calc.js';
 import { stackedArea } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
-import { RULES } from './rules.js';
+import { RULES, statePensionAge, ageLabel } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId, idToken } from './store.js';
 import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
 import { aiProxyUrl } from './config.js';
@@ -831,7 +831,7 @@ function renderTaxCard(proj, a) {
     </div>
     <label class="check"><input type="checkbox" id="tc-limit" ${tc.limit ? 'checked' : ''} ${budget < 1000 ? 'disabled' : ''}> Keep within our plan (${money(budget)} a year)</label>
     <p class="small tc-budget" id="tc-budget"></p>
-    <label class="check"><input type="checkbox" id="tc-state" ${tc.withState ? 'checked' : ''}> Include State Pensions${ppl.some((p) => p.retireAge < p.spa) ? ' (from 67 or your State Pension age)' : ''}</label>
+    <label class="check"><input type="checkbox" id="tc-state" ${tc.withState ? 'checked' : ''}> Include State Pensions${ppl.some((p) => p.retireAge < p.spa) ? ` (from ${ppl.map((p) => `${esc(p.name)} ${ageLabel(p.spa)}`).join(', ')})` : ''}</label>
     <div id="tc-result"></div>
   </section>`;
   const potWarn = () => {
@@ -968,7 +968,7 @@ function viewSettings() {
     <label class="field"><span>Your name (shows who changed what)</span><input id="my-name" value="${esc(s.name)}"></label>
   </section>
   <section class="card"><div class="sec-head"><h2>People</h2><button class="btn small" data-person="">＋ Add person</button></div>
-    ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)}${p.salary ? ` · salary ${money(p.salary)}` : ''}${p.bonus ? ` · bonus ${money(p.bonus)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
+    ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)} · State Pension at ${esc(ageLabel(Number(p.spa) || statePensionAge(p.dob)?.age || 67))}${statePensionAge(p.dob) && Number(p.spa) && Math.abs(Number(p.spa) - statePensionAge(p.dob).age) >= 0.05 ? ` <span class="warn">(law says ${esc(statePensionAge(p.dob).label)})</span>` : ''}${p.salary ? ` · salary ${money(p.salary)}` : ''}${p.bonus ? ` · bonus ${money(p.bonus)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
   </section>
   <section class="card"><h2>Assumptions</h2>
     <form id="assume" class="form">
@@ -1079,7 +1079,8 @@ async function bindSettings() {
 
 function editPerson(id) {
   const existing = people().find((p) => p.id === id);
-  const p = existing || { id: newId(10), retireAge: 67, spa: 67, statePension: 12548 };
+  const p = existing || { id: newId(10), retireAge: 67, spa: '', statePension: 12548 };
+  const legal0 = statePensionAge(p.dob);
   openSheet(`<form class="form"><header class="sheet-head"><h2>${existing ? 'Edit' : 'Add'} person</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
     <label class="field"><span>Name</span><input name="name" value="${esc(p.name)}" required></label>
     <label class="field"><span>Date of birth</span><input name="dob" type="date" value="${esc(p.dob)}"></label>
@@ -1088,15 +1089,35 @@ function editPerson(id) {
     <label class="check"><input type="checkbox" name="bonusPensionable" ${p.bonusPensionable ? 'checked' : ''}> Pension contributions are also paid on the bonus<small>Tick if your workplace pension takes its % from bonuses too (check your payslip or scheme rules).</small></label>
     <label class="field"><span>Planned retirement age</span><input name="retireAge" type="number" value="${esc(p.retireAge)}"></label>
     <label class="field"><span>State pension a year (today’s money)</span><input name="statePension" type="number" step="1" value="${esc(p.statePension)}"><small>Full new state pension is £12,547.60 a year from April 2026. Check yours at gov.uk/check-state-pension. Put 0 if none.</small></label>
-    <label class="field"><span>State pension age</span><input name="spa" type="number" value="${esc(p.spa)}"></label>
+    <label class="field"><span>State pension age</span><input name="spa" type="number" step="any" min="55" max="75" value="${esc(p.spa === '' || p.spa === undefined ? legal0?.age ?? '' : p.spa)}" placeholder="from date of birth"><small data-spa-hint></small></label>
     <div class="actions">${existing ? '<button type="button" class="btn danger" data-del>Remove</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div></form>`);
   const form = $('form', sheetBody);
   form.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  // The State Pension age comes from the date of birth (the same for men and women).
+  let legal = legal0;
+  const spaHint = () => {
+    const h = $('[data-spa-hint]', form);
+    const v = Number(form.elements.spa.value);
+    if (!legal) { h.textContent = 'Add a date of birth to fill this in from the current law.'; return; }
+    const same = Math.abs(v - legal.age) < 0.05;
+    h.innerHTML = `Current law for this date of birth: <b>${legal.label}</b> (from ${dateFmt(legal.date)}), the same for men and women.${same ? '' : ` <button type="button" class="linkbtn" data-use-spa>Use ${legal.label}</button>`} Check yours at gov.uk/state-pension-age.`;
+    $('[data-use-spa]', form)?.addEventListener('click', () => { form.elements.spa.value = legal.age; spaHint(); });
+  };
+  form.elements.dob.addEventListener('change', () => {
+    const before = legal;
+    legal = statePensionAge(form.elements.dob.value);
+    const cur = Number(form.elements.spa.value);
+    // Follow the date of birth unless an age of their own has been typed in.
+    if (legal && (!form.elements.spa.value || cur === 67 || (before && Math.abs(cur - before.age) < 0.05))) form.elements.spa.value = legal.age;
+    spaHint();
+  });
+  form.elements.spa.addEventListener('input', spaHint);
+  spaHint();
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const f = form.elements;
     const n = (k) => (f[k].value === '' ? '' : Number(f[k].value));
-    const next = { ...p, name: f.name.value.trim(), dob: f.dob.value, salary: n('salary'), bonus: n('bonus'), bonusPensionable: f.bonusPensionable.checked, retireAge: n('retireAge') || 67, statePension: n('statePension'), spa: n('spa') || 67 };
+    const next = { ...p, name: f.name.value.trim(), dob: f.dob.value, salary: n('salary'), bonus: n('bonus'), bonusPensionable: f.bonusPensionable.checked, retireAge: n('retireAge') || 67, statePension: n('statePension'), spa: n('spa') || statePensionAge(f.dob.value)?.age || 67 };
     if (!next.name) return;
     saveMeta({ people: existing ? people().map((x) => (x.id === p.id ? next : x)) : [...people(), next] });
     state.whatIf = null;
@@ -1169,7 +1190,7 @@ function bindSetup() {
     setSettings({ name: me });
     const kind = cloudConfigured() && !f.local?.checked ? 'cloud' : 'local';
     const id = newId(24);
-    const mk = (name) => ({ id: newId(10), name, retireAge: 67, spa: 67, statePension: 12548 });
+    const mk = (name) => ({ id: newId(10), name, retireAge: 67, spa: '', statePension: 12548 });
     const meta = { name: 'Our household', currency: 'GBP', people: [mk(me), ...(f.partner.value.trim() ? [mk(f.partner.value.trim())] : [])], assumptions: { ...DEFAULT_ASSUMPTIONS }, created: new Date().toISOString() };
     const btn = e.submitter; if (btn) btn.disabled = true;
     try {
