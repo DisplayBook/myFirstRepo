@@ -177,3 +177,29 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9rem; margin
 .setup { max-width: 520px; margin: 0 auto; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(90px + env(safe-area-inset-bottom)); background: var(--text); color: var(--bg); padding: .6rem 1rem; border-radius: 10px; z-index: 20; max-width: 90vw; font-size: .92rem; }
 @media (prefers-reduced-motion: no-preference) { .row, .prop, .btn { transition: background .15s, border-color .15s; } }
+
+/* ownership */
+.own { display: inline-block; font-size: .74rem; font-weight: 600; padding: 0 .45rem; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.own.joint { border-color: var(--accent); color: var(--accent); }
+.owners { display: flex; flex-wrap: wrap; gap: .5rem; margin: .4rem 0 .2rem; }
+.owners .own { display: inline-flex; gap: .5rem; align-items: center; padding: .3rem .7rem; font-size: .85rem; }
+.owners .own b { color: var(--text); font-variant-numeric: tabular-nums; }
+h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
+
+/* adviser */
+.adviser .tiles .tile { background: var(--bg); box-shadow: none; }
+.adv-h { margin: 1.1rem 0 .4rem; font-size: .95rem; }
+.adv-h.act { color: var(--bad); } .adv-h.good { color: var(--good); }
+.adv-list { display: flex; flex-direction: column; gap: .4rem; }
+.adv { border: 1px solid var(--line); border-radius: 12px; padding: .6rem .8rem; border-left-width: 4px; }
+.adv.act { border-left-color: var(--bad); } .adv.consider { border-left-color: var(--warn); }
+.adv.good { border-left-color: var(--good); } .adv.info { border-left-color: var(--line); }
+.adv summary { cursor: pointer; display: flex; gap: .6rem; align-items: baseline; color: var(--text); font-size: 1rem; margin: 0; list-style: none; }
+.adv summary::-webkit-details-marker { display: none; }
+.adv summary b { flex: 1; }
+.adv summary::after { content: "▾"; color: var(--muted); }
+.adv[open] summary::after { content: "▴"; }
+.adv-area { font-size: .72rem; color: var(--muted); white-space: nowrap; }
+.adv p { margin: .5rem 0 .1rem; font-size: .92rem; }
+.rules { margin-top: 1rem; }
+.rules ul { padding-left: 1.1rem; }

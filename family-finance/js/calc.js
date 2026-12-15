@@ -301,21 +301,46 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       const owner = ppl.find((p) => p.id === d.owner) || ppl[0];
       if (ageIn(owner, yEnd) >= d.from) fixedIncome += d.income * deflate;
     }
-    if (allRetired) need += Math.max(0, num(a.targetIncome) * deflate - fixedIncome);
+    // Die with Zero spending pattern: spend most in the active "go-go" years, less
+    // in the "slow-go" years (75+) and the "no-go" years (85+), by the older person's age.
+    const oldest = Math.max(...ppl.map((p) => ageIn(p, yEnd)));
+    const phase = a.spendPattern === 'dwz' ? (oldest >= 85 ? 0.7 : oldest >= 75 ? 0.85 : 1) : 1;
+    if (allRetired) need += Math.max(0, num(a.targetIncome) * phase * deflate - fixedIncome);
     const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
     need += bucketCost;
     let drawn = 0;
+    const pensionDrawn = {};
     if (need > 0) {
-      const fromSavings = Math.min(saved, need);
-      saved -= fromSavings; need -= fromSavings; drawn += fromSavings;
-      const open = pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return ageIn(o, yEnd) >= a.accessAge && pot.balance > 0; });
-      const avail = open.reduce((s, x) => s + x.balance, 0);
-      const take = Math.min(avail, need);
-      for (const pot of open) pot.balance -= take * (pot.balance / avail || 0);
-      need -= take; drawn += take;
+      const fromSavingsStep = () => {
+        const fromSavings = Math.min(saved, need);
+        saved -= fromSavings; need -= fromSavings; drawn += fromSavings;
+      };
+      const fromPotsStep = () => {
+        const open = pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return ageIn(o, yEnd) >= a.accessAge && pot.balance > 0; });
+        const avail = open.reduce((s, x) => s + x.balance, 0);
+        const take = Math.min(avail, need);
+        for (const pot of open) {
+          const t = take * (pot.balance / avail || 0);
+          pot.balance -= t;
+          pensionDrawn[pot.owner] = (pensionDrawn[pot.owner] || 0) + t;
+        }
+        need -= take; drawn += take;
+      };
+      // Since unused pensions count for inheritance tax from April 2027, the default is
+      // to draw pensions first and keep ISAs/savings (which can be passed on or given away).
+      if (a.drawOrder === 'savings') { fromSavingsStep(); fromPotsStep(); } else { fromPotsStep(); fromSavingsStep(); }
       if (need > 1 && allRetired) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
     }
-    snapshot(yEnd, { drawn, fixedIncome, bucketCost, shortfall: need > 1 ? need : 0 });
+    // Taxable retirement income per person (nominal): state pension, DB pension and
+    // 75% of pension withdrawals (25% is normally tax-free).
+    const taxable = {};
+    for (const p of ppl) {
+      let inc = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
+      for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) inc += d.income * deflate;
+      inc += (pensionDrawn[p.id] || 0) * 0.75;
+      taxable[p.id] = ageIn(p, yEnd) >= p.retireAge ? inc : null;
+    }
+    snapshot(yEnd, { drawn, fixedIncome, bucketCost, pensionDrawn, taxable, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -333,6 +358,40 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     ranOut,
     ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
     shortfallYears,
+    // What is left at the end of the plan, in today's money.
+    leftAtEnd: years[years.length - 1].real,
+    leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,
   };
   return { years, people: ppl, summary };
+}
+
+/**
+ * Die with Zero: the most the household could spend each year (today's money, at the
+ * go-go level when spendPattern is 'dwz') and still not run out before endAge.
+ */
+export function maxSpend(people, records, assumptions = {}, now = new Date()) {
+  let lo = 0, hi = 500000;
+  if (project(people, records, { ...assumptions, targetIncome: 0 }, now).summary?.ranOut) return 0;
+  for (let i = 0; i < 26; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (project(people, records, { ...assumptions, targetIncome: mid }, now).summary.ranOut) hi = mid; else lo = mid;
+  }
+  return Math.floor(lo / 100) * 100;
+}
+
+/**
+ * Die with Zero ("buy back time"): the earliest you could both retire, moving both
+ * retirement ages by the same number of years, without running out at your current
+ * spending. Returns the change in years (negative = earlier), or null if even five
+ * years later is not enough.
+ */
+export function earliestRetirement(people, records, assumptions = {}, now = new Date()) {
+  const base = Object.fromEntries(people.map((p) => [p.id, Number(assumptions.retireAges?.[p.id]) || Number(p.retireAge) || 67]));
+  const minAge = (p) => Math.ceil(ageOn(p.dob, now) ?? 40) + 1;
+  for (let d = -15; d <= 5; d += 1) {
+    const ages = Object.fromEntries(people.map((p) => [p.id, Math.max(minAge(p), base[p.id] + d)]));
+    if (people.some((p) => base[p.id] + d < minAge(p)) && d < 0) continue;
+    if (!project(people, records, { ...assumptions, retireAges: ages }, now).summary.ranOut) return { years: d, ages };
+  }
+  return null;
 }
