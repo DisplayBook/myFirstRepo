@@ -401,6 +401,7 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   if (dla > 0) {
     add('consider', 'Business', 'dla', `Draw your ${money(dla)} director's loan tax-free`,
       `The business owes you ${money(dla)} on the director's loan account. Repaying it is tax-free, because it is your own money coming back, so take it before salary or dividends. `
+      + (s.dla && assumptions.business && s.dla.repaidReal > 0 ? `The retirement plan does this: the first ${money(s.dla.repaidReal)} the company pays out (today's money) repays the loan tax-free${s.dla.clearedYear ? `, cleared by ${s.dla.clearedYear}` : ''}, and only what's taken above it is taxed as dividends. ` : '')
       + 'Good times to draw it: the years between retiring and the State Pension, or to pay for bucket-list items. It is already yours, so it counts in your net worth (and your estate). Keep the company\'s records up to date with your accountant.');
   } else if (dla < 0) {
     add('act', 'Business', 'dla-owed', `You owe the company ${money(-dla)}`,

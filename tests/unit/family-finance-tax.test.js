@@ -245,3 +245,36 @@ test('property business: values rise, repayment mortgages fall, income projected
   const res = advise({ people, records: recs, assumptions: {}, now: NOW, money: (v) => `£${Math.round(v)}` });
   assert.ok(res.items.some((i) => i.id === 'prop-growth'));
 });
+
+test("director's loan: money taken from the company repays it tax-free first, only the rest is dividends", async () => {
+  const { companyDraw, dlaOwed } = await import('../../family-finance/js/calc.js');
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 60, statePension: 12000 }, { id: 'b', name: 'B', dob: '1960-01-01', retireAge: 60, statePension: 12000 }];
+  const dla = { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 50000 };
+  assert.deepEqual(dlaOwed(people, [dla, { ...dla, owner: 'joint', balance: 10000 }, { ...dla, balance: -500 }]), { a: 55000, b: 5000 });
+  const left = { a: 30000, b: 0 };
+  const d1 = companyDraw(20000, left, ['a', 'b']);
+  assert.equal(d1.repaidTotal, 20000);
+  assert.equal(d1.dividends.a + d1.dividends.b, 0);
+  const d2 = companyDraw(20000, left, ['a', 'b']);
+  assert.equal(d2.repaid.a, 10000);
+  assert.equal(d2.dividends.a, 5000);
+  assert.equal(d2.dividends.b, 5000);
+  assert.equal(left.a, 0);
+  // A company paying £30k a year: with a big director's loan, no dividend tax at first.
+  const co = { kind: 'property', id: 'c', value: 600000, rent: 3500, heldBy: 'company' };
+  const a = { business: businessFlows(people, [co]) };
+  const without = project(people, [co], a, NOW);
+  const withDla = project(people, [co, { ...dla, balance: 100000 }], a, NOW);
+  assert.ok(withDla.summary.lifetimeTax < without.summary.lifetimeTax - 1000);
+  assert.ok(withDla.summary.dla.clearedYear > NOW.getFullYear());
+  near(withDla.summary.dla.left, 0, 1);
+  const firstYear = withDla.years.find((y) => y.taxBy);
+  assert.ok(firstYear.dlaRepaid > 0);
+  // The calculator: tax on company money only above the loan.
+  const t0 = drawdownTax(people, [co], a, { business: 30000, now: NOW });
+  const t1 = drawdownTax(people, [co, { ...dla, balance: 20000 }], a, { business: 30000, now: NOW });
+  assert.equal(t1.dlaRepaid, 20000);
+  assert.ok(t1.sources.business.tax < t0.sources.business.tax);
+  const t2 = drawdownTax(people, [co, { ...dla, balance: 40000 }], a, { business: 30000, now: NOW });
+  near(t2.sources.business.tax, 0, 0.5);
+});
