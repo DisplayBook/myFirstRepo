@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText } from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
@@ -375,12 +375,33 @@ function renewalRow(r) {
 
 // ---------- screens ----------
 
+// The Home page's retirement summary: the saved plan's own answer, in today's money.
+function homeRetireText(proj, a) {
+  const s = proj.summary;
+  const ppl = proj.people;
+  const ry = proj.years.find((y) => y.year === s.retireYear);
+  const ages = ry ? ` (${ppl.map((p) => `${esc(p.name)} ${Math.floor(ry.ages[p.id])}`).join(', ')})` : '';
+  const max = maxSpend(ppl, state.records, a);
+  const more = max ? ` You could spend up to <b>${money(max)}</b> a year and last to ${a.endAge || 95}.` : '';
+  let verdict;
+  if (s.ranOut && s.shortfall) {
+    const sf = s.shortfall;
+    const n = proj.years.filter((y) => y.income && y.year >= sf.from).length || 1;
+    const covered = (sf.wantReal - sf.missingReal) / n;
+    verdict = `<span class="warn">⚠ Enough until ${sf.from - 1}; after that your income covers about ${Math.round(sf.cover * 100)}% of it (about ${money(covered)} a year in today’s money).</span>${more}`;
+  } else verdict = `<span class="good">✓ Lasts to age ${a.endAge || 95}.</span>${max > a.targetIncome * 1.02 ? more : ''}`;
+  return `<p>Our saved plan: <b>${money(a.targetIncome)}</b> a year to spend (after tax, today’s money) once you’ve both retired in ${s.retireYear}${ages}. ${verdict}</p>
+    <p class="muted small">Pensions & savings then: ${money(s.totalAtRetireReal)} in today’s money, plus the home and the property business.</p>`;
+}
+
 function viewHome() {
   const ps = personalSummary(state.records);
   const bs = portfolioSummary(ofKind('property'), state.records);
   const ren = renewals(state.records);
   const soon = ren.filter((r) => r.days <= 90);
-  const proj = project(people(), state.records, assumptions());
+  // The saved plan, worked out exactly as the planner does (rental income, the company, the home...).
+  const planA = people().length ? whatIfAssumptions(planOf(null)) : assumptions();
+  const proj = project(people(), state.records, planA);
   const s = proj.summary;
   const bucket = ofKind('bucket');
   const done = bucket.filter((b) => b.done).length;
@@ -394,8 +415,7 @@ function viewHome() {
   </div>
   <a class="card link" href="#/retire">
     <h2>Retirement</h2>
-    ${s ? `<p>Projected savings & pensions when you’ve both retired (${s.retireYear}): <b>${money(s.totalAtRetireReal)}</b> in today’s money.</p>
-    <p>Estimated income: <b>${money(s.incomeReal)}</b> a year including state pensions. ${s.ranOut ? `<span class="warn">⚠ At ${money(assumptions().targetIncome)} a year there isn’t enough from ${s.ranOut}${s.shortfall ? ` (income covers about ${Math.round(s.shortfall.cover * 100)}% from then on)` : ''}.</span>` : '<span class="good">✓ Lasts to age 95 at your target spending.</span>'}</p>` : '<p>Add the two of you in Settings → People to see your retirement projection.</p>'}
+    ${s && people().length ? homeRetireText(proj, planA) : '<p>Add the two of you in Settings → People to see your retirement projection.</p>'}
     <span class="more">Open the planner →</span>
   </a>
   <section class="card">
@@ -1867,10 +1887,8 @@ async function adviserAuth() {
 /** The plan the adviser talks about: the retirement screen's sliders if set, else the saved plan. */
 function currentPlan() {
   if (state.whatIf) return { a: whatIfAssumptions(), whatIf: true };
-  const a = assumptions();
-  const on = a.includeBusiness !== false && ofKind('property').length;
-  const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { a: { ...a, retireAges: Object.fromEntries(people().map((p) => [p.id, Number(p.retireAge) || 67])), businessIncome: biz, business: on ? businessFlows(people(), state.records) : null }, whatIf: false };
+  if (!people().length) return { a: assumptions(), whatIf: false };
+  return { a: whatIfAssumptions(planOf(null)), whatIf: false };
 }
 
 function starters() {
