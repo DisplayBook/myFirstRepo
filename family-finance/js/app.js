@@ -543,11 +543,17 @@ function shortText(sf, target, ppl) {
   return `Not enough for your spending ${yrs}${cover}${lock}. Spend less, retire later or save more.`;
 }
 
+// What "Gradually less" means in practice.
+function declineNote(w) {
+  const f = (age) => Math.max(0.5, (1 - w.spendDecline / 100) ** Math.max(0, age - w.spendDeclineFrom));
+  return `About ${Math.round(f(85) * 100)}% of your spending at 85 and ${Math.round(f(95) * 100)}% at 95 (never below half).`;
+}
+
 // One-line summaries shown on the folded plan sections.
 function planSummaries(w) {
   const co = w.companyMode === 'fixed' ? `${money(w.companyDraw ?? 0)} a year` : w.companyMode === 'all' ? 'all of it' : 'as needed';
   return {
-    spend: `${money(w.targetIncome)} a year`,
+    spend: `${money(w.targetIncome)} a year${w.spendPattern === 'flat' ? '' : ', less later'}${w.careCost ? ' + care' : ''}`,
     grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
     company: co,
     lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
@@ -555,37 +561,92 @@ function planSummaries(w) {
   };
 }
 
-function viewRetire() {
+// Saved plans to compare: "Our plan" (the saved assumptions) plus named ones.
+const savedPlans = () => (Array.isArray(state.meta.plans) ? state.meta.plans : []);
+const activePlan = () => savedPlans().find((p) => p.id === state.activePlan) || null;
+const planCopy = (w) => JSON.parse(JSON.stringify(w));
+const stableJSON = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
+function planPicker() {
+  const plans = savedPlans();
+  if (!plans.length) return '';
+  return `<label class="field plan-pick"><span>Plan</span><select data-plan-pick>
+    <option value="">Our plan</option>
+    ${plans.map((p) => `<option value="${esc(p.id)}" ${state.activePlan === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+  </select></label>`;
+}
+// A saved plan's settings, filling in anything added since it was saved.
+const planOf = (id) => {
   const ppl = people();
-  if (!ppl.length) return `<h1>Retirement</h1><section class="card">${empty('First add the two of you (date of birth, salary, retirement age) in <a href="#/settings">Settings → People</a>.')}</section>`;
   const a = assumptions();
-  const w = state.whatIf || (state.whatIf = {
-    retireAges: Object.fromEntries(ppl.map((p) => [p.id, Number(p.retireAge) || 67])),
+  const base = fillPlan(planFrom(a, ppl), a, ppl);
+  const p = savedPlans().find((x) => x.id === id);
+  if (!p) return base;
+  const w = { ...base, ...planCopy(p.plan) };
+  for (const x of ppl) if (w.retireAges[x.id] === undefined) w.retireAges[x.id] = base.retireAges[x.id];
+  return fillPlan(w, a, ppl);
+};
+
+// Fill in anything a plan doesn't say yet (newer settings, the home-sale details).
+function fillPlan(w, a, ppl) {
+  w.spendDecline ??= a.spendDecline ?? 1.5;
+  w.spendDeclineFrom ??= a.spendDeclineFrom ?? 70;
+  w.careCost ??= a.careCost ?? 0;
+  w.careYears ??= a.careYears ?? 3;
+  if (w.rentGrowth === undefined) w.rentGrowth = a.rentGrowth ?? a.inflation;
+  if (w.propertyGrowth === undefined) w.propertyGrowth = a.propertyGrowth ?? 3;
+  w.lumpPct ||= {};
+  w.lumpAge ||= { ...(a.lumpAge || {}) };
+  for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
+  const homeNow = state.records.filter((r) => r.kind === 'account' && r.type === 'home' && Number(r.balance) > 0).reduce((t, r) => t + Number(r.balance), 0);
+  const y0 = new Date().getFullYear();
+  const bothRetiredYr = y0 + Math.max(...ppl.map((p) => Math.ceil((w.retireAges[p.id] ?? 67) - (ageOn(p.dob) ?? 40))));
+  w.homeSale ||= { ...(a.homeSale || { mode: 'keep' }) };
+  w.homeSale.year ||= Math.max(y0 + 1, bothRetiredYr);
+  w.homeSale.newHome ??= Math.round((homeNow * 0.5) / 10000) * 10000;
+  w.homeSale.rent ??= 2000;
+  return w;
+}
+
+// The plan's sliders and choices, from saved assumptions (or the standard ones).
+function planFrom(a, ppl, retireAge = (p) => Number(p.retireAge) || 67) {
+  return {
+    retireAges: Object.fromEntries(ppl.map((p) => [p.id, retireAge(p)])),
     extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
     includeBusiness: a.includeBusiness !== false,
     companyMode: a.companyMode || (a.companyDraw !== undefined && a.companyDraw !== null && a.companyDraw !== '' ? 'fixed' : 'needed'),
     companyDraw: a.companyDraw ?? null,
-    lumpPct: { ...(a.lumpPct || {}) }, lumpUse: a.lumpUse || 'savings',
+    lumpPct: { ...(a.lumpPct || {}) }, lumpAge: { ...(a.lumpAge || {}) }, lumpUse: a.lumpUse || 'savings',
     rentGrowth: a.rentGrowth ?? a.inflation,
     propertyGrowth: a.propertyGrowth ?? 3,
     homeSale: { ...(a.homeSale || { mode: 'keep' }) },
+    spendDecline: a.spendDecline ?? 1.5, spendDeclineFrom: a.spendDeclineFrom ?? 70,
+    careCost: a.careCost ?? 0, careYears: a.careYears ?? 3,
+  };
+}
+
+// Standard settings: everyone retires at their State Pension age, no tax-free cash
+// taken early, 5% growth, £40,000 a year, the home kept, no care costs.
+function standardPlan(ppl) {
+  const a = assumptions();
+  return planFrom({ ...DEFAULT_ASSUMPTIONS, inflation: a.inflation }, ppl, (p) => {
+    const age = Math.floor(ageOn(p.dob) ?? 40);
+    return Math.min(75, Math.max(age + 1, 50, Math.ceil(Number(p.spa) || statePensionAge(p.dob)?.age || 67)));
   });
-  if (w.rentGrowth === undefined) w.rentGrowth = a.rentGrowth ?? a.inflation;
-  if (w.propertyGrowth === undefined) w.propertyGrowth = a.propertyGrowth ?? 3;
-  w.lumpPct ||= {};
+}
+
+function viewRetire() {
+  const ppl = people();
+  if (!ppl.length) return `<h1>Retirement</h1><section class="card">${empty('First add the two of you (date of birth, salary, retirement age) in <a href="#/settings">Settings → People</a>.')}</section>`;
+  const a = assumptions();
+  if (state.activePlan && !activePlan()) state.activePlan = null; // deleted on the other device
+  const w = state.whatIf || (state.whatIf = state.activePlan ? planOf(state.activePlan) : planFrom(a, ppl));
+  fillPlan(w, a, ppl);
+  const hsale = w.homeSale;
   const homeRecs = state.records.filter((r) => r.kind === 'account' && r.type === 'home' && Number(r.balance) > 0);
   const homeNow = homeRecs.reduce((t, r) => t + Number(r.balance), 0);
   const y0 = new Date().getFullYear();
-  const bothRetiredYr = y0 + Math.max(...ppl.map((p) => Math.ceil((w.retireAges[p.id] ?? 67) - (ageOn(p.dob) ?? 40))));
-  w.homeSale ||= { ...(a.homeSale || { mode: 'keep' }) };
-  const hsale = w.homeSale;
-  hsale.year ||= Math.max(y0 + 1, bothRetiredYr);
-  hsale.newHome ??= Math.round((homeNow * 0.5) / 10000) * 10000;
-  hsale.rent ??= 2000;
   const agesAt = (yr) => ppl.map((p) => `${esc(p.name)} ${Math.floor((ageOn(p.dob) ?? 40) + (yr - y0))}`).join(', ');
-  w.lumpAge ||= { ...(a.lumpAge || {}) };
-  for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
   const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
   const bucket = ofKind('bucket').sort((x, y) => (x.done - y.done) || ((Number(x.year) || 9999) - (Number(y.year) || 9999)));
   const prioLabel = { must: 'Must do', want: 'Would love to', maybe: 'Maybe' };
@@ -612,8 +673,18 @@ function viewRetire() {
   <aside class="plan-side">
   <details class="card plan" id="plan-panel" ${state.planOpen === false ? '' : 'open'}>
     <summary class="plan-sum"><h2>Your plan</h2><span class="muted small">Ages, spending, growth</span></summary>
-    <p class="muted small plan-intro">Try changes here: nothing is saved until you tap “Save as our plan”.</p>
-    <div class="plan-actions"><button class="btn small" data-reset-whatif>Reset</button><button class="btn small primary" data-save-plan>Save as our plan</button></div>
+    ${planPicker()}
+    <p class="muted small plan-intro">Try changes here: nothing is saved until you tap Save.</p>
+    <div class="plan-actions">
+      <button class="btn small" data-reset-whatif title="Standard settings: retire at State Pension age, 5% growth, £40,000 a year, keep the home">Reset</button>
+      <button class="btn small primary" data-save-plan>${activePlan() ? `Save “${esc(activePlan().name)}”` : 'Save as our plan'}</button>
+    </div>
+    <div class="plan-links">
+      <button class="linkish small" data-undo-whatif>Undo changes</button>
+      <button class="linkish small" data-plan-new>Save as a new plan…</button>
+      ${activePlan() ? '<button class="linkish small" data-plan-main>Make this our plan</button><button class="linkish small danger" data-plan-del>Delete this plan</button>' : ''}
+    </div>
+    <form class="plan-new" data-plan-form hidden><input name="name" maxlength="40" placeholder="Name, e.g. Retire at 60" aria-label="Plan name" required><button class="btn small primary">Save</button><button type="button" class="btn small" data-plan-cancel>Cancel</button></form>
     <div class="plan-people">
       ${ppl.map((p, i) => {
         const age = Math.floor(ageOn(p.dob) ?? 40);
@@ -626,8 +697,15 @@ function viewRetire() {
     </div>
     <div class="plan-groups">
       ${group('spend', 'Spending', `
-        ${slider('targetIncome', 'A year after tax, in today’s money', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
-        ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['flat', 'The same every year']], w.spendPattern === 'dwz' ? 'All of it until the older of you is 75, then 85%, and 70% from 85.' : 'The same amount (after inflation) every year.')}
+        ${slider('targetIncome', 'A year after tax, in today’s money', 10000, 300000, 1000, w.targetIncome, (v) => money(v))}
+        ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['gradual', 'Gradually less'], ['flat', 'The same every year']], { dwz: 'All of it until the older of you is 75, then 85%, and 70% from 85.', gradual: '', flat: 'The same amount (after inflation) every year.' }[w.spendPattern])}
+        ${w.spendPattern === 'gradual' ? `
+        ${slider('spendDecline', 'Less each year (after inflation)', 0.5, 4, 0.5, w.spendDecline, (v) => `${v}%`)}
+        ${slider('spendDeclineFrom', 'From when the older of you is', 60, 90, 1, w.spendDeclineFrom, (v) => `${v}`)}
+        <small class="muted" data-decline-note>${declineNote(w)}</small>` : ''}
+        ${slider('careCost', 'Care in the last years (a year, today’s money)', 0, 200000, 5000, w.careCost, (v) => (v ? money(v) : 'none'))}
+        ${slider('careYears', 'For the last … years of the plan', 1, 10, 1, w.careYears, (v) => `${v}`)}
+        <small class="muted">A care home in England costs about £60,000–£80,000 a year each. It’s added on top of your spending.</small>
         ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Pensions first usually means less inheritance tax (unused pensions are taxed from April 2027).')}`)}
       ${homeRecs.length ? group('home', 'Our home', `
         <div class="seg small-seg" role="radiogroup" aria-label="Our home">
@@ -687,7 +765,7 @@ function viewRetire() {
     <ul class="small">
       <li>Each pension grows at the growth rate minus its fees. Contributions are added monthly until that person retires; ones based on % of salary rise ${a.salaryGrowth}% a year with salary.</li>
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
-      <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85). State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
+      <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85; with “Gradually less”, a little less each year after inflation from the age you choose, never below half), plus any care costs you set for the last years of the plan. State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
       <li>Bucket-list items with a year are paid that year the same way.</li>
       <li>Tax: the spending amount is what you have to spend after tax. Each year once you have both retired, each person’s income tax is worked out on their State Pension, final-salary pensions, the taxable part of pension withdrawals (normally 75%), their share of rental profit (property rates from April 2027), company dividends and the returns on savings outside ISAs and Premium Bonds (after the £1,000 / £500 personal savings allowance). Enough extra is drawn to pay it. Pension withdrawals are shared between you so your taxable incomes stay as level as your pots allow, using both personal allowances and basic-rate bands. Thresholds stay frozen until April ${RULES.thresholdsFrozenUntil}, then are assumed to rise with inflation. Before you retire, tax on savings returns is taken from savings; salaries are taxed before they reach the plan.</li>
       <li>Tax-free cash: the % you choose of each person’s pensions is taken at the age you choose (by default when they retire, or at ${a.accessAge || 57} if later; never before 55, or 57 from April 2028, even if you’re still working), capped at ${money(RULES.lumpSumAllowance)}. It goes into savings, pays off whole debts (highest interest rate first, the rest into savings), or is spent. Later pension withdrawals then carry only what’s left of the 25% tax-free part.</li>
@@ -700,11 +778,10 @@ function viewRetire() {
   </div>`;
 }
 
-function whatIfAssumptions() {
-  const w = state.whatIf;
+function whatIfAssumptions(w = state.whatIf) {
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears };
 }
 
 // The top of the "Take from the company" slider: what "all" takes in the first year
@@ -821,6 +898,7 @@ function renderRetireResults() {
       ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}, ${modeText()}`)}
     </div>`;
   host.innerHTML = `${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
+    ${compareCard()}
     ${incomeCard(proj, a)}
     <section class="card">
       <h2>Pots over time</h2>
@@ -895,6 +973,8 @@ function drawIncomeChart(proj, val) {
     if (y && y !== yrs[0]) markers.push({ x: y.year, label: `${p.name}’s State Pension`, kind: 'retire', row: i });
   });
   const s = proj.summary;
+  const care = yrs.find((y) => y.careCost > 0.5);
+  if (care) markers.push({ x: care.year, label: 'Care costs start', kind: 'retire', row: ppl.length + 1 });
   if (s.dla?.clearedYear && yrs.some((y) => y.year === s.dla.clearedYear + 1)) markers.push({ x: s.dla.clearedYear + 1, label: 'Director’s loan repaid', kind: 'retire', row: ppl.length });
   stackedBars(host, {
     points: yrs.map((y) => ({ x: y.year, label: `${y.year} · ${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')}` })),
@@ -1009,6 +1089,66 @@ function valuesCard(proj, a) {
   </section>`;
 }
 
+// Your saved plans side by side, and what's on screen now if it isn't saved.
+function compareCard() {
+  const plans = savedPlans();
+  if (!plans.length) return '';
+  const ppl = people();
+  const real = state.realMoney;
+  const rows = [{ id: '', name: 'Our plan', w: planOf(null) }, ...plans.map((p) => ({ id: p.id, name: p.name, w: planOf(p.id) }))];
+  const now = stableJSON(state.whatIf);
+  const current = rows.find((r) => r.id === (state.activePlan || ''));
+  if (current && stableJSON(current.w) !== now) rows.push({ id: null, name: 'On screen now (not saved)', w: state.whatIf });
+  const line = (r) => {
+    const a = whatIfAssumptions(r.w);
+    const proj = project(ppl, state.records, a);
+    const s = proj.summary;
+    const fy = s.retiredTax ? proj.years.find((y) => y.year === s.retiredTax.year) : null;
+    const m = (v, y) => money(real && y ? v / y.deflate : v);
+    const endY = proj.years[proj.years.length - 1];
+    const iht = estateAt(proj, a, s.assets.atEnd);
+    const active = r.id === (state.activePlan || '') || (r.id === null);
+    return `<tr class="${active ? 'on' : ''}" ${r.id !== null ? `data-plan-load="${esc(r.id)}"` : ''}>
+      <td><b>${esc(r.name)}</b></td>
+      <td>${ppl.map((p) => `${esc(p.name)} ${r.w.retireAges[p.id]}`).join(', ')}</td>
+      <td>${money(r.w.targetIncome)}${r.w.spendPattern === 'flat' ? '' : '<small class="muted">, less later</small>'}${r.w.homeSale?.mode && r.w.homeSale.mode !== 'keep' ? `<small class="muted"> · sell home ${r.w.homeSale.year}</small>` : ''}</td>
+      <td class="${s.ranOut ? 'neg' : 'pos'}">${s.ranOut ? `Short from ${s.ranOut}` : `To ${a.endAge || 95} ✓`}</td>
+      <td>${fy ? m(fy.spend + (fy.bucketCost || 0) + (fy.debtCost || 0), fy) : ''}</td>
+      <td>${money(real ? s.totalAtRetireReal : s.totalAtRetire)}</td>
+      <td>${m(iht.tax, endY)}</td>
+    </tr>`;
+  };
+  return `<section class="card compare-card">
+    <h2>Compare your plans</h2>
+    <p class="muted small">Amounts in ${modeText()}. Tap a plan to open it.</p>
+    <div class="assets-wrap"><table class="tbl compare-tbl"><thead><tr><th>Plan</th><th>Retire at</th><th>Spending a year</th><th>Will it last?</th><th>First year both retired, to spend</th><th>Pots when both retired</th><th>Inheritance tax at the end</th></tr></thead><tbody>
+      ${rows.map(line).join('')}
+    </tbody></table></div>
+  </section>`;
+}
+
+// Inheritance tax if the second of you died in the year of assets snapshot `o`.
+function estateAt(proj, a, o) {
+  const s = proj.summary;
+  const A = s.assets;
+  const couple = proj.people.length > 1;
+  const pensionsFrom = new Date(`${RULES.iht.pensionsIncludedFrom}T00:00:00`);
+  const yr = o.year;
+  const defl = proj.years.find((y) => y.year === yr)?.deflate || 1;
+  const date = yr === A.now.year ? new Date() : new Date(`${yr}-06-01T00:00:00`);
+  // Allowances are frozen until April 2031; assumed to rise with inflation after that.
+  const scale = (1 + (Number(a.inflation) || 0) / 100) ** Math.max(0, yr - 2031);
+  const r = { ...RULES, iht: { ...RULES.iht, nilRateBand: RULES.iht.nilRateBand * scale, residenceNilRateBand: RULES.iht.residenceNilRateBand * scale, rnrbTaperStart: RULES.iht.rnrbTaperStart * scale } };
+  const business = o.propertyValue - o.propertyDebt + o.businessCash; // shares in the company plus the loan to it
+  const sold = s.homeSale && yr >= s.homeSale.year;
+  const estate = o.home + o.savings + o.otherSavings + o.vehicles + business - o.debts;
+  // The residence allowance applies to a home left to children or grandchildren;
+  // after selling, the "downsizing addition" usually keeps it.
+  const homeForRnrb = sold ? Math.max(o.home, RULES.iht.residenceNilRateBand * scale * (couple ? 2 : 1)) : o.home;
+  const t = inheritanceTax({ estate, pensions: o.pensions, home: homeForRnrb, couple, date }, r);
+  return { o, yr, defl, date, business, estate, pensionsIn: date >= pensionsFrom, ...t, nrb: r.iht.nilRateBand * (couple ? 2 : 1), rnrb: t.threshold - r.iht.nilRateBand * (couple ? 2 : 1) };
+}
+
 // Your estate for inheritance tax: what counts, the allowances, the tax, and what
 // doesn't count. Worked out for the second of you to die (a married couple pays no
 // inheritance tax on what they leave each other, and the survivor gets both allowances).
@@ -1019,23 +1159,7 @@ function estateCard(proj, a) {
   const couple = ppl.length > 1;
   const real = state.realMoney;
   const cols = [['Now', A.now], ['When you’ve both retired', A.atRetire], ['End of the plan', A.atEnd]];
-  const pensionsFrom = new Date(`${RULES.iht.pensionsIncludedFrom}T00:00:00`);
-  const calc = cols.map(([, o]) => {
-    const yr = o.year;
-    const defl = proj.years.find((y) => y.year === yr)?.deflate || 1;
-    const date = yr === A.now.year ? new Date() : new Date(`${yr}-06-01T00:00:00`);
-    // Allowances are frozen until April 2031; assumed to rise with inflation after that.
-    const scale = (1 + (Number(a.inflation) || 0) / 100) ** Math.max(0, yr - 2031);
-    const r = { ...RULES, iht: { ...RULES.iht, nilRateBand: RULES.iht.nilRateBand * scale, residenceNilRateBand: RULES.iht.residenceNilRateBand * scale, rnrbTaperStart: RULES.iht.rnrbTaperStart * scale } };
-    const business = o.propertyValue - o.propertyDebt + o.businessCash; // shares in the company plus the loan to it
-    const sold = s.homeSale && yr >= s.homeSale.year;
-    const estate = o.home + o.savings + o.otherSavings + o.vehicles + business - o.debts;
-    // The residence allowance applies to a home left to children or grandchildren;
-    // after selling, the "downsizing addition" usually keeps it.
-    const homeForRnrb = sold ? Math.max(o.home, RULES.iht.residenceNilRateBand * scale * (couple ? 2 : 1)) : o.home;
-    const t = inheritanceTax({ estate, pensions: o.pensions, home: homeForRnrb, couple, date }, r);
-    return { o, yr, defl, date, business, estate, pensionsIn: date >= pensionsFrom, ...t, nrb: r.iht.nilRateBand * (couple ? 2 : 1), rnrb: t.threshold - r.iht.nilRateBand * (couple ? 2 : 1) };
-  });
+  const calc = cols.map(([, o]) => estateAt(proj, a, o));
   const m = (c, v) => money(real ? v / c.defl : v);
   const row = (label, f, { note = '', minus = false, cls = '' } = {}) => `<tr class="${cls}"><td>${label}${note ? `<small class="muted note">${note}</small>` : ''}</td>${calc.map((c) => { const v = f(c); return `<td>${typeof v === 'string' ? v : `${minus && v > 0.5 ? '−' : ''}${m(c, v)}`}</td>`; }).join('')}</tr>`;
   const any = (f) => calc.some((c) => Math.abs(f(c)) > 0.5);
@@ -1356,7 +1480,9 @@ function bindRetire() {
     const out = r.parentElement.querySelector('output');
     const gs = planSummaries(state.whatIf);
     main.querySelectorAll('[data-gsum]').forEach((el) => { el.textContent = gs[el.dataset.gsum]; });
-    out.textContent = k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    const dn = main.querySelector('[data-decline-note]');
+    if (dn && (k === 'spendDecline' || k === 'spendDeclineFrom')) dn.textContent = declineNote(state.whatIf);
+    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
@@ -1372,15 +1498,72 @@ function bindRetire() {
     renderRetireResults();
   }));
   $('#biz')?.addEventListener('change', (e) => { state.whatIf.includeBusiness = e.target.checked; renderRetireResults(); });
-  $('[data-reset-whatif]')?.addEventListener('click', () => { state.whatIf = null; route(); });
+  $('[data-reset-whatif]')?.addEventListener('click', () => {
+    state.whatIf = standardPlan(people());
+    state.taxCalc = null;
+    route();
+    toast('Back to standard settings. Tap “Save as our plan” to keep them.');
+  });
+  $('[data-undo-whatif]')?.addEventListener('click', () => {
+    state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
+    state.taxCalc = null;
+    route();
+    toast(activePlan() ? `Back to “${activePlan().name}” as saved` : 'Back to your saved plan');
+  });
+  $('#retire-results')?.addEventListener('click', (e) => {
+    const tr = e.target.closest('[data-plan-load]');
+    if (!tr) return;
+    state.activePlan = tr.dataset.planLoad || null;
+    state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
+    state.taxCalc = null;
+    route();
+  });
+  $('[data-plan-pick]')?.addEventListener('change', (e) => {
+    state.activePlan = e.target.value || null;
+    state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
+    state.taxCalc = null;
+    route();
+  });
+  const form = $('[data-plan-form]');
+  $('[data-plan-new]')?.addEventListener('click', () => { form.hidden = false; form.querySelector('input').focus(); });
+  $('[data-plan-cancel]')?.addEventListener('click', () => { form.hidden = true; });
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = form.querySelector('input').value.trim().slice(0, 40);
+    if (!name) return;
+    const id = newId();
+    state.activePlan = id;
+    await saveMeta({ plans: [...savedPlans(), { id, name, savedAt: new Date().toISOString(), plan: planCopy(state.whatIf) }] });
+    toast(`Saved “${name}”`);
+  });
+  $('[data-plan-del]')?.addEventListener('click', async () => {
+    const p = activePlan();
+    if (!p || !confirm(`Delete the plan “${p.name}”?`)) return;
+    state.activePlan = null;
+    state.whatIf = null;
+    await saveMeta({ plans: savedPlans().filter((x) => x.id !== p.id) });
+    toast(`Deleted “${p.name}”`);
+  });
+  $('[data-plan-main]')?.addEventListener('click', () => { const n = activePlan().name; state.activePlan = null; saveOurPlan(state.whatIf, `“${n}” is now our plan`); });
   $('[data-save-plan]')?.addEventListener('click', async () => {
-    const w = state.whatIf;
+    const p = activePlan();
+    if (p) {
+      await saveMeta({ plans: savedPlans().map((x) => (x.id === p.id ? { ...x, savedAt: new Date().toISOString(), plan: planCopy(state.whatIf) } : x)) });
+      toast(`Saved “${p.name}”`);
+      return;
+    }
+    saveOurPlan(state.whatIf);
+  });
+}
+
+async function saveOurPlan(w, msg) {
+  {
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears },
     });
-    toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
-  });
+    toast(msg || (w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan'));
+  }
 }
 
 // ----- settings -----

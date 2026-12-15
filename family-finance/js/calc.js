@@ -665,7 +665,10 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // Die with Zero spending pattern: spend most in the active "go-go" years, less
     // in the "slow-go" years (75+) and the "no-go" years (85+), by the older person's age.
     const oldest = Math.max(...ppl.map((p) => ageIn(p, yEnd)));
-    const phase = a.spendPattern === 'dwz' ? (oldest >= 85 ? 0.7 : oldest >= 75 ? 0.85 : 1) : 1;
+    const phase = spendPhase(a, oldest);
+    // Care in the last years of the plan (today's money a year), on top of spending.
+    const careYears = Math.max(0, Math.round(num(a.careYears ?? 3)));
+    const careCost = allRetired && num(a.careCost) > 0 && yEnd > endYear - careYears ? num(a.careCost) * deflate : 0;
     const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
     // Tax-free lump sums this year.
     let lumpThisYear = 0;
@@ -726,7 +729,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // income is part of what has to be paid for.
     const taxOn = afterTax && allRetired;
     let tax0 = afterTax ? taxFor().total : 0;
-    const spend = allRetired ? num(a.targetIncome) * phase * deflate : 0;
+    const spend = allRetired ? num(a.targetIncome) * phase * deflate + careCost : 0;
     // 'As needed': take from the company what this year's spending (and its tax) needs
     // after your other income, as far as the company's cash goes.
     if (bizNow && companyMode === 'needed') {
@@ -837,7 +840,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
       business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
     } : null;
-    snapshot(yEnd, { rentCost, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { rentCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -1121,6 +1124,21 @@ export function earliestRetirement(people, records, assumptions = {}, now = new 
  * the spending is covered from the first short year on, and pensions that still
  * have money but can't be touched yet that year.
  */
+/**
+ * How much of the spending target is spent, by the older person's age:
+ * 'dwz' steps down to 85% at 75 and 70% at 85; 'gradual' falls by `spendDecline`% a
+ * year (after inflation) from `spendDeclineFrom`, never below half; 'flat' stays at 100%.
+ */
+export function spendPhase(a, oldest) {
+  if (a.spendPattern === 'dwz') return oldest >= 85 ? 0.7 : oldest >= 75 ? 0.85 : 1;
+  if (a.spendPattern === 'gradual') {
+    const from = num(a.spendDeclineFrom ?? 70);
+    const k = Math.max(0, Math.floor(oldest) - from);
+    return Math.max(0.5, (1 - num(a.spendDecline ?? 1.5) / 100) ** k);
+  }
+  return 1;
+}
+
 export const SELLING_COSTS = 0.02; // estate agent and solicitor, about 2% of the price
 export const BUYING_COSTS = 0.01; // solicitor, survey and moving, about 1%
 

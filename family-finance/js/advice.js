@@ -352,9 +352,9 @@ export function advise({ people, records, assumptions, now = new Date(), money }
     add('consider', 'Die with Zero', 'dwz-earlier', `You could both retire ${-earliest.years} year${earliest.years < -1 ? 's' : ''} earlier`,
       `At ${money(target)} a year the money would still last if you retired at ${proj.people.map((p) => `${earliest.ages[p.id]} (${p.name})`).join(' and ')}. Die with Zero calls this buying back time: healthy years in your 50s and 60s are worth far more than extra money in your 90s.`);
   }
-  if (assumptions.spendPattern !== 'dwz') {
+  if (!assumptions.spendPattern || assumptions.spendPattern === 'flat') {
     add('consider', 'Die with Zero', 'dwz-pattern', 'Spend more in your active years',
-      'Most retirees spend most in their first 10–15 years ("go-go"), less from about 75 ("slow-go") and less again after 85 ("no-go"). Choose "More in the active years" above to plan that way: it lets you spend more early on for the same pot.');
+      'Most retirees spend most in their first 10–15 years ("go-go"), less from about 75 ("slow-go") and less again after 85 ("no-go"). Choose "More in the active years" or "Gradually less" to plan that way: it lets you spend more early on for the same pot.');
   }
   const bucket = records.filter((x) => x.kind === 'bucket' && !x.done);
   const late = bucket.filter((b) => num(b.year) && proj.people.some((p) => (ageOn(p.dob, now) ?? 40) + (num(b.year) - now.getFullYear()) >= 75));

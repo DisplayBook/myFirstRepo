@@ -190,3 +190,22 @@ test('selling the home: projected value, costs, mortgage, a cheaper home, the re
   near(rent.years.find((y) => y.year === 2033).rentCost, 12000, 1);
   assert.equal(rent.years.find((y) => y.year === 2030).rentCost, 0);
 });
+
+test('spending later in life: gradually less, and care costs in the last years', async () => {
+  const { spendPhase } = await import('../../family-finance/js/calc.js');
+  assert.equal(spendPhase({ spendPattern: 'flat' }, 90), 1);
+  assert.equal(spendPhase({ spendPattern: 'dwz' }, 80), 0.85);
+  assert.equal(spendPhase({ spendPattern: 'gradual', spendDecline: 2, spendDeclineFrom: 70 }, 70), 1);
+  near(spendPhase({ spendPattern: 'gradual', spendDecline: 2, spendDeclineFrom: 70 }, 80), 0.98 ** 10, 1e-9);
+  assert.equal(spendPhase({ spendPattern: 'gradual', spendDecline: 4, spendDeclineFrom: 60 }, 95), 0.5); // never below half
+  const people = [{ id: 'a', name: 'A', dob: '1956-12-15', retireAge: 70, spa: 67, statePension: 0 }];
+  const recs = [{ kind: 'account', type: 'isa', balance: 5000000, forRetirement: true, growth: 0 }];
+  const a = { growth: 0, inflation: 0, targetIncome: 20000, afterTax: false, endAge: 95 };
+  const g = project(people, recs, { ...a, spendPattern: 'gradual', spendDecline: 1.5, spendDeclineFrom: 72 }, NOW);
+  near(g.years.find((y) => Math.floor(y.ages.a) === 72).spend, 20000, 1);
+  near(g.years.find((y) => Math.floor(y.ages.a) === 82).spend, 20000 * 0.985 ** 10, 1);
+  const c = project(people, recs, { ...a, spendPattern: 'flat', careCost: 70000, careYears: 3 }, NOW);
+  const last = c.years.slice(-3);
+  assert.ok(last.every((y) => Math.abs(y.careCost - 70000) < 1 && Math.abs(y.spend - 90000) < 1), JSON.stringify(last.map((y) => [y.year, y.careCost])));
+  assert.equal(c.years[c.years.length - 4].careCost, 0);
+});

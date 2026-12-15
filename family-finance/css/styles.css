@@ -369,3 +369,17 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .estate-out { margin: 0; padding-left: 1.1rem; display: grid; gap: .3rem; }
 .home-sale-note { color: var(--muted); }
 .home-sale-note b { color: var(--text); }
+.linkish { background: none; border: 0; padding: 0; margin: .4rem 0 0; color: var(--accent, #1f6f5c); text-decoration: underline; cursor: pointer; font: inherit; }
+.linkish.small { font-size: .85rem; }
+
+.plan-links { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin: .2rem 0 .6rem; }
+.linkish.danger { color: var(--bad); }
+.plan-new { display: flex; gap: .4rem; margin: 0 0 .7rem; }
+.plan-new[hidden] { display: none; }
+.plan-new input { flex: 1; min-width: 0; }
+.plan-pick { margin: 0 0 .5rem; }
+.compare-tbl tbody tr { cursor: pointer; }
+.compare-tbl tbody tr:hover { background: var(--accent-soft); }
+.compare-tbl tr.on td { background: var(--accent-soft); }
+.compare-tbl td.pos { color: var(--good); } .compare-tbl td.neg { color: var(--bad); }
+.compare-tbl td:not(:first-child), .compare-tbl th:not(:first-child) { text-align: right; }
