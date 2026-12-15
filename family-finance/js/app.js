@@ -527,7 +527,9 @@ function viewRetire() {
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
     includeBusiness: a.includeBusiness !== false,
     lumpPct: { ...(a.lumpPct || {}) }, lumpUse: a.lumpUse || 'savings',
+    rentGrowth: a.rentGrowth ?? a.inflation,
   });
+  if (w.rentGrowth === undefined) w.rentGrowth = a.rentGrowth ?? a.inflation;
   w.lumpPct ||= {};
   for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
   const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
@@ -558,6 +560,7 @@ function viewRetire() {
       <fieldset class="plan-group"><legend>Saving &amp; growth</legend>
         ${slider('extraPct', 'Extra pension saving (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
         ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
+        ${ofKind('property').length ? slider('rentGrowth', 'Rent increases (a year)', 0, 8, 0.5, w.rentGrowth, (v) => `${v}%`) : ''}
         ${sel('lumpUse', 'Tax-free cash goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each, from age ${a.accessAge || 57}. Later withdrawals are then taxed.`)}
       </fieldset>
     </div>
@@ -586,7 +589,7 @@ function viewRetire() {
       <li>Tax: the spending amount is what you have to spend after tax. Each year once you have both retired, each person’s income tax is worked out on their State Pension, final-salary pensions, the taxable part of pension withdrawals (normally 75%), their share of rental profit (property rates from April 2027), company dividends and the returns on savings outside ISAs and Premium Bonds (after the £1,000 / £500 personal savings allowance). Enough extra is drawn to pay it. Pension withdrawals are shared between you so your taxable incomes stay as level as your pots allow, using both personal allowances and basic-rate bands. Thresholds stay frozen until April ${RULES.thresholdsFrozenUntil}, then are assumed to rise with inflation. Before you retire, tax on savings returns is taken from savings; salaries are taxed before they reach the plan.</li>
       <li>Tax-free cash: the % you choose of each person’s pensions is taken in the year they retire (or reach ${a.accessAge || 57}, if later), capped at ${money(RULES.lumpSumAllowance)}. It goes into savings, pays off whole debts (highest interest rate first, the rest into savings), or is spent. Later pension withdrawals then carry only what’s left of the 25% tax-free part.</li>
       <li>Mortgages and loans: payments still running once you have both retired are paid on top of your spending (repayment mortgages until the end of the term; interest-only mortgages pay just the interest). An interest-only mortgage you plan to repay from savings is paid off in one go in its end year, from savings and pensions.</li>
-      <li>With “Include rental income”, the business’s cash flow after mortgage payments and costs (and corporation tax for a company) is counted every year once you have both retired, rising with inflation; the personal tax on it is worked out with your other income each year. Business accounts count only if you tick “Count towards retirement”; a director’s loan is shown in the adviser.</li>
+      <li>With “Include rental income”, the business’s cash flow after mortgage payments and costs (and corporation tax for a company) is counted every year once you have both retired. Rents rise by the “Rent increases” rate (${state.whatIf?.rentGrowth ?? a.rentGrowth ?? a.inflation}% a year), running costs with inflation, and mortgage payments stay the same until a repayment mortgage is paid off (interest-only ones carry on); the personal tax on it is worked out with your other income each year. Business accounts count only if you tick “Count towards retirement”; a director’s loan is shown in the adviser.</li>
       <li>The adviser uses UK rules for the ${RULES.taxYear} tax year and changes already announced (checked ${dateFmt(RULES.checked)}). Income tax uses the rates for England, Wales and Northern Ireland.</li>
       <li>Pots and savings are shown before any tax due when they’re eventually drawn. Income tax uses the rates for England, Wales and Northern Ireland. This is an estimate to help you plan, not financial advice.</li>
     </ul></details>`;
@@ -596,7 +599,7 @@ function whatIfAssumptions() {
   const w = state.whatIf;
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth };
 }
 
 // ----- the adviser -----
@@ -759,7 +762,7 @@ function bindRetire() {
     else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else state.whatIf[k] = v;
     const out = r.parentElement.querySelector('output');
-    out.textContent = k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
@@ -770,7 +773,7 @@ function bindRetire() {
     const w = state.whatIf;
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpUse: w.lumpUse },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth },
     });
     toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
   });
@@ -795,7 +798,8 @@ function viewSettings() {
       <label class="field"><span>Investment growth (% a year, before fees)</span><input name="growth" type="number" step="0.1" value="${a.growth}"></label>
       <label class="field"><span>Inflation (% a year)</span><input name="inflation" type="number" step="0.1" value="${a.inflation}"></label>
       <label class="field"><span>Salary growth (% a year)</span><input name="salaryGrowth" type="number" step="0.1" value="${a.salaryGrowth}"></label>
-      <label class="field"><span>Spending in retirement (household, a year, today’s money)</span><input name="targetIncome" type="number" step="500" value="${a.targetIncome}"></label>
+      <label class="field"><span>Rent increases (% a year)</span><input name="rentGrowth" type="number" step="0.1" value="${a.rentGrowth ?? a.inflation}"></label>
+      <label class="field"><span>Spending in retirement (household, a year after tax, today’s money)</span><input name="targetIncome" type="number" step="500" value="${a.targetIncome}"></label>
       <label class="field"><span>Earliest age to take private pensions</span><input name="accessAge" type="number" value="${a.accessAge}"></label>
       <div class="actions"><span class="grow"></span><button class="btn primary">Save</button></div>
     </form>
@@ -835,7 +839,7 @@ async function bindSettings() {
     e.preventDefault();
     const f = e.target.elements;
     const n = (k) => Number(f[k].value);
-    saveMeta({ currency: f.currency.value, assumptions: { ...(state.meta.assumptions || {}), growth: n('growth'), inflation: n('inflation'), salaryGrowth: n('salaryGrowth'), targetIncome: n('targetIncome'), accessAge: n('accessAge') } });
+    saveMeta({ currency: f.currency.value, assumptions: { ...(state.meta.assumptions || {}), growth: n('growth'), inflation: n('inflation'), salaryGrowth: n('salaryGrowth'), targetIncome: n('targetIncome'), accessAge: n('accessAge'), rentGrowth: n('rentGrowth') } });
     state.whatIf = null;
     toast('Saved');
   });

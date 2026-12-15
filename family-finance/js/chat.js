@@ -72,7 +72,7 @@ export function buildContext({ meta = {}, records = [], assumptions = {}, now = 
   if (a.retireAges) L.push(`Retirement ages in this plan: ${people.map((p) => `${clip(p.name, 60)} ${a.retireAges[p.id] ?? p.retireAge}`).join(', ')}.`);
   const lp = a.lumpPct || {};
   L.push(`Tax-free cash taken at retirement: ${people.some((p) => num(lp[p.id]) > 0) ? `${people.map((p) => `${clip(p.name, 60)} ${num(lp[p.id])}% of pensions`).join(', ')}, used to ${{ debts: 'pay off mortgages and debts (rest into savings)', spend: 'spend straight away' }[a.lumpUse] || 'move into savings'}` : 'none'}.`);
-  L.push(`Rental income counted in retirement: ${num(a.businessIncome) > 0 || a.business ? `yes, about ${gbp(a.businessIncome)} a year after tax (the projection works out the personal tax on it with the other income each year)` : 'no'}.`);
+  L.push(`Rental income counted in retirement: ${num(a.businessIncome) > 0 || a.business ? `yes, about ${gbp(a.businessIncome)} a year after tax (the projection works out the personal tax on it with the other income each year; rents assumed to rise ${num(a.rentGrowth ?? a.inflation)}% a year, running costs with inflation, mortgage payments fixed until a repayment mortgage is paid off)` : 'no'}.`);
 
   // ----- personal money -----
   const ps = personalSummary(records, now);

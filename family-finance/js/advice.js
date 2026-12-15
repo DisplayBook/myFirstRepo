@@ -56,7 +56,17 @@ export function businessFlows(people, records) {
     const share = shares.company > 0 ? Math.max(0, m.income - m.expenses - mortgageInterest(x)) / shares.company : 0;
     companyCash += Math.max(0, m.net - ct * share);
   }
-  return { cash: personalCash + companyCash, companyCash, byPerson: shares.byPerson };
+  // Each property's parts, so the projection can raise rents at their own rate.
+  const list = props.map((x) => {
+    const owners = x.heldBy === 'company' ? [] : people.some((p) => p.id === x.heldBy) ? [x.heldBy] : people.map((p) => p.id);
+    const rentYear = (num(x.rent) + num(x.otherIncome)) * 12 * (1 - pct(x.voidPct));
+    return {
+      company: x.heldBy === 'company', owners, rent: rentYear, mgmtPct: pct(x.mgmtPct),
+      fixed: num(x.insurance) + num(x.maintenance) + num(x.serviceCharge) + num(x.otherCosts),
+      mortgage: { balance: num(x.mortgageBalance), rate: pct(x.mortgageRate), repayment: x.mortgageType === 'repayment', years: num(x.mortgageYears), payment: num(x.mortgagePayment) },
+    };
+  });
+  return { cash: personalCash + companyCash, companyCash, byPerson: shares.byPerson, props: list };
 }
 
 /**
