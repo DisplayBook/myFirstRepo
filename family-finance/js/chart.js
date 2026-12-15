@@ -122,7 +122,7 @@ export function stackedArea(host, { points, series, markers = [], fmt, fmtShort,
  * below zero, and `line` (e.g. spending after tax) is drawn across the bars.
  * points: [{x: year, label}]; series/negative/line: {label, cls, values}.
  */
-export function stackedBars(host, { points, series, negative = null, line = null, markers = [], fmt, fmtShort, ageRows = [], title = 'Income by year' }) {
+export function stackedBars(host, { points, series, negative = null, gap = null, line = null, markers = [], fmt, fmtShort, ageRows = [], title = 'Income by year' }) {
   host.innerHTML = '';
   const ROW = 15;
   const W = Math.max(640, Math.round(host.clientWidth || 640));
@@ -131,7 +131,8 @@ export function stackedBars(host, { points, series, negative = null, line = null
   if (n < 1) { host.textContent = 'No years to show yet.'; return; }
   const totals = points.map((_, i) => series.reduce((s, ser) => s + Math.max(0, ser.values[i]), 0));
   const neg = points.map((_, i) => (negative ? Math.max(0, negative.values[i]) : 0));
-  const top = Math.max(...totals, ...(line ? line.values : [0]), 1);
+  const gaps = points.map((_, i) => (gap ? Math.max(0, gap.values[i]) : 0));
+  const top = Math.max(...totals.map((t, i) => t + gaps[i]), ...(line ? line.values : [0]), 1);
   const step = niceMax(top / 4);
   const yMax = Math.ceil(top / step) * step;
   const yMin = -Math.ceil(Math.max(...neg) / step) * step;
@@ -168,6 +169,8 @@ export function stackedBars(host, { points, series, negative = null, line = null
       svg.append(el('rect', { x: X(i) - bw / 2, y: Y(base + v), width: bw, height: Math.max(0.5, Y(base) - Y(base + v)), class: `bar ${ser.cls}` }));
       base += v;
     }
+    // What's missing: an outlined block on top of the bar.
+    if (gaps[i] > 0.5) svg.append(el('rect', { x: X(i) - bw / 2 + 0.75, y: Y(base + gaps[i]), width: Math.max(0.5, bw - 1.5), height: Math.max(0.5, Y(base) - Y(base + gaps[i])), class: `bar ${gap.cls}` }));
     if (neg[i] > 0) svg.append(el('rect', { x: X(i) - bw / 2, y: Y(0), width: bw, height: Math.max(0.5, Y(-neg[i]) - Y(0)), class: `bar ${negative.cls}` }));
   });
   if (line) {
@@ -201,7 +204,8 @@ export function stackedBars(host, { points, series, negative = null, line = null
     tip.innerHTML = `<b>${points[i].label}</b>${series.filter((s) => s.values[i] > 0.5).map((s) => `<div><i class="sw ${s.cls}"></i>${s.label}<span>${fmt(s.values[i])}</span></div>`).join('')}`
       + `<div class="tot">Before tax<span>${fmt(totals[i])}</span></div>`
       + (negative && neg[i] > 0 ? `<div><i class="sw ${negative.cls}"></i>${negative.label}<span>−${fmt(neg[i])}</span></div>` : '')
-      + (line ? `<div class="tot">${line.label}<span>${fmt(line.values[i])}</span></div>` : '');
+      + (line ? `<div class="tot">${line.label}<span>${fmt(line.values[i])}</span></div>` : '')
+      + (gap && gaps[i] > 0.5 ? `<div class="short"><i class="sw ${gap.cls}"></i>${gap.label}<span>${fmt(gaps[i])}</span></div>` : '');
     tip.hidden = false;
     const px = (X(i) / W) * r.width;
     tip.style.left = `${Math.min(Math.max(px - tip.offsetWidth / 2, 0), r.width - tip.offsetWidth)}px`;

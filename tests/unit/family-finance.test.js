@@ -135,3 +135,26 @@ test('projection: bucket-list items are paid in their year from savings', () => 
   near(years.find((y) => y.year === 2027).savings, 30000);
   near(years.find((y) => y.year === 2028).savings, 20000);
 });
+
+test('shortfall: which years are short, how much is covered, and pensions not yet open', async () => {
+  const { shortfallInfo, rangesText } = await import('../../family-finance/js/calc.js');
+  // Retires at 50 with a small ISA; the pension opens at 57.
+  const people = [{ id: 'a', name: 'A', dob: '1976-12-15', retireAge: 50, spa: 67, statePension: 0 }];
+  const recs = [
+    { kind: 'pension', owner: 'a', value: 1000000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'account', type: 'isa', balance: 60000, forRetirement: true },
+  ];
+  const proj = project(people, recs, { growth: 0, inflation: 0, targetIncome: 20000, afterTax: false }, NOW);
+  const sf = proj.summary.shortfall;
+  assert.ok(sf, 'should be short');
+  assert.equal(sf.from, proj.summary.ranOut);
+  assert.equal(sf.locked.length, 1);
+  assert.equal(proj.years.find((y) => y.year === sf.locked[0].from).ages.a >= 57, true);
+  assert.equal(sf.ranges[0][1], sf.locked[0].from - 1); // short until the pension opens
+  assert.ok(sf.gapOnly, 'fine once the pension opens');
+  assert.ok(sf.cover > 0 && sf.cover < 1);
+  assert.equal(shortfallInfo({ summary: { ranOut: null }, years: [], people }), null);
+  assert.equal(rangesText([[2030, 2032], [2036, 2036]]), '2030–2032 and 2036');
+  const fine = project(people, recs, { growth: 0, inflation: 0, targetIncome: 5000, afterTax: false, retireAges: { a: 57 } }, NOW).summary;
+  assert.equal(fine.shortfall, null);
+});

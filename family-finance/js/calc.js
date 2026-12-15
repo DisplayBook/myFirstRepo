@@ -868,7 +868,9 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     leftAtEnd: years[years.length - 1].real,
     leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,
   };
-  return { years, people: ppl, summary };
+  const out = { years, people: ppl, summary };
+  summary.shortfall = shortfallInfo(out, num(a.accessAge) || 57);
+  return out;
 }
 
 /** A buy-to-let mortgage in year `t` from now: payments made and the interest in them. */
@@ -1084,4 +1086,45 @@ export function earliestRetirement(people, records, assumptions = {}, now = new 
     if (!project(people, records, { ...assumptions, retireAges: ages }, now).summary.ranOut) return { years: d, ages };
   }
   return null;
+}
+
+/**
+ * When the plan can't pay the full spending: which years are short, how much of
+ * the spending is covered from the first short year on, and pensions that still
+ * have money but can't be touched yet that year.
+ */
+export function shortfallInfo(proj, accessAge = 57) {
+  const s = proj.summary;
+  if (!s || !s.ranOut) return null;
+  const yrs = proj.years.filter((y) => y.income);
+  const out = (y) => y.spend + (y.bucketCost || 0) + (y.debtCost || 0);
+  const shortYrs = yrs.filter((y) => y.shortfall > 0.5);
+  const from = yrs.filter((y) => y.year >= s.ranOut);
+  const want = from.reduce((t, y) => t + out(y), 0);
+  const missing = from.reduce((t, y) => t + (y.shortfall || 0), 0);
+  const wantReal = from.reduce((t, y) => t + out(y) / y.deflate, 0);
+  const missingReal = from.reduce((t, y) => t + (y.shortfall || 0) / y.deflate, 0);
+  const ranges = [];
+  for (const y of shortYrs) {
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === y.year - 1) last[1] = y.year; else ranges.push([y.year, y.year]);
+  }
+  const first = proj.years.find((y) => y.year === s.ranOut);
+  const locked = first ? proj.people.filter((p) => first.byPerson[p.id] > 1000 && first.ages[p.id] < accessAge)
+    .map((p) => ({ id: p.id, name: p.name, age: Math.floor(first.ages[p.id]), from: s.ranOut + Math.ceil(accessAge - first.ages[p.id]) })) : [];
+  return {
+    from: s.ranOut, years: shortYrs.length, of: yrs.length, ranges,
+    cover: want > 0 ? Math.max(0, 1 - missing / want) : 1,
+    missing, missingReal, wantReal,
+    avgShortReal: from.length ? missingReal / from.length : 0,
+    locked,
+    // short in the first gap only, and fine afterwards (e.g. waiting for a pension to open)
+    gapOnly: ranges.length >= 1 && ranges[ranges.length - 1][1] < yrs[yrs.length - 1].year,
+  };
+}
+
+/** "2036", "2036–2038", "2036 and 2039–2075" */
+export function rangesText(ranges) {
+  const r = ranges.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`));
+  return r.length <= 1 ? (r[0] || '') : `${r.slice(0, -1).join(', ')} and ${r[r.length - 1]}`;
 }

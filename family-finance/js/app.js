@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed } from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel } from './rules.js';
@@ -395,7 +395,7 @@ function viewHome() {
   <a class="card link" href="#/retire">
     <h2>Retirement</h2>
     ${s ? `<p>Projected savings & pensions when you’ve both retired (${s.retireYear}): <b>${money(s.totalAtRetireReal)}</b> in today’s money.</p>
-    <p>Estimated income: <b>${money(s.incomeReal)}</b> a year including state pensions. ${s.ranOut ? `<span class="warn">⚠ At ${money(assumptions().targetIncome)} a year the money runs out in ${s.ranOut}.</span>` : '<span class="good">✓ Lasts to age 95 at your target spending.</span>'}</p>` : '<p>Add the two of you in Settings → People to see your retirement projection.</p>'}
+    <p>Estimated income: <b>${money(s.incomeReal)}</b> a year including state pensions. ${s.ranOut ? `<span class="warn">⚠ At ${money(assumptions().targetIncome)} a year there isn’t enough from ${s.ranOut}${s.shortfall ? ` (income covers about ${Math.round(s.shortfall.cover * 100)}% from then on)` : ''}.</span>` : '<span class="good">✓ Lasts to age 95 at your target spending.</span>'}</p>` : '<p>Add the two of you in Settings → People to see your retirement projection.</p>'}
     <span class="more">Open the planner →</span>
   </a>
   <section class="card">
@@ -533,6 +533,15 @@ function viewBusiness() {
 }
 
 // ----- retirement -----
+
+// What "short" means: which years, how much of the spending is covered, and why.
+function shortText(sf, target, ppl) {
+  if (!sf) return '';
+  const yrs = sf.years === 1 ? `in ${sf.from} only` : `in ${sf.years} of ${sf.of} years (${rangesText(sf.ranges)})`;
+  const cover = sf.gapOnly && sf.years <= 3 ? '' : ` · from ${sf.from} your income covers about ${Math.round(sf.cover * 100)}% of the ${money(target)} a year`;
+  const lock = sf.locked.length ? ` · ${sf.locked.map((l) => `${esc(l.name)} can’t take their pensions until ${l.from}`).join(', ')}` : '';
+  return `Not enough for your spending ${yrs}${cover}${lock}. Spend less, retire later or save more.`;
+}
 
 // One-line summaries shown on the folded plan sections.
 function planSummaries(w) {
@@ -764,7 +773,7 @@ function renderRetireResults() {
     const yr = new Date().getFullYear() + Math.ceil(p.retireAge - p.age0);
     markers.push({ x: yr, label: `${p.name} retires at ${p.retireAge}`, kind: 'retire', row: i });
   });
-  if (s.ranOut) markers.push({ x: s.ranOut, label: 'Money runs out', kind: 'out', row: 2 });
+  if (s.ranOut) markers.push({ x: s.ranOut, label: `Short of money from ${s.ranOut}`, kind: 'out', row: 2 });
   for (const b of ofKind('bucket').filter((x) => !x.done && x.year)) markers.push({ x: Number(b.year), label: `${b.name} (${money(b.cost)})`, kind: 'bucket' });
 
   const useLabel = { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '';
@@ -778,7 +787,7 @@ function renderRetireResults() {
   }).join('');
   const sumHost = $('#retire-summary');
   if (sumHost) sumHost.innerHTML = `<div class="tiles summary-tiles">
-      ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)} a year in today’s money${real && s.retiredTax ? '' : s.retiredTax ? ` (${money(s.retiredTax.net)} in ${s.retiredTax.year})` : ''}`, s.ranOut ? 'neg' : 'pos')}
+      ${tile('Will it last?', s.ranOut ? `Short from ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? shortText(s.shortfall, w.targetIncome, ppl) : `spending ${money(w.targetIncome)} a year in today’s money${real && s.retiredTax ? '' : s.retiredTax ? ` (${money(s.retiredTax.net)} in ${s.retiredTax.year})` : ''}`, s.ranOut ? 'neg' : 'pos')}
       ${s.retiredTax ? (() => {
         const fy = proj.years.find((y) => y.year === s.retiredTax.year);
         const m = (x) => money(real ? x / fy.deflate : x);
@@ -832,14 +841,15 @@ function incomeCard(proj, a) {
   return `<section class="card income-card">
     <h2>Your income in retirement</h2>
     <p class="muted small">Each year once you’ve both retired, before tax (${modeText()}). Tax is below zero; the dashed line is what you plan to spend.</p>
-    <div class="legend">${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}<span><i class="sw inc-tax"></i>Income tax</span><span><i class="sw inc-line"></i>Spending</span></div>
+    <div class="legend">${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}<span><i class="sw inc-tax"></i>Income tax</span>${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}<span><i class="sw inc-line"></i>Spending</span></div>
+    ${s.ranOut ? `<p class="small warn-text">${shortText(s.shortfall, a.targetIncome, ppl)} The red outlined blocks show what’s missing each year.</p>` : ''}
     <div class="chart-wrap" id="income-chart"></div>
     <p class="small"><b>In ${first.year}:</b> <span class="legend inline">${shareRow(first)}</span></p>
     ${kept ? `<p class="muted small">${money(kept)} is still in the company at the end of the plan (purple on the chart below). It counts towards inheritance tax.</p>` : ''}
-    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th><th>Spending</th><th>Saved</th></tr></thead><tbody>
+    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th><th>Spending</th><th>Saved</th>${s.ranOut ? '<th>Short by</th>' : ''}</tr></thead><tbody>
       ${yrs.map((y) => {
         const tot = used.reduce((t, [k]) => t + y.income[k], 0);
-        return `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${used.map(([k]) => `<td>${y.income[k] > 0.5 ? money(v(y, y.income[k])) : ''}</td>`).join('')}<td>${money(v(y, tot))}</td><td>${y.tax ? money(v(y, y.tax)) : ''}</td><td>${money(v(y, tot - (y.tax || 0)))}</td><td>${money(v(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0)))}</td><td>${y.surplus > 0.5 ? money(v(y, y.surplus)) : ''}</td></tr>`;
+        return `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${used.map(([k]) => `<td>${y.income[k] > 0.5 ? money(v(y, y.income[k])) : ''}</td>`).join('')}<td>${money(v(y, tot))}</td><td>${y.tax ? money(v(y, y.tax)) : ''}</td><td>${money(v(y, tot - (y.tax || 0)))}</td><td>${money(v(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0)))}</td><td>${y.surplus > 0.5 ? money(v(y, y.surplus)) : ''}</td>${s.ranOut ? `<td class="neg">${y.shortfall > 0.5 ? money(v(y, y.shortfall)) : ''}</td>` : ''}</tr>`;
       }).join('')}
     </tbody></table></div></details>
   </section>`;
@@ -861,6 +871,7 @@ function drawIncomeChart(proj, val) {
     points: yrs.map((y) => ({ x: y.year, label: `${y.year} · ${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')}` })),
     series: used.map(([k, l, c]) => ({ label: l, cls: c, values: yrs.map((y) => val(y, y.income[k])) })),
     negative: { label: 'Income tax', cls: 'inc-tax', values: yrs.map((y) => val(y, y.tax || 0)) },
+    gap: s.ranOut ? { label: 'Short by', cls: 'inc-short', values: yrs.map((y) => val(y, y.shortfall || 0)) } : null,
     line: { label: 'Spending', cls: 'inc-line', values: yrs.map((y) => val(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0))) },
     markers, fmt: (x) => money(x), fmtShort: moneyShort, title: 'Income in retirement by source',
     ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: yrs.map((y) => Math.floor(y.ages[p.id])) })),
