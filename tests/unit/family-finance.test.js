@@ -117,7 +117,7 @@ test('projection: contributions and growth compound; retiring later gives a bigg
 test('projection: drawdown runs out when spending is too high; state pension helps', () => {
   const people = [{ id: 'a', name: 'A', dob: '1966-12-15', retireAge: 61, spa: 67, statePension: 0 }];
   const recs = [{ kind: 'pension', owner: 'a', value: 200000, contribMode: 'fixed', monthly: 0 }];
-  const a = { growth: 0, inflation: 0, targetIncome: 20000 };
+  const a = { growth: 0, inflation: 0, targetIncome: 20000, afterTax: false };
   const s = project(people, recs, a, NOW).summary;
   assert.equal(s.ranOut, 2027 + 10); // 200k / 20k = 10 years from the first year of retirement
   const withState = project([{ ...people[0], statePension: 12000 }], recs, a, NOW).summary;

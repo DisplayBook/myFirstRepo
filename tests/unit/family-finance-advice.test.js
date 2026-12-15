@@ -206,7 +206,7 @@ test('mortgages: repayment falls to zero by the end; interest-only stays until a
 test('mortgages in the plan: an interest-only lump sum and payments after retirement come out of the pots', () => {
   const people = [{ id: 'a', name: 'A', dob: '1966-01-01', retireAge: 61, statePension: 0 }];
   const recs = [{ kind: 'pension', owner: 'a', value: 1500000, contribMode: 'fixed', monthly: 0 }];
-  const a = { growth: 0, inflation: 0, targetIncome: 20000, accessAge: 57 };
+  const a = { growth: 0, inflation: 0, targetIncome: 20000, accessAge: 57, afterTax: false };
   const base = project(people, recs, a, NOW).summary.leftAtEnd;
   const io = { kind: 'liability', type: 'mortgage', repayType: 'interest', balance: 100000, rate: 0, endDate: '2030-06-01', repayFrom: 'savings' };
   near(base - project(people, [...recs, io], a, NOW).summary.leftAtEnd, 100000, 1);
