@@ -1,6 +1,8 @@
 // Pure calculations for the Family Finance planner: no DOM, no storage.
 // Everything here is unit-tested (tests/unit/family-finance.test.js).
 
+import { RULES, personIncomeTax, rulesForYear } from './rules.js';
+
 export const ACCOUNT_TYPES = {
   current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
   lisa: 'Lifetime ISA', gia: 'General investment account', premium_bonds: 'Premium Bonds', crypto: 'Crypto',
@@ -14,6 +16,8 @@ export const BUSINESS_ACCOUNT_TYPES = {
 /** A business account or asset (rather than a personal one). */
 export const isBusinessAccount = (r) => r.kind === 'account' && r.scope === 'business';
 
+/** Accounts whose interest and growth are free of tax. */
+export const TAX_FREE_ACCOUNTS = ['cash_isa', 'ss_isa', 'lisa', 'premium_bonds'];
 /** Things you own rather than save: never used to pay for retirement. */
 export const BELONGINGS = ['home', 'vehicle'];
 /** Types that start with "Count towards retirement" unticked. */
@@ -301,7 +305,14 @@ export const DEFAULT_ASSUMPTIONS = {
  *   inflation). State pensions and DB pensions pay first; the rest comes from savings,
  *   then from the pension pots of people who have reached `accessAge`.
  * - Bucket-list items with a year are paid in that year from savings, then accessible pots.
- * Figures are before tax. `real` values are in today's money.
+ * - Tax (unless `afterTax` is false): the spending target is after tax. Each year once
+ *   you've both retired, each person's income tax is worked out (State Pension, DB
+ *   pensions, the taxable 75% of pension withdrawals, rental profit, company dividends and
+ *   returns on savings outside ISAs) and enough extra is drawn to pay it. Withdrawals are
+ *   shared to keep both taxable incomes level. Thresholds are frozen to 2031, then rise
+ *   with inflation. `a.business` = businessFlows() (before personal tax); without it
+ *   `a.businessIncome` is used as an after-tax amount.
+ * `real` values are in today's money.
  */
 export function project(people, records, assumptions = {}, now = new Date()) {
   const a = { ...DEFAULT_ASSUMPTIONS, ...assumptions };
@@ -324,7 +335,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     owner: p.owner, income: num(p.dbIncome), from: num(p.dbAge) || 67,
   }));
   const savings = records.filter((r) => r.kind === 'account' && r.inRetirement && !BELONGINGS.includes(r.type) && r.type !== 'dla').map((s) => ({
-    balance: num(s.balance), monthly: num(s.monthly),
+    balance: num(s.balance), monthly: num(s.monthly), taxFree: TAX_FREE_ACCOUNTS.includes(s.type),
     growth: s.growth !== undefined && s.growth !== '' ? num(s.growth) : Math.min(num(a.growth), 3),
   }));
   const bucket = records.filter((r) => r.kind === 'bucket' && !r.done && num(r.year) >= year0);
@@ -349,6 +360,13 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   let saved = savings.reduce((s, x) => s + x.balance, 0);
   let savedGrowth = savings.length ? savings.reduce((s, x) => s + x.growth * Math.max(x.balance, 1), 0) / savings.reduce((s, x) => s + Math.max(x.balance, 1), 0) : 0;
   const savedMonthly = savings.reduce((s, x) => s + x.monthly, 0);
+  // Share of savings outside ISAs and Premium Bonds, whose returns are taxed.
+  const savedAll = savings.reduce((s, x) => s + Math.max(0, x.balance), 0);
+  const taxedShare = savedAll > 0 ? savings.filter((x) => !x.taxFree).reduce((s, x) => s + Math.max(0, x.balance), 0) / savedAll : 0;
+  const afterTax = a.afterTax !== false;
+  const biz = a.business || null; // rental business before personal tax (today's money)
+  const lumpTaxFree = (id) => (lumps[id] ? lumps[id].taxFreeLeft : 0.25);
+  let lifetimeTax = 0;
   const atRetire = {};
 
   const snapshot = (y, extraInfo = {}) => {
@@ -382,6 +400,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       for (let m = 0; m < 12; m += 1) pot.balance = pot.balance * (1 + rm) + (m < workMonths ? monthly : 0);
     }
     const allRetiredBefore = ppl.every((p) => ageIn(p, y) >= p.retireAge);
+    const savedReturn = Math.max(0, saved * pct(savedGrowth));
     saved = saved * (1 + pct(savedGrowth)) + (allRetiredBefore ? 0 : savedMonthly * 12);
 
     const yEnd = y + 1;
@@ -395,25 +414,48 @@ export function project(people, records, assumptions = {}, now = new Date()) {
 
     // Spending in retirement and bucket-list costs.
     const deflate = (1 + infl) ** (yEnd - year0);
-    let need = 0;
-    let fixedIncome = 0;
     const allRetired = ppl.every((p) => ageIn(p, yEnd) >= p.retireAge);
+    const n = ppl.length;
+    // Each person's income before tax this year (nominal): State Pension, DB pensions,
+    // and once you've both retired the rental business; plus returns on taxed savings.
+    const base = {};
+    let fixedIncome = 0; // cash that arrives without touching savings or pensions
     for (const p of ppl) {
-      if (ageIn(p, yEnd) >= p.spa) fixedIncome += p.statePension * deflate;
+      let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
+      for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) earned += d.income * deflate;
+      const bp = allRetired && biz ? biz.byPerson?.[p.id] || {} : {};
+      base[p.id] = {
+        earned, property: num(bp.profit) * deflate, interest: num(bp.interest) * deflate,
+        dividends: allRetired && biz ? (num(biz.companyCash) * deflate) / n : 0,
+        savings: afterTax ? (savedReturn * taxedShare) / n : 0,
+      };
+      fixedIncome += earned;
     }
-    for (const d of dbs) {
-      const owner = ppl.find((p) => p.id === d.owner) || ppl[0];
-      if (ageIn(owner, yEnd) >= d.from) fixedIncome += d.income * deflate;
+    if (allRetired) {
+      if (biz) fixedIncome += num(biz.cash) * deflate;
+      else if (num(a.businessIncome)) fixedIncome += num(a.businessIncome) * deflate; // already after tax
     }
+    const rules = rulesForYear(yEnd, infl);
+    const date = new Date(`${yEnd}-06-01T00:00:00`);
+    // Tax for everyone given pension withdrawals { id: gross }.
+    const taxFor = (draws = {}) => {
+      const byPerson = {};
+      let total = 0;
+      for (const p of ppl) {
+        const b = base[p.id];
+        const w = draws[p.id] || 0;
+        const taxable = w * (1 - lumpTaxFree(p.id));
+        const r = personIncomeTax({ ...b, earned: b.earned + taxable, date }, rules);
+        byPerson[p.id] = { ...r, income: r.income + (w - taxable), pension: w };
+        total += r.tax;
+      }
+      return { total, byPerson };
+    };
     // Die with Zero spending pattern: spend most in the active "go-go" years, less
     // in the "slow-go" years (75+) and the "no-go" years (85+), by the older person's age.
     const oldest = Math.max(...ppl.map((p) => ageIn(p, yEnd)));
     const phase = a.spendPattern === 'dwz' ? (oldest >= 85 ? 0.7 : oldest >= 75 ? 0.85 : 1) : 1;
-    // Income from the rental business (after tax, today's money) once you've both retired.
-    if (allRetired && num(a.businessIncome)) fixedIncome += num(a.businessIncome) * deflate;
-    if (allRetired) need += Math.max(0, num(a.targetIncome) * phase * deflate - fixedIncome);
     const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
-    need += bucketCost;
     // Tax-free lump sums this year.
     let lumpThisYear = 0;
     for (const p of ppl) {
@@ -448,40 +490,90 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       if (row) { debt.payments += row.payments; debt.lumpSum += row.lumpSum; }
     }
     const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum;
-    need += debtCost;
+    // Once you've both retired the spending target is after tax, so the tax on your
+    // income is part of what has to be paid for.
+    const taxOn = afterTax && allRetired;
+    const tax0 = afterTax ? taxFor().total : 0;
+    const spend = allRetired ? num(a.targetIncome) * phase * deflate : 0;
+    let need = allRetired
+      ? Math.max(0, spend + (taxOn ? tax0 : 0) - fixedIncome) + bucketCost + debtCost
+      : bucketCost + debtCost;
     let drawn = 0;
+    let fromSavings = 0;
     const pensionDrawn = {};
-    if (need > 0) {
-      const fromSavingsStep = () => {
-        const fromSavings = Math.min(saved, need);
-        saved -= fromSavings; need -= fromSavings; drawn += fromSavings;
-      };
-      const fromPotsStep = () => {
-        const open = pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return ageIn(o, yEnd) >= a.accessAge && pot.balance > 0; });
-        const avail = open.reduce((s, x) => s + x.balance, 0);
-        const take = Math.min(avail, need);
-        for (const pot of open) {
-          const t = take * (pot.balance / avail || 0);
-          pot.balance -= t;
-          pensionDrawn[pot.owner] = (pensionDrawn[pot.owner] || 0) + t;
+    const openPots = () => pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return ageIn(o, yEnd) >= a.accessAge && pot.balance > 0; });
+    // Gross pension withdrawals that leave `net` after the extra tax, shared between you
+    // so your taxable incomes stay as level as the pots allow (using both allowances).
+    const pensionFor = (net) => {
+      const avail = {};
+      for (const pot of openPots()) avail[pot.owner] = (avail[pot.owner] || 0) + pot.balance;
+      const cap = Object.values(avail).reduce((s, v) => s + v, 0);
+      const split = (W) => splitDraw(W, Object.keys(avail).map((id) => {
+        const b = base[id];
+        return { id, avail: avail[id], level: b.earned + b.property + b.dividends + b.savings, f: 1 - lumpTaxFree(id) };
+      }));
+      let W = Math.min(net, cap);
+      if (taxOn) {
+        for (let i = 0; i < 30; i += 1) {
+          const next = Math.min(cap, net + taxFor(split(W)).total - tax0);
+          if (Math.abs(next - W) < 0.5) { W = next; break; }
+          W = next;
         }
-        need -= take; drawn += take;
-      };
+      }
+      const draws = W > 0 ? split(W) : {};
+      const extra = taxOn ? taxFor(draws).total - tax0 : 0;
+      return { draws, gross: W, net: W - extra };
+    };
+    const takePensions = () => {
+      if (need <= 0) return;
+      const r = pensionFor(need);
+      for (const [id, w] of Object.entries(r.draws)) {
+        const own = openPots().filter((pot) => pot.owner === id);
+        const total = own.reduce((s, x) => s + x.balance, 0);
+        for (const pot of own) pot.balance -= w * (pot.balance / total || 0);
+        pensionDrawn[id] = (pensionDrawn[id] || 0) + w;
+      }
+      need -= r.net; drawn += r.gross;
+    };
+    const takeSavings = () => {
+      if (need <= 0) return;
+      const t = Math.min(Math.max(0, saved), need);
+      saved -= t; need -= t; drawn += t; fromSavings += t;
+    };
+    if (need > 0) {
       // Since unused pensions count for inheritance tax from April 2027, the default is
       // to draw pensions first and keep ISAs/savings (which can be passed on or given away).
-      if (a.drawOrder === 'savings') { fromSavingsStep(); fromPotsStep(); } else { fromPotsStep(); fromSavingsStep(); }
+      if (a.drawOrder === 'savings') { takeSavings(); takePensions(); } else { takePensions(); takeSavings(); }
       if (need > 1 && (allRetired || debt.lumpSum > 0)) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
     }
-    // Taxable retirement income per person (nominal): state pension, DB pension and
-    // 75% of pension withdrawals (25% is normally tax-free).
+    // Tax this year. Before you've both retired only tax on savings returns is counted
+    // here (paid from savings); salaries are taxed before they reach the plan.
+    const t = afterTax ? taxFor(pensionDrawn) : { total: 0, byPerson: {} };
+    let tax = 0;
+    let taxBy = null;
+    if (taxOn) {
+      tax = t.total;
+      taxBy = t.byPerson;
+      lifetimeTax += tax / deflate;
+    } else if (afterTax) {
+      for (const p of ppl) {
+        const working = ageIn(p, yEnd) < p.retireAge;
+        const earned = working ? Math.max(0, num(p.salary) + num(p.bonus)) * (1 + pct(a.salaryGrowth)) ** (yEnd - year0) : base[p.id].earned + (pensionDrawn[p.id] || 0) * (1 - lumpTaxFree(p.id));
+        const withSav = personIncomeTax({ earned, savings: base[p.id].savings, date }, rules).tax;
+        tax += withSav - personIncomeTax({ earned, date }, rules).tax;
+      }
+      saved = Math.max(0, saved - tax);
+    }
+    // Taxable retirement income per person (nominal).
     const taxable = {};
     for (const p of ppl) {
-      let inc = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
-      for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) inc += d.income * deflate;
-      inc += (pensionDrawn[p.id] || 0) * (1 - (lumps[p.id] ? lumps[p.id].taxFreeLeft : 0.25));
+      const b = base[p.id];
+      const inc = b.earned + (pensionDrawn[p.id] || 0) * (1 - lumpTaxFree(p.id)) + (allRetired ? b.property + b.dividends : 0) + b.savings;
       taxable[p.id] = ageIn(p, yEnd) >= p.retireAge ? inc : null;
     }
-    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, pensionDrawn, taxable, shortfall: need > 1 ? need : 0 });
+    const pensionGross = Object.values(pensionDrawn).reduce((s, v) => s + v, 0);
+    const gross = allRetired ? fixedIncome + pensionGross + fromSavings : 0;
+    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -496,16 +588,99 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     incomeReal: (potsAtLast / atLast.deflate) * 0.04
       + ppl.reduce((s, p) => s + p.statePension, 0)
       + dbs.reduce((s, d) => s + d.income, 0)
-      + num(a.businessIncome),
+      + (biz ? num(biz.cash) : num(a.businessIncome)),
     ranOut,
     ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
     shortfallYears,
     lumps,
+    // Income and tax in the first year you've both retired, and tax over retirement.
+    retiredTax: (() => {
+      const y = years.find((x) => x.taxBy);
+      if (!y) return null;
+      const income = Object.values(y.taxBy).reduce((s, v) => s + v.income, 0);
+      return { year: y.year, gross: y.gross, tax: y.tax, net: y.net, grossReal: y.gross / y.deflate, taxReal: y.tax / y.deflate, netReal: y.net / y.deflate, income, effective: income > 0 ? y.tax / income : 0, byPerson: y.taxBy };
+    })(),
+    lifetimeTax,
     // What is left at the end of the plan, in today's money.
     leftAtEnd: years[years.length - 1].real,
     leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,
   };
   return { years, people: ppl, summary };
+}
+
+/**
+ * Share a gross pension withdrawal `W` between people so their taxable incomes are as
+ * level as possible: `people` = [{ id, level (taxable income before it), f (taxable
+ * share of a withdrawal), avail (most that can come from their pots) }].
+ */
+export function splitDraw(W, people) {
+  const cap = people.reduce((s, p) => s + p.avail, 0);
+  if (W >= cap) return Object.fromEntries(people.map((p) => [p.id, p.avail]));
+  const f = (p) => Math.max(0.01, p.f);
+  const at = (L) => Object.fromEntries(people.map((p) => [p.id, Math.min(p.avail, Math.max(0, (L - p.level) / f(p)))]));
+  const total = (o) => Object.values(o).reduce((s, v) => s + v, 0);
+  let lo = 0;
+  let hi = Math.max(...people.map((p) => p.level + f(p) * Math.min(p.avail, W)));
+  for (let i = 0; i < 60; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (total(at(mid)) < W) lo = mid; else hi = mid;
+  }
+  const out = at(hi);
+  const sum = total(out);
+  return sum > 0 ? Object.fromEntries(Object.entries(out).map(([k, v]) => [k, (v * W) / sum])) : out;
+}
+
+/**
+ * Tax calculator: the income tax on taking `gross` a year (today's money) from your
+ * pensions in retirement, shared between you to use both allowances, on top of
+ * State Pensions (if `statePension`), DB pensions and the rental business
+ * (`a.business`). Uses today's thresholds and the property rates from April 2027.
+ * Returns { gross, tax, net, income, effective, marginal (on the next £1,000 drawn),
+ * byPerson: { id: { pension, taxable, income, tax, effective, marginal, band } } }.
+ */
+export function drawdownTax(people, records, a = {}, { gross = 0, statePension = true, now = new Date() } = {}) {
+  const date = new Date(Math.max(now, new Date(`${RULES.propertyRates.from}T00:00:00`)));
+  const n = people.length || 1;
+  const biz = a.business || null;
+  const lumpPct = a.lumpPct || {};
+  const potsBy = {};
+  for (const r of records.filter((x) => x.kind === 'pension' && x.type !== 'db')) {
+    const id = people.some((p) => p.id === r.owner) ? r.owner : people[0]?.id;
+    potsBy[id] = (potsBy[id] || 0) + num(r.value);
+  }
+  const anyPots = Object.values(potsBy).some((v) => v > 0);
+  const info = people.map((p) => {
+    const retireAge = num(a.retireAges?.[p.id]) || num(p.retireAge) || 67;
+    let earned = statePension ? (p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension)) : 0;
+    for (const d of records.filter((x) => x.kind === 'pension' && x.type === 'db' && (x.owner || people[0].id) === p.id)) {
+      if (statePension || (num(d.dbAge) || 67) <= retireAge) earned += num(d.dbIncome);
+    }
+    const bp = biz?.byPerson?.[p.id] || {};
+    const s = Math.min(25, Math.max(0, num(lumpPct[p.id]))) / 100;
+    const taxFree = s ? Math.max(0, 0.25 - s) / (1 - s) : 0.25;
+    const b = { earned, property: num(bp.profit), interest: num(bp.interest), dividends: biz ? num(biz.companyCash) / n : 0 };
+    return { p, b, f: 1 - taxFree, avail: anyPots ? potsBy[p.id] || 0 : Infinity };
+  });
+  const cash = info.reduce((s, x) => s + x.b.earned, 0) + (biz ? num(biz.cash) : 0);
+  const run = (W) => {
+    const draws = splitDraw(W, info.map((x) => ({ id: x.p.id, avail: x.avail === Infinity ? W : x.avail, level: x.b.earned + x.b.property + x.b.dividends, f: x.f })));
+    const byPerson = {};
+    let tax = 0, income = 0;
+    for (const x of info) {
+      const w = draws[x.p.id] || 0;
+      const r = personIncomeTax({ ...x.b, earned: x.b.earned + w * x.f, date });
+      const taxable = r.income;
+      const band = taxable > RULES.additionalRateStart ? 'additional' : taxable > RULES.higherRateStart ? 'higher' : taxable > RULES.personalAllowance ? 'basic' : 'none';
+      byPerson[x.p.id] = { pension: w, taxable, income: taxable + w * (1 - x.f), tax: r.tax, effective: taxable + w * (1 - x.f) > 0 ? r.tax / (taxable + w * (1 - x.f)) : 0, marginal: r.marginal, band };
+      tax += r.tax; income += taxable + w * (1 - x.f);
+    }
+    return { tax, income, byPerson };
+  };
+  const g = Math.max(0, num(gross));
+  const r = run(g);
+  const next = run(g + 1000);
+  const total = cash + g;
+  return { gross: total, drawn: g, tax: r.tax, net: total - r.tax, income: r.income, effective: r.income > 0 ? r.tax / r.income : 0, marginal: (next.tax - r.tax) / 1000, byPerson: r.byPerson };
 }
 
 /**

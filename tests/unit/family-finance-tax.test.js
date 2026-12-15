@@ -1,0 +1,108 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { project, drawdownTax } from '../../family-finance/js/calc.js';
+import { RULES, savingsTax, personIncomeTax, rulesForYear } from '../../family-finance/js/rules.js';
+import { businessFlows } from '../../family-finance/js/advice.js';
+
+const NOW = new Date('2026-12-15T12:00:00');
+const near = (a, b, tol = 1) => assert.ok(Math.abs(a - b) <= tol, `${a} ≈ ${b}`);
+
+test('savings tax: personal allowance, starting rate, personal savings allowance, bands', () => {
+  assert.equal(savingsTax(2000, 0), 0); // within the personal allowance
+  assert.equal(savingsTax(4000, 14000), 0); // starting rate for savings
+  near(savingsTax(2000, 30000), 200); // £1,000 allowance, then 20%
+  near(savingsTax(2000, 60000), 600); // £500 allowance, then 40%
+});
+
+test('person tax: marginal and effective rates, including the 60% trap', () => {
+  const basic = personIncomeTax({ earned: 30000 });
+  near(basic.tax, (30000 - 12570) * 0.2);
+  near(basic.marginal, 0.2, 0.001);
+  near(basic.effective, basic.tax / 30000, 0.0001);
+  near(personIncomeTax({ earned: 60000 }).marginal, 0.4, 0.001);
+  near(personIncomeTax({ earned: 110000 }).marginal, 0.6, 0.001);
+  near(personIncomeTax({ earned: 12000 }).marginal, 0.2 * 0.43, 0.01); // £570 of the £1,000 is still covered
+});
+
+test('thresholds frozen to 2031, then rise with inflation', () => {
+  assert.equal(rulesForYear(2030, 0.02), RULES);
+  near(rulesForYear(2033, 0.02).personalAllowance, 12570 * 1.02 ** 2, 0.01);
+});
+
+test('after tax: enough is drawn to pay the tax and spend the target', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 61, statePension: 0 }];
+  const recs = [{ kind: 'pension', owner: 'a', value: 1000000, contribMode: 'fixed', monthly: 0 }];
+  const a = { growth: 0, inflation: 0, targetIncome: 20000, accessAge: 57 };
+  const y = project(people, recs, a, NOW).years.find((x) => x.year === 2028);
+  // W - (0.75W - 12570) * 0.2 = 20000
+  const W = (20000 - 2514) / 0.85;
+  near(y.pensionDrawn.a, W, 2);
+  near(y.tax, W * 0.75 * 0.2 - 2514, 2);
+  near(y.net, 20000, 2);
+  near(y.taxBy.a.marginal, 0.2, 0.001);
+  const before = project(people, recs, { ...a, afterTax: false }, NOW).years.find((x) => x.year === 2028);
+  near(before.pensionDrawn.a, 20000, 1);
+  assert.equal(before.tax, 0);
+  const s = project(people, recs, a, NOW).summary;
+  assert.equal(s.retiredTax.year, 2027);
+  assert.ok(s.lifetimeTax > 0);
+});
+
+test('after tax: withdrawals are shared to use both people’s allowances', () => {
+  const people = [
+    { id: 'a', name: 'A', dob: '1958-01-01', retireAge: 61, spa: 67, statePension: 12000 },
+    { id: 'b', name: 'B', dob: '1964-01-01', retireAge: 61, spa: 67, statePension: 12000 },
+  ];
+  const recs = [
+    { kind: 'pension', owner: 'a', value: 500000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'pension', owner: 'b', value: 500000, contribMode: 'fixed', monthly: 0 },
+  ];
+  const y = project(people, recs, { growth: 0, inflation: 0, targetIncome: 40000, accessAge: 57 }, NOW).years.find((x) => x.year === 2028);
+  // A gets the State Pension, B not yet: B draws more so their taxable incomes level out.
+  assert.ok(y.pensionDrawn.b > y.pensionDrawn.a);
+  near(y.taxBy.a.income - y.taxBy.a.pension * 0.25, y.taxBy.b.income - y.taxBy.b.pension * 0.25, 5);
+  near(y.net, 40000, 2);
+});
+
+test('after tax: returns on savings outside ISAs are taxed, ISAs are not', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1980-01-01', retireAge: 67, salary: 60000 }];
+  const acct = (type) => [{ kind: 'account', type, balance: 200000, growth: 5, inRetirement: true }];
+  const a = { growth: 0, inflation: 0, targetIncome: 0 };
+  const isa = project(people, acct('cash_isa'), a, NOW).years.find((x) => x.year === 2028);
+  const savYears = project(people, acct('savings'), a, NOW).years;
+  const sav = savYears.find((x) => x.year === 2028);
+  const prev = savYears.find((x) => x.year === 2027).savings;
+  assert.ok(isa.savings > sav.savings);
+  near(sav.tax, (prev * 0.05 - 500) * 0.4, 2); // higher-rate taxpayer: £500 allowance, then 40%
+});
+
+test('rental business: taxed with your other income in retirement', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 61, statePension: 0 }];
+  const prop = { kind: 'property', heldBy: 'a', rent: 2000, value: 300000 };
+  const flows = businessFlows(people, [prop]);
+  assert.ok(flows.cash > 0);
+  const a = { growth: 0, inflation: 0, targetIncome: 0, accessAge: 57, business: flows };
+  const y = project(people, [prop], a, NOW).years.find((x) => x.year === 2028);
+  near(y.tax, Math.max(0, flows.byPerson.a.profit - 12570) * 0.22, 2);
+});
+
+test('drawdown calculator: tax and rates for a chosen amount', () => {
+  const people = [
+    { id: 'a', name: 'A', dob: '1960-01-01', retireAge: 61, statePension: 12000 },
+    { id: 'b', name: 'B', dob: '1960-01-01', retireAge: 61, statePension: 12000 },
+  ];
+  const recs = [
+    { kind: 'pension', owner: 'a', value: 500000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'pension', owner: 'b', value: 500000, contribMode: 'fixed', monthly: 0 },
+  ];
+  const r = drawdownTax(people, recs, { inflation: 0 }, { gross: 20000, statePension: true, now: NOW });
+  near(r.byPerson.a.pension, 10000, 1);
+  // each: 12,000 + 7,500 taxable → (19,500 - 12,570) * 20%
+  near(r.byPerson.a.tax, (19500 - 12570) * 0.2, 1);
+  near(r.tax, 2 * (19500 - 12570) * 0.2, 2);
+  near(r.net, 44000 - r.tax, 2);
+  near(r.marginal, 0.15, 0.001); // 20% on the 75% that is taxable
+  const big = drawdownTax(people, recs, { inflation: 0 }, { gross: 200000, statePension: true, now: NOW });
+  near(big.marginal, 0.3, 0.001); // 40% on the taxable 75%
+  assert.ok(big.effective > r.effective);
+});

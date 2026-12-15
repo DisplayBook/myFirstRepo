@@ -52,6 +52,11 @@ export const RULES = {
     frozenUntil: '2031-04-05',
   },
   isaAllowance: 20000,
+  // Interest on savings outside ISAs: the first £5,000 above the personal allowance is
+  // tax-free when other income is low (starting rate), then the personal savings allowance.
+  savingsStartingRate: 5000,
+  savingsAllowance: { basic: 1000, higher: 500, additional: 0 },
+  thresholdsFrozenUntil: 2031, // income tax thresholds rise with inflation after this (assumed)
 
   // Companies (for properties held in a limited company).
   corporationTax: { small: 0.19, main: 0.25, lower: 50000, upper: 250000 },
@@ -156,6 +161,56 @@ export function dividendTax(dividends, otherIncome = 0, r = RULES) {
   let tax = 0;
   for (const [lo, hi, rate] of bands) tax += Math.max(0, Math.min(to, hi) - Math.max(from, lo)) * rate;
   return tax;
+}
+
+/**
+ * Tax on savings interest, taken on top of `otherIncome` (earned and property income):
+ * the unused personal allowance, the £5,000 starting rate, the personal savings
+ * allowance (£1,000 basic rate, £500 higher rate, none additional rate), then bands.
+ */
+export function savingsTax(interest, otherIncome = 0, r = RULES) {
+  const sav = Math.max(0, num(interest));
+  if (!sav) return 0;
+  const other = Math.max(0, num(otherIncome));
+  const pa = personalAllowance(other + sav, r);
+  const basicTop = pa + r.basicBand;
+  const to = other + sav;
+  const psa = to > r.additionalRateStart ? r.savingsAllowance.additional : to > basicTop ? r.savingsAllowance.higher : r.savingsAllowance.basic;
+  let from = Math.max(other, pa + (r.savingsStartingRate ?? 5000));
+  from = Math.min(to, from + psa);
+  const bands = [[0, basicTop, r.rates.basic], [basicTop, r.additionalRateStart, r.rates.higher], [r.additionalRateStart, Infinity, r.rates.additional]];
+  let tax = 0;
+  for (const [lo, hi, rate] of bands) tax += Math.max(0, Math.min(to, hi) - Math.max(from, lo)) * rate;
+  return tax;
+}
+
+/**
+ * One person's income tax for a year in retirement, in pounds of that year:
+ * `earned` = State Pension, DB pensions and the taxable part of pension withdrawals;
+ * `property` = rental profit before mortgage interest (`interest`, relieved as a credit);
+ * `savings` = interest and returns on savings outside ISAs; `dividends` = from a company.
+ * Returns { tax, income, effective, marginal } where `marginal` is the rate on the next
+ * £1,000 of taxable pension income.
+ */
+export function personIncomeTax({ earned = 0, property = 0, interest = 0, savings = 0, dividends = 0, date = new Date() } = {}, r = RULES) {
+  const calc = (e) => {
+    const base = Math.max(0, num(e)) + Math.max(0, num(property));
+    return incomeTax({ earned: e, property, interest, date }, r).tax + savingsTax(savings, base, r) + dividendTax(dividends, base + Math.max(0, num(savings)), r);
+  };
+  const tax = calc(num(earned));
+  const income = Math.max(0, num(earned)) + Math.max(0, num(property)) + Math.max(0, num(savings)) + Math.max(0, num(dividends));
+  return { tax, income, effective: income > 0 ? tax / income : 0, marginal: (calc(num(earned) + 1000) - tax) / 1000 };
+}
+
+/**
+ * The rules for a later tax year: thresholds frozen until April 2031, then assumed to
+ * rise with inflation (`infl` as a fraction). Rates and the fixed allowances stay put.
+ */
+export function rulesForYear(year, infl = 0.025, r = RULES) {
+  const k = year - (r.thresholdsFrozenUntil || 2031);
+  if (k <= 0 || !infl) return r;
+  const f = (1 + infl) ** k;
+  return { ...r, personalAllowance: r.personalAllowance * f, paTaperStart: r.paTaperStart * f, basicBand: r.basicBand * f, higherRateStart: r.higherRateStart * f, additionalRateStart: r.additionalRateStart * f };
 }
 
 /** Corporation tax on a year's profit (small profits rate, marginal relief, main rate). */

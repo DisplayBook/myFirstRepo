@@ -39,6 +39,27 @@ export function propertyShares(people, properties) {
 }
 
 /**
+ * The rental business's money before personal tax, a year, in today's money, for the
+ * retirement projection (which works out the personal tax year by year):
+ * `cash` = what reaches you (cash flow of personal properties plus the company's cash
+ * after corporation tax), `byPerson` = each person's taxable rental profit and mortgage
+ * interest, `companyCash` = paid out as dividends, shared equally.
+ */
+export function businessFlows(people, records) {
+  const props = records.filter((x) => x.kind === 'property');
+  const shares = propertyShares(people, props);
+  const ct = corporationTax(shares.company);
+  let personalCash = 0, companyCash = 0;
+  for (const x of props) {
+    const m = propertyMetrics(x);
+    if (x.heldBy !== 'company') { personalCash += m.net; continue; }
+    const share = shares.company > 0 ? Math.max(0, m.income - m.expenses - mortgageInterest(x)) / shares.company : 0;
+    companyCash += Math.max(0, m.net - ct * share);
+  }
+  return { cash: personalCash + companyCash, companyCash, byPerson: shares.byPerson };
+}
+
+/**
  * Income from the rental business after tax, a year, in today's money.
  * `retired`: work the tax out as it would be in retirement (other income = State
  * Pension, 2027 property rates); otherwise on today's salaries.
@@ -377,6 +398,39 @@ export function advise({ people, records, assumptions, now = new Date(), money }
     add('consider', 'Die with Zero', 'biz-exit', `Plan what happens to ${money(biz.equity)} of property equity`,
       'Equity in rental properties is money you can only spend by selling, remortgaging or handing them on. Die with Zero would say: decide now when to sell some (perhaps in your 70s, to fund the slow-go years and avoid managing tenants at 85) or pass them to your children while they can use them. '
       + 'Selling means Capital Gains Tax (18% / 24% on residential property); giving them away counts as a sale for CGT and is free of inheritance tax only after 7 years. Ask your accountant to model both.');
+  }
+
+  // ---------- tax in retirement ----------
+  const rt = s.retiredTax;
+  if (rt && rt.tax > 0) {
+    const ppl = proj.people;
+    const by = rt.byPerson;
+    const d = proj.years.find((y) => y.year === rt.year)?.deflate || 1;
+    add('info', 'Tax in retirement', 'ret-tax', `About ${money(rt.taxReal)} a year of income tax in retirement (${Math.round(rt.effective * 1000) / 10}%)`,
+      `In ${rt.year}, your first year both retired, the plan draws about ${money(rt.grossReal)} (today's money) to leave ${money(rt.netReal)} to spend after tax. `
+      + ppl.map((p) => `${p.name}: ${money(by[p.id].tax / d)} tax, top rate ${Math.round(by[p.id].marginal * 100)}%`).join('; ')
+      + `. Over the whole plan that's about ${money(s.lifetimeTax)} in today's money. Use the tax calculator on the Retirement tab to see how the rate changes with the amount you take.`);
+    const high = ppl.filter((p) => by[p.id].marginal >= 0.4);
+    if (high.length) {
+      const names = high.map((p) => p.name).join(' and ');
+      add('consider', 'Tax in retirement', 'ret-tax-high', `${names}: higher-rate tax in retirement`,
+        `Taking this much means ${names} would pay ${high.some((p) => by[p.id].marginal >= 0.55) ? 'up to 60% (where the personal allowance is lost above £100,000)' : '40%'} on the top slice. Ways to bring it down: `
+        + 'take more from ISAs (tax-free) in the high-spending years; take tax-free cash in stages rather than all at once, so each withdrawal stays 25% tax-free; spread big costs (like bucket-list trips) across tax years; '
+        + 'and draw a little more in earlier years (between retiring and the State Pension) when your income is lower.');
+    }
+    if (ppl.length === 2) {
+      const [x, y] = ppl;
+      const tx = proj.years.find((yr) => yr.year === rt.year)?.taxable || {};
+      const gap = Math.abs((tx[x.id] || 0) - (tx[y.id] || 0));
+      const lowP = (tx[x.id] || 0) < (tx[y.id] || 0) ? x : y;
+      const lowPot = s.atRetire[lowP.id]?.real ?? 0;
+      if (gap > 10000 && by[x.id].marginal !== by[y.id].marginal) {
+        add('consider', 'Tax in retirement', 'ret-tax-balance', 'Even out your retirement incomes',
+          `One of you will have about ${money(gap / d)} more taxable income than the other, so you pay a higher rate than you need to as a couple. `
+          + `Building up ${lowP.name}'s pension (about ${money(lowPot)} at retirement) helps: pay some of the higher earner's savings into ${lowP.name}'s pension or ISA (you can pay into a partner's pension; ${money(RULES.noEarningsMax)} a year gross even without earnings). `
+          + 'Each of you then uses your own personal allowance and basic-rate band, which can save thousands a year.');
+      }
+    }
   }
 
   // ---------- mortgages & debts ----------
