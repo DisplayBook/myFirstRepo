@@ -203,3 +203,5 @@ h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
 .adv p { margin: .5rem 0 .1rem; font-size: .92rem; }
 .rules { margin-top: 1rem; }
 .rules ul { padding-left: 1.1rem; }
+.inc-tiles { margin: .8rem 0 0; }
+.inc-tiles .tile { background: var(--bg); box-shadow: none; }

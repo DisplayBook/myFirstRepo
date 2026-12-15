@@ -124,7 +124,7 @@ async function main() {
       await alex.getByText('+£583/mo').waitFor(); // 10% of £65,000 salary + £5,000 pensionable bonus
       await alex.getByText('Net worth').waitFor();
       const nw = await alex.locator('.tile', { hasText: 'Net worth' }).locator('.tv').textContent();
-      assert.equal(nw, '£530,000'); // 25k + 40k + 450k + 15k car + 180k - 180k
+      assert.equal(nw, '£530,000'); // 25k + 40k + 450k + 15k car + 180k - 180k (before the DLA is added)
       const hc = await alex.locator('.tile', { hasText: 'Home & cars' }).locator('.tv').textContent();
       assert.equal(hc, '£465,000');
       await shot(alex, 'personal');
@@ -142,8 +142,24 @@ async function main() {
       await sheet(alex).locator('[name=renewal]').fill('2027-03-15');
       await sheet(alex).locator('button[type=submit]').click();
       await alex.getByText('Simply Business').waitFor();
-      const eq = await alex.locator('.tile', { hasText: 'Equity' }).locator('.tv').textContent();
-      assert.equal(eq, '£137,000');
+      let na = await alex.locator('.tile', { hasText: 'Net assets' }).locator('.tv').textContent();
+      assert.equal(na, '£137,000');
+      // Business savings and a director's loan account.
+      await alex.locator('[data-add="account"]').first().click();
+      await sheet(alex).locator('[name=name]').fill('Business reserve');
+      await sheet(alex).locator('[name=balance]').fill('30000');
+      assert.equal(await sheet(alex).locator('[name=inRetirement]').isChecked(), false, 'business money starts outside retirement');
+      await sheet(alex).locator('button[type=submit]').click();
+      await alex.getByRole('button', { name: /director’s loan/ }).click();
+      await sheet(alex).locator('[name=name]').fill('DLA – Alex');
+      await sheet(alex).locator('[name=balance]').fill('20000');
+      assert.equal(await sheet(alex).locator('[data-k=inRetirement]').isHidden(), true);
+      await sheet(alex).locator('button[type=submit]').click();
+      await alex.getByText('DLA – Alex').waitFor();
+      na = await alex.locator('.tile', { hasText: 'Net assets' }).locator('.tv').textContent();
+      assert.equal(na, '£147,000'); // 137k equity + 30k cash - 20k owed to Alex
+      await alex.getByText('Income from the business').waitFor();
+      await alex.getByText('After tax in retirement').waitFor();
       await shot(alex, 'business');
     });
 
@@ -189,7 +205,9 @@ async function main() {
       // The adviser: recommendations, the Die with Zero figures and "try" buttons.
       await alex.locator('.adviser').getByText('Your adviser').waitFor();
       await alex.locator('.adv').first().waitFor();
+      await alex.getByText(/Include rental income after tax/).waitFor();
       const titles = await alex.locator('.adv summary b').allTextContents();
+      assert.ok(titles.some((t) => /director's loan/.test(t)), titles.join(' / '));
       assert.ok(titles.some((t) => /inheritance tax/i.test(t)), titles.join(' / '));
       assert.ok(titles.some((t) => /State Pension/.test(t)), titles.join(' / '));
       await alex.locator('select[data-w=spendPattern]').selectOption('flat');

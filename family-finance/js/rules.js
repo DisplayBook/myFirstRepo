@@ -53,6 +53,11 @@ export const RULES = {
   },
   isaAllowance: 20000,
 
+  // Companies (for properties held in a limited company).
+  corporationTax: { small: 0.19, main: 0.25, lower: 50000, upper: 250000 },
+  dividendRates: { allowance: 500, basic: 0.1075, higher: 0.3575, additional: 0.3935 }, // from April 2026
+  s455Rate: 0.3375, // tax on an overdrawn director's loan not repaid within 9 months of the year end
+
   sources: [
     ['Tax on your private pension (annual allowance)', 'https://www.gov.uk/tax-on-your-private-pension/annual-allowance'],
     ['Lump sum allowance', 'https://www.gov.uk/tax-on-your-private-pension/lump-sum-allowance'],
@@ -131,4 +136,13 @@ export function inheritanceTax({ estate = 0, pensions = 0, home = 0, couple = tr
   const tax = Math.max(0, total - threshold) * r.iht.rate;
   const taxWithout = Math.max(0, total - (withPensions ? num(pensions) : 0) - threshold) * r.iht.rate;
   return { total, threshold, tax, fromPensions: tax - taxWithout, withPensions };
+}
+
+/** Corporation tax on a year's profit (small profits rate, marginal relief, main rate). */
+export function corporationTax(profit, r = RULES) {
+  const p = Math.max(0, num(profit));
+  const c = r.corporationTax;
+  if (p <= c.lower) return p * c.small;
+  if (p >= c.upper) return p * c.main;
+  return p * c.main - (3 / 200) * (c.upper - p); // marginal relief
 }
