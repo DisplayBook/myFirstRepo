@@ -506,6 +506,81 @@ async function main() {
       await setHeldBy('joint');
     });
 
+    await check('Reset goes to standard settings, and back to the saved plan', async () => {
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      await openPlanGroups(alex);
+      const snap = () => alex.evaluate(() => ({
+        controls: [...document.querySelectorAll('#plan-panel [data-w]')].map((e) => `${e.dataset.w}=${e.value}`).concat([...document.querySelectorAll('#plan-panel input[type=radio]:checked, #plan-panel input[type=checkbox]')].map((e) => `${e.name || e.id}=${e.type === 'checkbox' ? e.checked : e.value}`)),
+        tiles: [...document.querySelectorAll('#retire-summary .tv')].map((e) => e.textContent),
+      }));
+      const before = await snap();
+      await alex.locator('input[data-w^="age:"]').first().fill('60');
+      await alex.locator('input[data-w^="lump:"]').first().fill('20');
+      await alex.locator('input[data-w=targetIncome]').fill('90000');
+      await alex.locator('select[data-w=spendPattern]').selectOption('gradual');
+      await openPlanGroups(alex);
+      await alex.locator('input[data-w=careCost]').fill('50000');
+      await alex.locator('input[data-w=growthOverride]').fill('8');
+      await alex.locator('select[data-w=lumpUse]').selectOption('spend');
+      await alex.locator('.seg label', { hasText: 'Move somewhere cheaper' }).click();
+      await openPlanGroups(alex);
+      await alex.locator('#biz').uncheck();
+      const changed = await snap();
+      if (JSON.stringify(changed) === JSON.stringify(before)) throw new Error('nothing changed');
+      // Reset: the standard settings.
+      await alex.locator('[data-reset-whatif]').click();
+      await openPlanGroups(alex);
+      const std = await snap();
+      const val = (k) => (std.controls.find((c) => c.startsWith(`${k}=`)) || '').split('=')[1];
+      const ages = std.controls.filter((c) => c.startsWith('age:')).map((c) => Number(c.split('=')[1]));
+      if (!ages.every((x) => x >= 66 && x <= 68)) throw new Error(`retire at State Pension age: ${ages}`);
+      const expect = { targetIncome: '40000', growthOverride: '5', spendPattern: 'dwz', careCost: '0', lumpUse: 'savings', 'home-mode': 'keep', 'co-mode': 'needed', extraPct: '0' };
+      for (const [k, v] of Object.entries(expect)) if (val(k) !== undefined && val(k) !== '' && val(k) !== v) throw new Error(`${k} should be ${v} after Reset, is ${val(k)}`);
+      if (std.controls.some((c) => c.startsWith('lump:') && !c.endsWith('=0'))) throw new Error('tax-free cash should be 0%');
+      // Back to our saved plan: exactly as before.
+      await alex.locator('[data-undo-whatif]').click();
+      await openPlanGroups(alex);
+      const after = await snap();
+      const diff = before.controls.filter((c, i) => after.controls[i] !== c).map((c) => `${c} -> ${after.controls.find((x) => x.split('=')[0] === c.split('=')[0])}`);
+      if (diff.length || before.controls.length !== after.controls.length || JSON.stringify(before.tiles) !== JSON.stringify(after.tiles)) throw new Error(`not reset: ${diff.join('; ')} | tiles ${before.tiles.join(' / ')} -> ${after.tiles.join(' / ')} | ${before.controls.length} vs ${after.controls.length}: ${after.controls.join(', ')}`);
+    });
+
+    await check('several plans: save, switch, compare, share and delete', async () => {
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      const age = alex.locator('input[data-w^="age:"]').first();
+      const saved = await age.inputValue();
+      await age.fill('60');
+      await alex.locator('[data-plan-new]').click();
+      await alex.locator('[data-plan-form] input').fill('Retire at 60');
+      await alex.locator('[data-plan-form] button.primary').click();
+      await alex.locator('select[data-plan-pick] option', { hasText: 'Retire at 60' }).waitFor({ state: 'attached' });
+      await alex.locator('[data-save-plan]', { hasText: 'Save “Retire at 60”' }).waitFor();
+      // Compare: our plan and the new one.
+      const cmp = alex.locator('.compare-card');
+      await cmp.locator('tbody tr', { hasText: 'Our plan' }).waitFor();
+      await cmp.locator('tbody tr', { hasText: 'Retire at 60' }).waitFor();
+      await shot(alex, 'retirement-plans');
+      // Switch to our plan and back.
+      await alex.locator('select[data-plan-pick]').selectOption('');
+      if ((await alex.locator('input[data-w^="age:"]').first().inputValue()) !== saved) throw new Error('our plan should keep its retirement age');
+      await cmp.locator('tbody tr', { hasText: 'Retire at 60' }).click();
+      await alex.locator('input[data-w^="age:"]').first().evaluate((e, v) => { if (e.value !== v) throw new Error(`age ${e.value}`); }, '60');
+      // Changes show as not saved, until saved.
+      await alex.locator('input[data-w=targetIncome]').fill('45000');
+      await cmp.locator('tbody tr', { hasText: 'On screen now (not saved)' }).waitFor();
+      await alex.locator('[data-save-plan]').click();
+      await cmp.locator('tbody tr', { hasText: 'On screen now' }).waitFor({ state: 'detached' });
+      // Shared: the phone sees it.
+      await sam.goto(`${BASE}#/retire/overview`);
+      await sam.locator('select[data-plan-pick] option', { hasText: 'Retire at 60' }).waitFor({ state: 'attached' });
+      // Delete.
+      await alex.locator('[data-plan-del]').click();
+      await alex.locator('select[data-plan-pick]').waitFor({ state: 'detached' });
+      await alex.locator('.compare-card').waitFor({ state: 'detached' });
+    });
+
     await check('a big computer screen uses the whole window', async () => {
       await alex.setViewportSize({ width: 1920, height: 1080 });
       await alex.goto(`${BASE}#/home`);
