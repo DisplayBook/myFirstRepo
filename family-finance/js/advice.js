@@ -220,7 +220,7 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   const debtsAtRetire = records.filter((x) => x.kind === 'liability').reduce((t, d) => t + debtBalanceOn(d, new Date(`${s.retireYear}-01-01T00:00:00`), now), 0);
   if (!Object.keys(s.lumps || {}).length && hasDC && debtsAtRetire > 5000) {
     add('consider', 'Retirement', 'lump-debts', `Clear the ${money(debtsAtRetire)} still owed at retirement with tax-free cash`,
-      `About ${money(debtsAtRetire)} of mortgages and debts are still owed when you have both retired in ${s.retireYear}. Up to 25% of each pension can be taken tax-free. Try the "takes tax-free cash" sliders above with "Pay off mortgages and debts" to see the effect.`);
+      `About ${money(debtsAtRetire)} of mortgages and debts are still owed when you have both retired in ${s.retireYear}. Up to 25% of each pension can be taken tax-free. Try the "Tax-free cash at retirement" sliders above, with tax-free cash going to "Paying off mortgages and debts", to see the effect.`);
   }
   if (proj.people.length === 2) {
     const [a, b] = proj.people.map((p) => s.atRetire[p.id]?.pot || 0);

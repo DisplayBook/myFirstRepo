@@ -533,39 +533,37 @@ function viewRetire() {
   const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
   const bucket = ofKind('bucket').sort((x, y) => (x.done - y.done) || ((Number(x.year) || 9999) - (Number(y.year) || 9999)));
   const prioLabel = { must: 'Must do', want: 'Would love to', maybe: 'Maybe' };
+  const sel = (key, label, opts, hint) => `<label class="field"><span>${label}</span><select data-w="${key}">${opts.map(([v, l]) => `<option value="${v}" ${w[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint ? `<small>${hint}</small>` : ''}</label>`;
   return `<h1>Retirement planner</h1>
-  <section class="card">
-    <h2>What if…</h2>
-    <p class="muted small">Move the sliders to see how the pots change. Nothing is saved until you tap “Save as our plan”.</p>
-    <div class="sliders">
-      ${ppl.map((p) => {
-        const age = Math.floor(ageOn(p.dob) ?? 40);
-        return slider(`age:${p.id}`, `${esc(p.name)} retires at`, Math.max(age + 1, 50), 75, 1, w.retireAges[p.id], (v) => `${v}`);
-      }).join('')}
-      ${ppl.map((p) => slider(`lump:${p.id}`, `${esc(p.name)} takes tax-free cash at retirement (% of pension)`, 0, 25, 1, Number(w.lumpPct[p.id]) || 0, (v) => `${v}%`)).join('')}
-      <label class="field"><span>Use the tax-free cash to</span><select data-w="lumpUse">
-        <option value="savings" ${w.lumpUse === 'savings' ? 'selected' : ''}>Move it into savings</option>
-        <option value="debts" ${w.lumpUse === 'debts' ? 'selected' : ''}>Pay off mortgages and debts (rest into savings)</option>
-        <option value="spend" ${w.lumpUse === 'spend' ? 'selected' : ''}>Spend it straight away (a big trip, gifts, a new car…)</option></select>
-        <small>Up to 25% of each pension can be taken tax-free (at most ${money(RULES.lumpSumAllowance)} each in total), from age ${a.accessAge || 57}. What stays in the pension keeps growing; once taken, later withdrawals are fully taxed.</small></label>
-      ${slider('extraPct', 'Extra pension contribution (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
-      ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
-      ${slider('targetIncome', 'Spending in retirement (a year, today’s money)', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
-      <label class="field"><span>Spending pattern</span><select data-w="spendPattern">
-        <option value="dwz" ${w.spendPattern === 'dwz' ? 'selected' : ''}>More in the active years</option>
-        <option value="flat" ${w.spendPattern !== 'dwz' ? 'selected' : ''}>The same every year</option></select>
-        <small>${w.spendPattern === 'dwz' ? 'Die with Zero: the full amount until the older of you is 75, then 85% to 85, then 70%.' : 'The same amount (after inflation) every year.'}</small></label>
-      <label class="field"><span>Which money to spend first</span><select data-w="drawOrder">
-        <option value="pensions" ${w.drawOrder !== 'savings' ? 'selected' : ''}>Pensions first</option>
-        <option value="savings" ${w.drawOrder === 'savings' ? 'selected' : ''}>Savings and ISAs first</option></select>
-        <small>From April 2027 unused pensions face inheritance tax, so spending pensions first and keeping ISAs usually leaves less to the taxman.</small></label>
+  <section class="card plan">
+    <div class="plan-head">
+      <div><h2>What if…</h2><p class="muted small">Move the sliders to see how your money lasts. Nothing changes until you tap “Save as our plan”.</p></div>
+      <div class="plan-actions"><button class="btn small" data-reset-whatif>Reset</button><button class="btn small primary" data-save-plan>Save as our plan</button></div>
     </div>
-    <div class="toggle-row">
+    <div class="plan-people">
+      ${ppl.map((p, i) => {
+        const age = Math.floor(ageOn(p.dob) ?? 40);
+        return `<div class="plan-person"><h3><i class="sw s${i + 1}"></i>${esc(p.name)} <small>${p.dob ? `age ${age} now` : 'add a date of birth in Settings'}</small></h3>
+          ${slider(`age:${p.id}`, 'Retires at', Math.max(age + 1, 50), 75, 1, w.retireAges[p.id], (v) => `${v}`)}
+          ${slider(`lump:${p.id}`, 'Tax-free cash at retirement', 0, 25, 1, Number(w.lumpPct[p.id]) || 0, (v) => `${v}%`)}
+        </div>`;
+      }).join('')}
+    </div>
+    <div class="plan-groups">
+      <fieldset class="plan-group"><legend>Spending in retirement</legend>
+        ${slider('targetIncome', 'A year, in today’s money', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
+        ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['flat', 'The same every year']], w.spendPattern === 'dwz' ? 'Die with Zero: the full amount until the older of you is 75, then 85% to 85, then 70%.' : 'The same amount (after inflation) every year.')}
+        ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Unused pensions face inheritance tax from April 2027, so spending them first usually leaves less to the taxman.')}
+      </fieldset>
+      <fieldset class="plan-group"><legend>Saving &amp; growth</legend>
+        ${slider('extraPct', 'Extra pension saving (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
+        ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
+        ${sel('lumpUse', 'Tax-free cash goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each, from age ${a.accessAge || 57}. Later withdrawals are then taxed.`)}
+      </fieldset>
+    </div>
+    <div class="toggle-row plan-foot">
       <label class="check"><input type="checkbox" id="real" ${state.realMoney ? 'checked' : ''}> Show in today’s money (after ${a.inflation}% inflation)</label>
       ${ofKind('property').length ? `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Include rental income after tax (${money(businessIncome(ppl, state.records, { retired: true }).net)} a year)</label>` : ''}
-      <span class="grow"></span>
-      <button class="btn small" data-reset-whatif>Reset</button>
-      <button class="btn small primary" data-save-plan>Save as our plan</button>
     </div>
   </section>
   <div id="retire-results"></div>
@@ -661,23 +659,25 @@ function renderRetireResults() {
   const markers = [];
   ppl.forEach((p, i) => {
     const yr = new Date().getFullYear() + Math.ceil(p.retireAge - p.age0);
-    markers.push({ x: yr, label: `${p.name} retires`, kind: 'retire', row: i });
+    markers.push({ x: yr, label: `${p.name} retires at ${p.retireAge}`, kind: 'retire', row: i });
   });
   if (s.ranOut) markers.push({ x: s.ranOut, label: 'Money runs out', kind: 'out', row: 2 });
   for (const b of ofKind('bucket').filter((x) => !x.done && x.year)) markers.push({ x: Number(b.year), label: `${b.name} (${money(b.cost)})`, kind: 'bucket' });
 
+  const useLabel = { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '';
   const potTiles = ppl.map((p) => {
     const r = s.atRetire[p.id];
     if (!r) return '';
-    return tile(`${esc(p.name)}’s pensions at ${p.retireAge}`, money(real ? r.real : r.pot), `in ${r.year}${real ? ', today’s money' : ''}`);
+    const l = s.lumps[p.id];
+    const cash = l ? ` · ${money(real ? l.real : l.amount)} tax-free cash ${useLabel}` : '';
+    return tile(`${esc(p.name)}’s pensions at ${p.retireAge}`, money(real ? r.real : r.pot), `in ${r.year}${cash}`);
   }).join('');
   host.innerHTML = `<div class="tiles">
-      ${potTiles}
-      ${ppl.filter((p) => s.lumps[p.id]).map((p) => { const l = s.lumps[p.id]; return tile(`${esc(p.name)}’s tax-free cash`, money(real ? l.real : l.amount), `in ${l.year}${real ? ', today’s money' : ''} · ${{ savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || ''}${w.lumpUse === 'debts' ? ` (${money(proj.years.find((y) => y.year === l.year)?.lumpToDebts || 0)})` : ''}`); }).join('')}
-      ${tile('All pots & savings when both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}`)}
+      ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)} a year`, s.ranOut ? 'neg' : 'pos')}
       ${tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
-      ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : 'To age 95 ✓', s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)}/yr`, s.ranOut ? 'neg' : 'pos')}
+      ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}${real ? ', today’s money' : ''}`)}
     </div>
+    ${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
     <section class="card">
       <h2>Pots over time</h2>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}<span><i class="sw star">★</i>Bucket list</span></div>
@@ -686,7 +686,7 @@ function renderRetireResults() {
       ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(val(y, y.total))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td></tr>`).join('')}
       </tbody></table></div></details>
     </section>`;
-  stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort });
+  stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
   scheduleAdviser();
 }
 

@@ -19,10 +19,12 @@ function niceMax(v) {
  * series: [{key, label, cls, values: [number per point]}], stacked bottom-up.
  * points: [{x: year, label: tooltip heading}]
  * markers: [{x, label, kind: 'retire'|'bucket'|'out'}]
+ * ageRows: [{label, cls, values: [age per point]}], shown under the years on the x axis.
  */
-export function stackedArea(host, { points, series, markers = [], fmt, fmtShort }) {
+export function stackedArea(host, { points, series, markers = [], fmt, fmtShort, ageRows = [] }) {
   host.innerHTML = '';
-  const W = 640, H = 280, L = 56, R = 12, T = 16, B = 28;
+  const ROW = 15;
+  const W = 640, H = 280 + ageRows.length * ROW, L = 64, R = 12, T = 16, B = 28 + ageRows.length * ROW;
   const n = points.length;
   if (n < 2) { host.textContent = 'Add people and pensions to see the projection.'; return; }
   const totals = points.map((_, i) => series.reduce((s, ser) => s + Math.max(0, ser.values[i]), 0));
@@ -42,10 +44,18 @@ export function stackedArea(host, { points, series, markers = [], fmt, fmtShort 
   }
   // X labels: about 6.
   const step = Math.max(1, Math.round((x1 - x0) / 6 / 5) * 5);
-  for (let x = Math.ceil(x0 / step) * step; x <= x1; x += step) {
-    const t = el('text', { x: X(x), y: H - 8, class: 'tick', 'text-anchor': 'middle' });
-    t.textContent = x;
+  const yearY = H - B + 18;
+  const label = (x, y, text, cls, anchor = 'middle') => {
+    const t = el('text', { x, y, class: cls, 'text-anchor': anchor });
+    t.textContent = text;
     svg.append(t);
+  };
+  if (ageRows.length) label(L - 8, yearY, 'Year', 'tick rowname', 'end');
+  ageRows.forEach((r, j) => label(L - 8, yearY + (j + 1) * ROW, r.label.length > 9 ? `${r.label.slice(0, 8)}…` : r.label, `tick rowname ${r.cls || ''}`, 'end'));
+  for (let x = Math.ceil(x0 / step) * step; x <= x1; x += step) {
+    label(X(x), yearY, x, 'tick');
+    const i = points.findIndex((p) => p.x === x);
+    ageRows.forEach((r, j) => { if (i >= 0) label(X(x), yearY + (j + 1) * ROW, r.values[i], `tick age ${r.cls || ''}`); });
   }
 
   // Stacked areas, bottom-up, with a 2px surface gap via stroke.
@@ -68,7 +78,9 @@ export function stackedArea(host, { points, series, markers = [], fmt, fmtShort 
       g.append(el('circle', { cx: X(m.x), cy: Y(totals[i] ?? 0) - 10, r: 5 }));
     } else {
       g.append(el('line', { x1: X(m.x), x2: X(m.x), y1: T, y2: H - B }));
-      const t = el('text', { x: X(m.x) + 4, y: T + 10 + (m.row || 0) * 13, class: 'mlabel' });
+      // Labels near the right edge go to the left of the line so they aren't cut off.
+      const right = X(m.x) > W - R - 150;
+      const t = el('text', { x: X(m.x) + (right ? -4 : 4), y: T + 10 + (m.row || 0) * 13, class: 'mlabel', 'text-anchor': right ? 'end' : 'start' });
       t.textContent = m.label;
       g.append(t);
     }
