@@ -24,7 +24,9 @@ function niceMax(v) {
 export function stackedArea(host, { points, series, markers = [], fmt, fmtShort, ageRows = [] }) {
   host.innerHTML = '';
   const ROW = 15;
-  const W = 640, H = 280 + ageRows.length * ROW, L = 64, R = 12, T = 16, B = 28 + ageRows.length * ROW;
+  // Draw at the space available (text stays the same size on big screens), at least 640 wide.
+  const W = Math.max(640, Math.round(host.clientWidth || 640));
+  const H = Math.round(Math.min(440, Math.max(280, W * 0.32))) + ageRows.length * ROW, L = 64, R = 12, T = 16, B = 28 + ageRows.length * ROW;
   const n = points.length;
   if (n < 2) { host.textContent = 'Add people and pensions to see the projection.'; return; }
   const totals = points.map((_, i) => series.reduce((s, ser) => s + Math.max(0, ser.values[i]), 0));

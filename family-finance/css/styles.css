@@ -298,3 +298,23 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
   .summary-tiles .tile:first-child { grid-column: 1 / -1; }
   .subtab { padding: .5rem .55rem; font-size: .84rem; }
 }
+
+/* Big screens: use the whole window. */
+@media (min-width: 1100px) {
+  main.wide, main.dash { max-width: none; padding: 1.25rem 1.75rem; }
+  .retire-layout { grid-template-columns: 380px minmax(0, 1fr); gap: 1.25rem; }
+}
+/* Dashboards (Home, Personal, Business, Settings): cards side by side. */
+@media (min-width: 1300px) {
+  main.dash { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 1rem 1.25rem; align-items: start; }
+  main.dash > h1, main.dash > .page-head, main.dash > .tiles, main.dash > p { grid-column: 1 / -1; }
+  main.dash > .card { margin: 0; }
+  main.dash > .tiles { margin-bottom: 0; }
+}
+/* Very wide: the tax summary and the calculator side by side, adviser in two columns. */
+@media (min-width: 1700px) {
+  #tax-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 1.25rem; align-items: start; }
+  #tax-card > .card { margin: 0; }
+  .adv-list { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem 1rem; align-items: start; }
+}
+@media (min-width: 1300px) { main.dash > .span2 { grid-column: span 2; } }

@@ -373,6 +373,33 @@ async function main() {
       assert.match(ics, /TRIGGER:-P30D/);
       await shot(alex, 'home');
     });
+
+    await check('a big computer screen uses the whole window', async () => {
+      await alex.setViewportSize({ width: 1920, height: 1080 });
+      await alex.goto(`${BASE}#/home`);
+      await alex.locator('main.dash').waitFor();
+      await shot(alex, 'wide-home');
+      await alex.goto(`${BASE}#/personal`);
+      await alex.locator('main.dash .card').first().waitFor();
+      await shot(alex, 'wide-personal');
+      await alex.goto(`${BASE}#/business`);
+      await alex.locator('main.dash .card').first().waitFor();
+      await shot(alex, 'wide-business');
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      const vb = await alex.locator('#chart svg').getAttribute('viewBox');
+      assert.ok(Number(vb.split(' ')[2]) > 1000, `chart drawn at full width: ${vb}`);
+      const mainBox = await alex.locator('main').boundingBox();
+      assert.ok(mainBox.width > 1700, `main uses the window: ${mainBox.width}`);
+      await shot(alex, 'wide-retire');
+      await alex.locator('[data-rtab=tax]').click();
+      await shot(alex, 'wide-tax');
+      await alex.locator('[data-rtab=adviser]').click();
+      await alex.locator('.adv').first().waitFor();
+      await shot(alex, 'wide-adviser');
+      await alex.locator('[data-rtab=overview]').click();
+      await alex.setViewportSize({ width: 1280, height: 900 });
+    });
   } finally {
     await browser.close();
     server.kill();
