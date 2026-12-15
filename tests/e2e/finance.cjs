@@ -151,6 +151,7 @@ async function main() {
       await alex.locator('.row', { hasText: 'Old flat loan' }).getByText(/£200\/mo \(est\.\)/).waitFor();
       await alex.locator('.row', { hasText: 'Home mortgage' }).getByText('Repayment mortgage').waitFor();
       await add(alex, 'policy', { type: 'car', provider: 'Admiral', premium: 620, renewal: '2027-01-10' });
+      await add(alex, 'policy', { type: 'life', provider: 'Aviva', cover: 300000, premium: 45, frequency: 'monthly', lifeTerm: 'term', lifeEnd: '2045-03-01', inTrust: 'yes' });
       await alex.getByText('Work pension').waitFor();
       await alex.getByText('+£583/mo').waitFor(); // 10% of £65,000 salary + £5,000 pensionable bonus
       await alex.getByText('Net worth').waitFor();
@@ -594,6 +595,25 @@ async function main() {
       if (lasts !== /Lasts to age/.test(text)) throw new Error(`planner says "${planner}", home says "${text}"`);
       if (!lasts && !text.includes(`Enough until ${Number(planner.match(/\d{4}/)[0]) - 1}`)) throw new Error(`years differ: "${planner}" vs "${text}"`);
       if (/Estimated income/.test(text)) throw new Error('the rule-of-thumb income should be gone');
+    });
+
+    await check('life insurance: if one of us died, and the estate', async () => {
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      const card = alex.locator('.survivor-card');
+      await card.locator('summary').click();
+      await card.locator('label', { hasText: 'If Alex died' }).click();
+      await card.locator('input[data-sv=age]').fill('55');
+      await card.locator('.tile', { hasText: 'Paid out' }).getByText(/\(Alex 55, Sam 53\) · life cover £300,000/).waitFor();
+      await card.locator('.tile', { hasText: 'Would Sam’s money last?' }).waitFor();
+      await card.locator('.tile', { hasText: 'Sam could spend' }).waitFor();
+      await card.getByText(/pass to Sam, tax-free/).waitFor();
+      await shot(alex, 'retirement-survivor');
+      // After the term ends there's no cover, and it says so.
+      await card.locator('input[data-sv=age]').fill('70');
+      await card.getByText('will have ended by then').waitFor();
+      await alex.locator('[data-rtab=assets]').click();
+      await alex.locator('.estate-card').getByText('In trust: Aviva').waitFor();
     });
 
     await check('a big computer screen uses the whole window', async () => {

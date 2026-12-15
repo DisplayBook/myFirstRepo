@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend } from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend, lifePolicies, lifeRunning } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
@@ -147,6 +147,10 @@ const FORMS = {
         { k: 'provider', label: 'Insurer' },
         { k: 'policyNo', label: 'Policy number' },
         { k: 'cover', label: 'Amount of cover', type: 'money' },
+        { k: 'lifeTerm', label: 'How long it runs', type: 'select', options: [['term', 'Until a set date (term)'], ['whole', 'Whole of life']], show: (x) => x.type === 'life' },
+        { k: 'lifeEnd', label: 'Cover ends', type: 'date', show: (x) => x.type === 'life' && x.lifeTerm !== 'whole' },
+        { k: 'paysOn', label: 'Pays out', type: 'select', options: [['first', 'When the person covered dies (or the first of you, if joint)'], ['second', 'When the second of you dies (joint, second death)']], show: (x) => x.type === 'life' },
+        { k: 'inTrust', label: 'Written in trust', type: 'select', options: [['unsure', 'Not sure'], ['yes', 'Yes'], ['no', 'No']], show: (x) => x.type === 'life' },
         { k: 'premium', label: 'Premium', type: 'money' },
         { k: 'frequency', label: 'Paid', type: 'select', options: [['annual', 'Yearly'], ['monthly', 'Monthly']] },
         { k: 'renewal', label: 'Renewal date', type: 'date' },
@@ -585,7 +589,7 @@ function planSummaries(w) {
 const savedPlans = () => (Array.isArray(state.meta.plans) ? state.meta.plans : []);
 const activePlan = () => savedPlans().find((p) => p.id === state.activePlan) || null;
 const planCopy = (w) => JSON.parse(JSON.stringify(w));
-const stableJSON = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
+const stableJSON = (v) => JSON.stringify({ ...v, survivor: undefined }, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
 function planPicker() {
   const plans = savedPlans();
   if (!plans.length) return '';
@@ -920,6 +924,7 @@ function renderRetireResults() {
   host.innerHTML = `${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
     ${compareCard()}
     ${incomeCard(proj, a)}
+    ${survivorCard()}
     <section class="card">
       <h2>Pots over time</h2>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}<span><i class="sw star">★</i>Bucket list</span></div>
@@ -1147,6 +1152,76 @@ function compareCard() {
   </section>`;
 }
 
+// "If one of us died": the survivor carrying on alone.
+function survivorSettings() {
+  const ppl = people();
+  const w = state.whatIf;
+  const sv = (w.survivor ||= {});
+  if (!ppl.some((p) => p.id === sv.who)) sv.who = ppl[0]?.id;
+  const p = ppl.find((x) => x.id === sv.who);
+  const now = Math.floor(ageOn(p?.dob) ?? 40);
+  if (!(sv.age > now && sv.age <= 100)) sv.age = Math.max(now + 1, 65);
+  sv.spend ??= 70;
+  return { ppl, sv, p, now };
+}
+function survivorCard() {
+  if (people().length < 2) return '';
+  const { ppl, sv, now } = survivorSettings();
+  return `<details class="card survivor-card" ${state.survivorOpen ? 'open' : ''}>
+    <summary><h2>If one of us died</h2><span class="muted small">Would the other have enough? Your life cover, pensions and State Pensions</span></summary>
+    <div class="sv-controls">
+      <div class="seg small-seg" role="radiogroup" aria-label="Who">
+        ${ppl.map((p) => `<label><input type="radio" name="sv-who" value="${esc(p.id)}" ${sv.who === p.id ? 'checked' : ''}><span>If ${esc(p.name)} died</span></label>`).join('')}
+      </div>
+      <label class="slider"><span>At age<output data-sv-out="age">${sv.age}</output></span><input type="range" data-sv="age" min="${now + 1}" max="95" step="1" value="${sv.age}"></label>
+      <label class="slider"><span>The other spends (of what you spend together)<output data-sv-out="spend">${sv.spend}%</output></span><input type="range" data-sv="spend" min="40" max="100" step="5" value="${sv.spend}"></label>
+    </div>
+    <div id="survivor-body">${state.survivorOpen ? survivorBody() : ''}</div>
+  </details>`;
+}
+function survivorBody() {
+  const { ppl, sv, p } = survivorSettings();
+  const other = ppl.find((x) => x.id !== sv.who);
+  const year = new Date().getFullYear() + (sv.age - Math.floor(ageOn(p.dob) ?? 40));
+  const base = whatIfAssumptions();
+  const a = { ...base, death: { id: sv.who, year, spendPct: sv.spend } };
+  const proj = project(ppl, state.records, a);
+  const s = proj.summary;
+  const d = s.death;
+  if (!d) return '';
+  const real = state.realMoney;
+  const m = (v) => money(real ? v / d.deflate : v);
+  const max = maxSpend(ppl, state.records, a);
+  const L = lifePolicies(state.records);
+  const theirCover = L.filter((l) => l.covered === sv.who || (l.covered === 'joint' && l.paysOn === 'first'));
+  const lapsed = theirCover.filter((l) => !lifeRunning(l, year));
+  const dbs = state.records.filter((r) => r.kind === 'pension' && r.type === 'db' && r.owner === sv.who);
+  const lasts = !s.ranOut;
+  const sf = s.shortfall;
+  return `<div class="tiles">
+      ${tile(`Would ${esc(other.name)}’s money last?`, lasts ? `To age ${base.endAge || 95} ✓` : `Short from ${s.ranOut}`, lasts ? `spending ${sv.spend}% of your ${money(base.targetIncome)} a year` : `${sf ? `income covers about ${Math.round(sf.cover * 100)}% from then on · ` : ''}spending ${sv.spend}% of ${money(base.targetIncome)}`, lasts ? 'pos' : 'neg')}
+      ${tile('Paid out', m(d.cover + d.pensions), `${year} (${esc(p.name)} ${d.age}, ${esc(other.name)} ${d.survivorAge}) · life cover ${m(d.cover)} + pensions ${m(d.pensions)}`)}
+      ${tile(`${esc(other.name)} could spend`, `${money(max * sv.spend / 100)}<small>/yr</small>`, `after tax, today’s money, and last to ${base.endAge || 95}`)}
+    </div>
+    <ul class="small sv-list">
+      <li><b>Life cover:</b> ${d.cover ? `${m(d.cover)} paid tax-free into savings` : 'none that would pay out'}${lapsed.length ? ` · <span class="warn">${lapsed.map((l) => esc(l.r.provider || 'a policy')).join(', ')} will have ended by then</span>` : ''}${!theirCover.length ? ` · <span class="warn">no life insurance on ${esc(p.name)}</span>` : ''}.</li>
+      <li><b>${esc(p.name)}’s pensions</b> (${m(d.pensions)}) pass to ${esc(other.name)}, ${d.taxFree ? 'tax-free as they died before 75, and can be drawn at any age' : 'taxed as income when drawn, as they died after 75'}. There’s no inheritance tax between you.</li>
+      <li><b>${esc(p.name)}’s State Pension stops</b>${dbs.length ? `; their final-salary pension${dbs.length > 1 ? 's pay' : ' pays'} ${esc(other.name)} about half` : ''}. ${esc(other.name)} has one tax-free personal allowance instead of two.</li>
+      <li>Their share of rental income and money owed by the company go to ${esc(other.name)}; their life insurance premiums stop.</li>
+    </ul>
+    <p class="muted small">Amounts in ${modeText()}. Uses your plan as it is on screen, with ${esc(other.name)} spending ${sv.spend}% of what you’d spend together (single people typically need 60–75%). Life cover is only counted here, never in your main plan.</p>`;
+}
+
+// What we know about your life policies, for the estate card.
+function lifeNote() {
+  const L = lifePolicies(state.records);
+  if (!L.length) return ' You haven’t added any life insurance (Personal → Insurance).';
+  const name = (l) => esc(l.r.provider || 'life cover');
+  const unsure = L.filter((l) => l.inTrust === 'unsure');
+  const yes = L.filter((l) => l.inTrust === 'yes');
+  return `${yes.length ? ` In trust: ${yes.map(name).join(', ')}.` : ''}${unsure.length ? ` <b>Check:</b> ${unsure.map(name).join(', ')} (set “Written in trust” on the policy).` : ''}`;
+}
+
 // Inheritance tax if the second of you died in the year of assets snapshot `o`.
 function estateAt(proj, a, o) {
   const s = proj.summary;
@@ -1161,12 +1236,18 @@ function estateAt(proj, a, o) {
   const r = { ...RULES, iht: { ...RULES.iht, nilRateBand: RULES.iht.nilRateBand * scale, residenceNilRateBand: RULES.iht.residenceNilRateBand * scale, rnrbTaperStart: RULES.iht.rnrbTaperStart * scale } };
   const business = o.propertyValue - o.propertyDebt + o.businessCash; // shares in the company plus the loan to it
   const sold = s.homeSale && yr >= s.homeSale.year;
-  const estate = o.home + o.savings + o.otherSavings + o.vehicles + business - o.debts;
+  // Life cover paid when the second of you dies, if the policy is still running then
+  // (cover paid on the first death has already gone to the survivor). In trust it goes
+  // straight to your family, outside the estate; otherwise it adds to the estate.
+  const cover = lifePolicies(state.records).filter((l) => !(l.covered === 'joint' && l.paysOn === 'first') && lifeRunning(l, yr));
+  const coverIn = cover.filter((l) => l.inTrust !== 'yes').reduce((t, l) => t + l.cover, 0);
+  const coverTrust = cover.filter((l) => l.inTrust === 'yes').reduce((t, l) => t + l.cover, 0);
+  const estate = o.home + o.savings + o.otherSavings + o.vehicles + business - o.debts + coverIn;
   // The residence allowance applies to a home left to children or grandchildren;
   // after selling, the "downsizing addition" usually keeps it.
   const homeForRnrb = sold ? Math.max(o.home, RULES.iht.residenceNilRateBand * scale * (couple ? 2 : 1)) : o.home;
   const t = inheritanceTax({ estate, pensions: o.pensions, home: homeForRnrb, couple, date }, r);
-  return { o, yr, defl, date, business, estate, pensionsIn: date >= pensionsFrom, ...t, nrb: r.iht.nilRateBand * (couple ? 2 : 1), rnrb: t.threshold - r.iht.nilRateBand * (couple ? 2 : 1) };
+  return { o, yr, defl, date, business, estate, coverIn, coverTrust, pensionsIn: date >= pensionsFrom, ...t, nrb: r.iht.nilRateBand * (couple ? 2 : 1), rnrb: t.threshold - r.iht.nilRateBand * (couple ? 2 : 1) };
 }
 
 // Your estate for inheritance tax: what counts, the allowances, the tax, and what
@@ -1183,7 +1264,6 @@ function estateCard(proj, a) {
   const m = (c, v) => money(real ? v / c.defl : v);
   const row = (label, f, { note = '', minus = false, cls = '' } = {}) => `<tr class="${cls}"><td>${label}${note ? `<small class="muted note">${note}</small>` : ''}</td>${calc.map((c) => { const v = f(c); return `<td>${typeof v === 'string' ? v : `${minus && v > 0.5 ? '−' : ''}${m(c, v)}`}</td>`; }).join('')}</tr>`;
   const any = (f) => calc.some((c) => Math.abs(f(c)) > 0.5);
-  const lifePols = ofKind('policy').filter((p) => p.scope !== 'business' && p.type === 'life');
   const end = calc[2];
   return `<section class="card estate-card">
     <h2>Your estate and inheritance tax</h2>
@@ -1198,6 +1278,7 @@ function estateCard(proj, a) {
       ${any((c) => c.o.pensions) ? row('Pensions', (c) => (c.pensionsIn ? c.o.pensions : `<span class="muted">${m(c, c.o.pensions)}<br><small>not until 6 Apr 2027</small></span>`), { note: 'unused pensions count from 6 April 2027' }) : ''}
       ${any((c) => c.o.vehicles) ? row('Cars', (c) => c.o.vehicles) : ''}
       ${any((c) => c.business) ? row('Property business', (c) => c.business, { note: 'rental properties and company, after mortgages; no Business Relief for lettings' }) : ''}
+      ${any((c) => c.coverIn) ? row('Life insurance not in trust', (c) => c.coverIn, { note: 'paid into the estate (check whether it’s in trust)' }) : ''}
       ${any((c) => c.o.debts) ? row('Mortgages &amp; debts', (c) => c.o.debts, { minus: true }) : ''}
       ${row('<b>Your estate</b>', (c) => c.total, { cls: 'sum' })}
       <tr class="grp"><th colspan="4">Passes on tax-free</th></tr>
@@ -1208,12 +1289,21 @@ function estateCard(proj, a) {
       ${row('<b>Inheritance tax at 40%</b>', (c) => c.tax, { cls: 'sum total' })}
       ${any((c) => c.fromPensions) ? row('… of which because of pensions', (c) => c.fromPensions) : ''}
       ${row('Left to your family', (c) => c.total - c.tax, { cls: 'sum' })}
+      ${any((c) => c.coverTrust) ? `<tr class="grp"><th colspan="4">Outside the estate</th></tr>
+      ${row('Life insurance in trust', (c) => c.coverTrust, { note: 'paid straight to your family, no inheritance tax' })}
+      ${row('<b>Your family gets</b>', (c) => c.total - c.tax + c.coverTrust, { cls: 'sum' })}` : ''}
     </tbody></table></div>
+    ${(() => {
+      const e = calc[2];
+      if (!(e.tax > 0.5) || !(e.coverTrust > 0.5)) return '';
+      const share = e.coverTrust / e.tax;
+      return `<p class="small">At the end of the plan, life cover in trust (${m(e, e.coverTrust)}) ${share >= 1 ? '<b>would pay the whole inheritance tax bill</b>' : `would pay about <b>${Math.round(share * 100)}%</b> of the inheritance tax bill (${m(e, e.tax)})`}.</p>`;
+    })()}
     <h3>Not part of your estate</h3>
     <ul class="small estate-out">
       <li><b>What you leave each other</b>: no inheritance tax on the first death.</li>
       <li><b>What you spend</b>, and <b>gifts</b>: £3,000 a year each, regular gifts out of surplus income (no limit, if they don’t lower your standard of living), wedding gifts, and larger gifts once you’ve lived 7 years after giving them (less tax from 3 years).</li>
-      <li><b>Life insurance written in trust</b>${lifePols.length ? ` (${lifePols.map((p) => esc(p.provider || p.name || 'life cover')).join(', ')}: check it is)` : ''}: it’s paid straight to the people you choose. Without a trust it adds to the estate.</li>
+      <li><b>Life insurance written in trust</b>: it’s paid straight to the people you choose. Without a trust it adds to the estate.${lifeNote()}</li>
       <li><b>Allowances are assumed</b> to stay frozen until April 2031, then rise with inflation.</li>
     </ul>
     ${end.o.pensions > 0.5 ? `<p class="muted small">Pensions left when the second of you dies after 75 also carry income tax for whoever draws them, on top of inheritance tax: up to two-thirds of an unspent pension can go in tax. That’s why your plan spends pensions first.</p>` : ''}
@@ -1530,7 +1620,29 @@ function bindRetire() {
     route();
     toast(activePlan() ? `Back to “${activePlan().name}” as saved` : 'Back to your saved plan');
   });
-  $('#retire-results')?.addEventListener('click', (e) => {
+  const results = $('#retire-results');
+  const svDraw = () => { const b = $('#survivor-body'); if (b) b.innerHTML = survivorBody(); };
+  results?.addEventListener('toggle', (e) => {
+    if (!e.target.matches('.survivor-card')) return;
+    state.survivorOpen = e.target.open;
+    if (e.target.open) svDraw();
+  }, true);
+  results?.addEventListener('input', (e) => {
+    const k = e.target.dataset?.sv;
+    if (!k) return;
+    state.whatIf.survivor[k] = Number(e.target.value);
+    const out = results.querySelector(`[data-sv-out="${k}"]`);
+    if (out) out.textContent = k === 'spend' ? `${e.target.value}%` : e.target.value;
+    clearTimeout(svDraw.t);
+    svDraw.t = setTimeout(svDraw, 120);
+  });
+  results?.addEventListener('change', (e) => {
+    if (e.target.name !== 'sv-who') return;
+    state.whatIf.survivor.who = e.target.value;
+    state.whatIf.survivor.age = null;
+    renderRetireResults();
+  });
+  results?.addEventListener('click', (e) => {
     const tr = e.target.closest('[data-plan-load]');
     if (!tr) return;
     state.activePlan = tr.dataset.planLoad || null;
