@@ -183,3 +183,38 @@ test('adviser: director\'s loan to draw tax-free, or an overdrawn one to fix', (
   assert.ok(ids(owed).includes('dla-owed'));
   assert.equal(owed.items.find((i) => i.id === 'dla-owed').level, 'act');
 });
+
+test('mortgages: repayment falls to zero by the end; interest-only stays until a lump sum is due', async () => {
+  const { debtPayment, debtBalanceOn, debtSchedule } = await import('../../family-finance/js/calc.js');
+  const today = new Date('2027-01-01T12:00:00');
+  const rep = { kind: 'liability', type: 'mortgage', repayType: 'repayment', balance: 120000, rate: 0, endDate: '2037-01-01' };
+  near(debtPayment(rep, today), 1000, 1); // 120 months at 0%
+  near(debtBalanceOn(rep, new Date('2032-01-01T12:00:00'), today), 60000, 1100);
+  assert.equal(debtBalanceOn(rep, new Date('2037-06-01T12:00:00'), today), 0);
+  const io = { kind: 'liability', type: 'mortgage', repayType: 'interest', balance: 200000, rate: 4.5, endDate: '2035-06-01', repayFrom: 'savings' };
+  near(debtPayment(io, today), 750, 0.01);
+  assert.equal(debtBalanceOn(io, new Date('2035-01-01T12:00:00'), today), 200000);
+  assert.equal(debtBalanceOn(io, new Date('2035-07-01T12:00:00'), today), 0);
+  const sched = debtSchedule([io], today, 2040);
+  assert.equal(sched[2035].lumpSum, 200000);
+  near(sched[2030].payments, 9000, 1);
+  assert.ok(!sched[2036]);
+  // Repaid by selling the home: no lump sum taken from savings.
+  assert.ok(!Object.values(debtSchedule([{ ...io, repayFrom: 'sell' }], today, 2040)).some((y) => y.lumpSum));
+});
+
+test('mortgages in the plan: an interest-only lump sum and payments after retirement come out of the pots', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1966-01-01', retireAge: 61, statePension: 0 }];
+  const recs = [{ kind: 'pension', owner: 'a', value: 1500000, contribMode: 'fixed', monthly: 0 }];
+  const a = { growth: 0, inflation: 0, targetIncome: 20000, accessAge: 57 };
+  const base = project(people, recs, a, NOW).summary.leftAtEnd;
+  const io = { kind: 'liability', type: 'mortgage', repayType: 'interest', balance: 100000, rate: 0, endDate: '2030-06-01', repayFrom: 'savings' };
+  near(base - project(people, [...recs, io], a, NOW).summary.leftAtEnd, 100000, 1);
+  const rep = { kind: 'liability', type: 'mortgage', repayType: 'repayment', balance: 60000, rate: 0, payment: 1000, endDate: '2031-12-01' };
+  // Retired from 2027: every payment from 2028 on is paid by the plan (a repayment mortgage has no lump sum).
+  const withRep = project(people, [...recs, rep], a, NOW);
+  assert.ok(withRep.years.find((y) => y.year === 2029).debtCost > 11000);
+  assert.ok(!withRep.years.some((y) => y.lumpSum > 0));
+  const res = advise({ people, records: [...recs, io], assumptions: a, now: NOW, money });
+  assert.ok(ids(res).includes(`io-${io.id}`) || res.items.some((i) => /due in 2030/.test(i.title)));
+});

@@ -109,6 +109,82 @@ export function personalSummary(records, today = new Date()) {
   return { cash, home, vehicles, dla, pensions: pensionTotal, debt, netWorth: cash + home + vehicles + dla + pensionTotal - debt };
 }
 
+// ---------- mortgages & debts ----------
+
+/** Interest-only only applies to mortgages; every other debt is paid off monthly. */
+export const isInterestOnly = (d) => d.type === 'mortgage' && d.repayType === 'interest';
+
+/** Months from `today` to the debt's end date (0 if none or passed). */
+function monthsLeft(d, today) {
+  const days = daysUntil(d.endDate, today);
+  return days === null ? 0 : Math.max(0, Math.round(days / 30.4375));
+}
+
+/**
+ * Monthly payment on a personal debt: as entered, else worked out. Interest-only:
+ * the interest. Repayment: the payment that clears it by the end date.
+ */
+export function debtPayment(d, today = new Date()) {
+  if (num(d.payment) > 0) return num(d.payment);
+  const bal = num(d.balance);
+  const r = pct(d.rate) / 12;
+  if (!bal) return 0;
+  if (isInterestOnly(d)) return bal * r;
+  const n = monthsLeft(d, today);
+  if (!n) return 0;
+  return r ? (bal * r) / (1 - (1 + r) ** -n) : bal / n;
+}
+
+/**
+ * What is still owed on `date`. Repayment: falls each month with the payments
+ * (reaching 0 by the end date). Interest-only: the whole balance until the end date,
+ * when it has to be repaid in one go.
+ */
+export function debtBalanceOn(d, date, today = new Date()) {
+  const bal = num(d.balance);
+  const end = d.endDate ? new Date(`${String(d.endDate).slice(0, 10)}T00:00:00`) : null;
+  if (end && date >= end) return 0;
+  if (isInterestOnly(d)) return bal;
+  const months = Math.max(0, Math.round((date - today) / (30.4375 * 86400000)));
+  const r = pct(d.rate) / 12;
+  const pay = debtPayment(d, today);
+  let b = bal;
+  for (let m = 0; m < months && b > 0; m += 1) b = Math.max(0, b * (1 + r) - pay);
+  return b;
+}
+
+/**
+ * Each debt's payments by calendar year (nominal, as they are fixed in money terms)
+ * and, for interest-only mortgages repaid from savings, the lump sum due at the end.
+ * Returns {year: {payments, lumpSum}}.
+ */
+export function debtSchedule(records, today = new Date(), toYear = today.getFullYear() + 60) {
+  const out = {};
+  const y0 = today.getFullYear();
+  for (const d of records.filter((r) => r.kind === 'liability' && num(r.balance) > 0)) {
+    const pay = debtPayment(d, today);
+    const n = d.endDate ? monthsLeft(d, today) : (isInterestOnly(d) ? Infinity : (pay ? Infinity : 0));
+    const r = pct(d.rate) / 12;
+    let b = num(d.balance);
+    const end = n === Infinity ? Infinity : n;
+    for (let m = 0; m < Math.min(end, (toYear - y0 + 1) * 12); m += 1) {
+      const y = y0 + Math.floor((today.getMonth() + m + 1) / 12);
+      if (y > toYear) break;
+      const row = (out[y] ||= { payments: 0, lumpSum: 0 });
+      if (isInterestOnly(d)) { row.payments += pay; continue; }
+      if (b <= 0) break;
+      const p = Math.min(pay, b * (1 + r));
+      row.payments += p;
+      b = b * (1 + r) - p;
+    }
+    if (isInterestOnly(d) && end !== Infinity && (d.repayFrom || 'savings') === 'savings') {
+      const y = y0 + Math.floor((today.getMonth() + end) / 12);
+      if (y <= toYear) (out[y] ||= { payments: 0, lumpSum: 0 }).lumpSum += num(d.balance);
+    }
+  }
+  return out;
+}
+
 // ---------- business (rental property) ----------
 
 /** Monthly mortgage payment: as entered, else worked out (interest-only or repayment). */
@@ -252,6 +328,9 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     growth: s.growth !== undefined && s.growth !== '' ? num(s.growth) : Math.min(num(a.growth), 3),
   }));
   const bucket = records.filter((r) => r.kind === 'bucket' && !r.done && num(r.year) >= year0);
+  // Mortgage and loan payments still running once you've both retired, and lump sums
+  // due on interest-only mortgages (paid from savings and pensions).
+  const debts = a.includeDebts === false ? {} : debtSchedule(records, now, year0 + 80);
 
   const ageIn = (p, y) => p.age0 + (y - year0);
   const lastRetireYear = Math.max(...ppl.map((p) => year0 + Math.max(0, Math.ceil(p.retireAge - p.age0))));
@@ -329,6 +408,9 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     if (allRetired) need += Math.max(0, num(a.targetIncome) * phase * deflate - fixedIncome);
     const bucketCost = bucket.filter((b) => num(b.year) === yEnd).reduce((s, b) => s + num(b.cost) * deflate, 0);
     need += bucketCost;
+    const debt = debts[yEnd] || { payments: 0, lumpSum: 0 };
+    const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum;
+    need += debtCost;
     let drawn = 0;
     const pensionDrawn = {};
     if (need > 0) {
@@ -350,7 +432,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       // Since unused pensions count for inheritance tax from April 2027, the default is
       // to draw pensions first and keep ISAs/savings (which can be passed on or given away).
       if (a.drawOrder === 'savings') { fromSavingsStep(); fromPotsStep(); } else { fromPotsStep(); fromSavingsStep(); }
-      if (need > 1 && allRetired) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
+      if (need > 1 && (allRetired || debt.lumpSum > 0)) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
     }
     // Taxable retirement income per person (nominal): state pension, DB pension and
     // 75% of pension withdrawals (25% is normally tax-free).
@@ -361,7 +443,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       inc += (pensionDrawn[p.id] || 0) * 0.75;
       taxable[p.id] = ageIn(p, yEnd) >= p.retireAge ? inc : null;
     }
-    snapshot(yEnd, { drawn, fixedIncome, bucketCost, pensionDrawn, taxable, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, pensionDrawn, taxable, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
