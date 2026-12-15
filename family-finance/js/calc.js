@@ -302,7 +302,89 @@ export const DEFAULT_ASSUMPTIONS = {
   targetIncome: 40000, // household, a year, today's money, before tax
   endAge: 95,
   accessAge: 57, // earliest age private pensions can be drawn (UK from 2028)
+  propertyGrowth: 3, // % a year rise in property values (long-run UK house prices, roughly)
 };
+
+/**
+ * Each rental property's parts for the projection: owners (company = []), rent a year
+ * after empty periods, letting fee, fixed costs, mortgage, value and its own growth
+ * rate (blank = the plan's `propertyGrowth`).
+ */
+export function propertyList(people, records) {
+  return records.filter((x) => x.kind === 'property').map((x) => {
+    const owners = x.heldBy === 'company' ? [] : people.some((p) => p.id === x.heldBy) ? [x.heldBy] : people.map((p) => p.id);
+    return {
+      id: x.id, name: x.name || 'Property',
+      company: x.heldBy === 'company', owners,
+      rent: (num(x.rent) + num(x.otherIncome)) * 12 * (1 - pct(x.voidPct)),
+      mgmtPct: pct(x.mgmtPct),
+      fixed: num(x.insurance) + num(x.maintenance) + num(x.serviceCharge) + num(x.otherCosts),
+      mortgage: { balance: num(x.mortgageBalance), rate: pct(x.mortgageRate), repayment: x.mortgageType === 'repayment', years: num(x.mortgageYears), payment: num(x.mortgagePayment) },
+      value: num(x.value),
+      growth: x.growth === undefined || x.growth === '' || x.growth === null ? null : num(x.growth),
+    };
+  });
+}
+
+/**
+ * The property business in year `t` from now (nominal pounds): what the properties are
+ * worth (each rising at its own rate, or `growth` %), the mortgages left, the equity,
+ * and the cash it makes that year after running costs, mortgage payments and
+ * corporation tax (before personal tax). Rents rise at `rentGrowth` %, costs at `infl` %.
+ */
+export function propertyYear(list, t, { growth = 3, rentGrowth = 2.5, infl = 2.5 } = {}) {
+  let value = 0, debt = 0;
+  for (const x of list) {
+    value += x.value * (1 + pct(x.growth ?? growth)) ** t;
+    debt += mortgageBalance(x.mortgage, t);
+  }
+  const cash = t > 0 ? businessYear({ props: list }, t, { rentF: (1 + pct(rentGrowth)) ** t, costF: (1 + pct(infl)) ** t }).cash
+    : businessYear({ props: list }, 1, {}).cash;
+  return { value, debt, equity: value - debt, cash };
+}
+
+/**
+ * What the company owes each person on their director's loan accounts (positive
+ * balances only; a joint one is shared equally). Taking this back is tax-free.
+ */
+export function dlaOwed(people, records) {
+  const out = Object.fromEntries(people.map((p) => [p.id, 0]));
+  for (const r of records.filter((x) => x.kind === 'account' && x.scope === 'business' && x.type === 'dla' && num(x.balance) > 0)) {
+    const owners = people.some((p) => p.id === r.owner) ? [r.owner] : people.map((p) => p.id);
+    for (const id of owners) out[id] += num(r.balance) / owners.length;
+  }
+  return out;
+}
+
+/**
+ * Money taken out of the company: repays what it owes you on director's loan accounts
+ * first (tax-free, to whoever it is owed), and only the rest is paid as dividends,
+ * shared equally. `left` = { id: DLA still owed } and is reduced. Returns
+ * { repaid: { id }, dividends: { id }, repaidTotal }.
+ */
+export function companyDraw(amount, left, ids) {
+  const owed = ids.reduce((t, id) => t + Math.max(0, left[id] || 0), 0);
+  const repaidTotal = Math.min(Math.max(0, amount), owed);
+  const repaid = {}, dividends = {};
+  for (const id of ids) {
+    repaid[id] = owed > 0 ? (repaidTotal * Math.max(0, left[id] || 0)) / owed : 0;
+    left[id] = Math.max(0, (left[id] || 0) - repaid[id]);
+    dividends[id] = (Math.max(0, amount) - repaidTotal) / (ids.length || 1);
+  }
+  return { repaid, dividends, repaidTotal };
+}
+
+/** What is left on a buy-to-let mortgage after `t` years (interest-only: all of it). */
+export function mortgageBalance(m, t) {
+  if (!m || !m.balance) return 0;
+  if (!m.repayment || !(m.years > 0)) return m.balance;
+  const r = m.rate / 12;
+  const n = m.years * 12;
+  const k = Math.min(n, Math.round(t * 12));
+  if (k >= n) return 0;
+  const P = m.payment > 0 ? m.payment : (r ? (m.balance * r) / (1 - (1 + r) ** -n) : m.balance / n);
+  return Math.max(0, r ? m.balance * (1 + r) ** k - (P * ((1 + r) ** k - 1)) / r : m.balance - P * k);
+}
 
 /**
  * Year-by-year projection for the household.
@@ -392,6 +474,44 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const biz = a.business || null; // rental business before personal tax (today's money)
   const rentGrowth = pct(a.rentGrowth ?? a.inflation);
   const lumpTaxFree = (id) => (lumps[id] ? lumps[id].taxFreeLeft : 0.25);
+  // Rental properties: what they're worth and the income they make, every year
+  // (whether or not the income is counted towards retirement).
+  const propList = propertyList(people, records);
+  // Director's loans: the first money taken from the company repays them, tax-free.
+  const dlaLeft = dlaOwed(ppl, records);
+  const dlaStart = Object.values(dlaLeft).reduce((t, v) => t + v, 0);
+  let dlaRepaidReal = 0, dlaClearedYear = null;
+  // Everything else you own, for the assets view: other savings and investments (not
+  // counted towards retirement) grow at their own rate with their monthly saving
+  // until you've both retired; your home rises with property values; cars lose value;
+  // personal debts are paid down (or cleared by tax-free cash).
+  const rate = (r, dflt) => (r.growth !== undefined && r.growth !== '' && r.growth !== null ? num(r.growth) : dflt);
+  const others = records.filter((r) => r.kind === 'account' && !r.inRetirement && !BELONGINGS.includes(r.type) && r.type !== 'dla')
+    .map((r) => ({ business: isBusinessAccount(r), balance: assetValue(r, now), monthly: num(r.monthly), growth: rate(r, Math.min(num(a.growth), 3)) }));
+  const homes = records.filter((r) => r.kind === 'account' && r.type === 'home').map((r) => ({ value: num(r.balance), growth: rate(r, num(a.propertyGrowth ?? 3)) }));
+  const cars = records.filter((r) => r.kind === 'account' && r.type === 'vehicle').map((r) => ({ value: assetValue(r, now), dep: r.depreciation === undefined || r.depreciation === '' ? 15 : Math.min(Math.max(num(r.depreciation), 0), 100) }));
+  const allDebts = records.filter((r) => r.kind === 'liability' && num(r.balance) > 0);
+  const assetsAt = (y, pensions) => {
+    const t = y - year0;
+    const cleared = new Set(debtList.filter((x) => x.cleared).map((x) => x.d));
+    const on = new Date(`${y}-01-01T00:00:00`);
+    const prop = propAt(t);
+    const out = {
+      pensions, savings: saved,
+      otherSavings: others.filter((o) => !o.business).reduce((s, o) => s + o.balance, 0),
+      home: homes.reduce((s, h) => s + h.value * (1 + pct(h.growth)) ** t, 0),
+      vehicles: cars.reduce((s, c) => s + c.value * (1 - c.dep / 100) ** t, 0),
+      debts: allDebts.reduce((s, d) => s + (cleared.has(d) ? 0 : t === 0 ? num(d.balance) : debtBalanceOn(d, on, now)), 0),
+      dla: Object.values(dlaLeft).reduce((s, v) => s + v, 0),
+      propertyValue: prop ? prop.value : 0, propertyDebt: prop ? prop.debt : 0,
+      businessCash: others.filter((o) => o.business).reduce((s, o) => s + o.balance, 0),
+    };
+    out.personal = out.pensions + out.savings + out.otherSavings + out.home + out.vehicles + out.dla - out.debts;
+    out.business = out.propertyValue - out.propertyDebt + out.businessCash - out.dla;
+    out.total = out.personal + out.business;
+    return out;
+  };
+  const propAt = (t) => (propList.length ? propertyYear(propList, t, { growth: num(a.propertyGrowth ?? 3), rentGrowth: num(a.rentGrowth ?? a.inflation), infl: num(a.inflation) }) : null);
   let lifetimeTax = 0;
   const atRetire = {};
 
@@ -401,7 +521,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     for (const pot of pots) byPerson[pot.owner] += pot.balance;
     const total = Object.values(byPerson).reduce((s, v) => s + v, 0) + saved;
     const deflate = (1 + infl) ** (y - year0);
-    years.push({ year: y, byPerson, savings: saved, total, real: total / deflate, deflate, ages: Object.fromEntries(ppl.map((p) => [p.id, ageIn(p, y)])), ...extraInfo });
+    years.push({ year: y, byPerson, savings: saved, total, real: total / deflate, deflate, ages: Object.fromEntries(ppl.map((p) => [p.id, ageIn(p, y)])), property: propAt(y - year0), assets: assetsAt(y, total - saved), ...extraInfo });
   };
   snapshot(year0);
 
@@ -428,6 +548,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const allRetiredBefore = ppl.every((p) => ageIn(p, y) >= p.retireAge);
     const savedReturn = Math.max(0, saved * pct(savedGrowth));
     saved = saved * (1 + pct(savedGrowth)) + (allRetiredBefore ? 0 : savedMonthly * 12);
+    for (const o of others) o.balance = o.balance * (1 + pct(o.growth)) + (allRetiredBefore ? 0 : o.monthly * 12);
 
     const yEnd = y + 1;
     // Record pots at each person's retirement.
@@ -450,13 +571,18 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const bizNow = !allRetired || !biz ? null
       : biz.props ? businessYear(biz, yEnd - year0, { rentF: (1 + rentGrowth) ** (yEnd - year0), costF: deflate })
         : { cash: num(biz.cash) * deflate, companyCash: num(biz.companyCash) * deflate, byPerson: Object.fromEntries(Object.entries(biz.byPerson || {}).map(([k, v]) => [k, { profit: num(v.profit) * deflate, interest: num(v.interest) * deflate }])) };
+    const coDraw = bizNow ? companyDraw(num(bizNow.companyCash), dlaLeft, ppl.map((p) => p.id)) : null;
+    if (coDraw && coDraw.repaidTotal > 0) {
+      dlaRepaidReal += coDraw.repaidTotal / deflate;
+      if (dlaClearedYear === null && Object.values(dlaLeft).every((v) => v < 0.5)) dlaClearedYear = yEnd;
+    }
     for (const p of ppl) {
       let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
       for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) earned += d.income * deflate;
       const bp = bizNow?.byPerson?.[p.id] || {};
       base[p.id] = {
         earned, property: num(bp.profit), interest: num(bp.interest),
-        dividends: bizNow ? num(bizNow.companyCash) / n : 0,
+        dividends: coDraw ? coDraw.dividends[p.id] : 0,
         savings: afterTax ? (savedReturn * taxedShare) / n : 0,
       };
       fixedIncome += earned;
@@ -603,7 +729,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     }
     const pensionGross = Object.values(pensionDrawn).reduce((s, v) => s + v, 0);
     const gross = allRetired ? fixedIncome + pensionGross + fromSavings : 0;
-    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -631,6 +757,29 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       return { year: y.year, gross: y.gross, tax: y.tax, net: y.net, grossReal: y.gross / y.deflate, taxReal: y.tax / y.deflate, netReal: y.net / y.deflate, income, effective: income > 0 ? y.tax / income : 0, byPerson: y.taxBy };
     })(),
     lifetimeTax,
+    // Director's loans repaid tax-free from the company's cash in retirement.
+    dla: dlaStart > 0 ? { owed: dlaStart, repaidReal: dlaRepaidReal, clearedYear: dlaClearedYear, left: Object.values(dlaLeft).reduce((t, v) => t + v, 0) } : null,
+    // Everything you own, personal and business: now, when you've both retired and at
+    // the end of the plan (nominal, and `real` in today's money).
+    assets: (() => {
+      const at = (y) => ({ year: y.year, ...y.assets, real: Object.fromEntries(Object.entries(y.assets).map(([k, v]) => [k, v / y.deflate])) });
+      return { now: at(years[0]), atRetire: at(atLast), atEnd: at(years[years.length - 1]) };
+    })(),
+    // The property business: now, when you've both retired and at the end of the plan
+    // (nominal and today's money), and the cash it makes over your retirement.
+    property: propList.length ? (() => {
+      const at = (y) => (y && y.property ? { year: y.year, ...y.property, real: Object.fromEntries(Object.entries(y.property).map(([k, v]) => [k, v / y.deflate])) } : null);
+      const last = years[years.length - 1];
+      const retired = years.filter((y) => y.year > retireYear);
+      return {
+        count: propList.length,
+        now: at(years[0]),
+        atRetire: at(atLast),
+        atEnd: at(last),
+        incomeInRetirementReal: retired.reduce((t, y) => t + Math.max(0, y.property.cash) / y.deflate, 0),
+        growth: num(a.propertyGrowth ?? 3),
+      };
+    })() : null,
     // What is left at the end of the plan, in today's money.
     leftAtEnd: years[years.length - 1].real,
     leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,
@@ -749,7 +898,8 @@ export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, b
   const B = business === null || business === undefined ? Math.max(0, bizCash) : Math.max(0, num(business));
   const fromCo = personalCash + coCash > 0 ? coCash / (personalCash + coCash) : 1;
   const scaleP = personalCash > 0 ? (B * (1 - fromCo)) / personalCash : 0;
-  const divEach = (B * fromCo) / n;
+  // From the company: repays your director's loans first (tax-free), then dividends.
+  const coDraw = companyDraw(B * fromCo, a.dlaOwed ? { ...a.dlaOwed } : dlaOwed(people, records), people.map((p) => p.id));
   const info = people.map((p) => {
     const retireAge = num(a.retireAges?.[p.id]) || num(p.retireAge) || 67;
     let earned = statePension ? (p.statePension === undefined || p.statePension === '' ? 12548 : num(p.statePension)) : 0;
@@ -759,7 +909,7 @@ export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, b
     const bp = biz?.byPerson?.[p.id] || {};
     const s = Math.min(25, Math.max(0, num(lumpPct[p.id]))) / 100;
     const taxFree = s ? Math.max(0, 0.25 - s) / (1 - s) : 0.25;
-    const b = { earned, property: Math.max(0, num(bp.profit)) * scaleP, interest: Math.max(0, num(bp.interest)) * scaleP, savings: interestBy[p.id], dividends: divEach };
+    const b = { earned, property: Math.max(0, num(bp.profit)) * scaleP, interest: Math.max(0, num(bp.interest)) * scaleP, savings: interestBy[p.id], dividends: coDraw.dividends[p.id] };
     return { p, b, f: 1 - taxFree, avail: anyPots ? potsBy[p.id] || 0 : Infinity };
   });
   const stateGross = info.reduce((t, x) => t + x.b.earned, 0);
@@ -771,7 +921,7 @@ export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, b
   const sav = Math.max(0, num(savings));
   // Each person's share of the business cash (rentals by ownership, dividends equally).
   const profitAll = info.reduce((t, x) => t + x.b.property, 0);
-  const bizCashOf = (x) => (profitAll > 0 ? (B * (1 - fromCo) * x.b.property) / profitAll : 0) + divEach;
+  const bizCashOf = (x) => (profitAll > 0 ? (B * (1 - fromCo) * x.b.property) / profitAll : 0) + x.b.dividends + coDraw.repaid[x.p.id];
   const run = (W, bump = null) => {
     const draws = manual
       ? Object.fromEntries(people.map((p) => [p.id, Math.max(0, num(perPerson[p.id]?.pension)) + (bump === p.id ? 1000 : 0)]))
@@ -817,7 +967,7 @@ export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, b
   return {
     gross: total, drawn: g, tax: r.tax, net: total - r.tax, income: r.income,
     effective: total > 0 ? r.tax / total : 0, marginal: (next.tax - r.tax) / 1000,
-    sources, savingsInterest: Object.values(interestBy).reduce((t, v) => t + v, 0), businessDefault: Math.max(0, bizCash), byPerson: r.byPerson,
+    sources, dlaRepaid: coDraw.repaidTotal, savingsInterest: Object.values(interestBy).reduce((t, v) => t + v, 0), businessDefault: Math.max(0, bizCash), byPerson: r.byPerson,
   };
 }
 

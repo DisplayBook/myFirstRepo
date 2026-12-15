@@ -206,3 +206,107 @@ test('State Pension age from the date of birth, and the adviser flags a wrong on
   const item = res.items.find((i) => i.id === 'spa-a');
   assert.ok(item && item.level === 'act' && /68/.test(item.title), JSON.stringify(item));
 });
+
+test('property business: values rise, repayment mortgages fall, income projected every year', async () => {
+  const { mortgageBalance, propertyList, propertyYear } = await import('../../family-finance/js/calc.js');
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60 }, { id: 'b', name: 'B', dob: '1970-01-01', retireAge: 60 }];
+  const recs = [
+    { kind: 'property', id: 'p1', value: 300000, rent: 1500, mortgageBalance: 150000, mortgageRate: 5, mortgageType: 'repayment', mortgageYears: 10, heldBy: 'joint' },
+    { kind: 'property', id: 'p2', value: 200000, rent: 1000, mortgageBalance: 100000, mortgageRate: 5, heldBy: 'a', growth: 5 },
+  ];
+  // Mortgage balance: interest-only stays, repayment falls to nothing at the end.
+  const m = { balance: 150000, rate: 0.05, repayment: true, years: 10, payment: 0 };
+  assert.equal(mortgageBalance(m, 0), 150000);
+  assert.ok(mortgageBalance(m, 5) < 150000 && mortgageBalance(m, 5) > 75000); // more than half left after half the term
+  assert.equal(mortgageBalance(m, 10), 0);
+  assert.equal(mortgageBalance({ ...m, repayment: false }, 20), 150000);
+  const list = propertyList(people, recs);
+  const y10 = propertyYear(list, 10, { growth: 3, rentGrowth: 2, infl: 2 });
+  near(y10.value, 300000 * 1.03 ** 10 + 200000 * 1.05 ** 10, 1); // p2 at its own rate
+  near(y10.debt, 100000, 1); // the repayment mortgage is paid off
+  near(y10.equity, y10.value - 100000, 1);
+  // The year after the repayment mortgage is paid off, the cash it makes jumps.
+  assert.ok(propertyYear(list, 11, { growth: 3, rentGrowth: 2, infl: 2 }).cash > y10.cash + 15000);
+  // In the projection: every year has the property, and the summary has now/retired/end.
+  const proj = project(people, recs, { propertyGrowth: 3, rentGrowth: 2, inflation: 2 }, NOW);
+  assert.ok(proj.years.every((y) => y.property && y.property.value > 0));
+  const P = proj.summary.property;
+  assert.equal(P.now.value, 500000);
+  assert.equal(P.now.debt, 250000);
+  assert.equal(P.atRetire.year, proj.summary.retireYear);
+  assert.ok(P.atEnd.value > P.atRetire.value && P.atEnd.debt === 100000);
+  near(P.atEnd.real.value, P.atEnd.value / proj.years[proj.years.length - 1].deflate, 1);
+  assert.ok(P.incomeInRetirementReal > 0);
+  // Higher growth means more at the end; no properties means no property summary.
+  assert.ok(project(people, recs, { propertyGrowth: 5 }, NOW).summary.property.atEnd.value > P.atEnd.value);
+  assert.equal(project(people, [], {}, NOW).summary.property, null);
+  // The adviser explains it.
+  const { advise } = await import('../../family-finance/js/advice.js');
+  const res = advise({ people, records: recs, assumptions: {}, now: NOW, money: (v) => `£${Math.round(v)}` });
+  assert.ok(res.items.some((i) => i.id === 'prop-growth'));
+});
+
+test("director's loan: money taken from the company repays it tax-free first, only the rest is dividends", async () => {
+  const { companyDraw, dlaOwed } = await import('../../family-finance/js/calc.js');
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 60, statePension: 12000 }, { id: 'b', name: 'B', dob: '1960-01-01', retireAge: 60, statePension: 12000 }];
+  const dla = { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 50000 };
+  assert.deepEqual(dlaOwed(people, [dla, { ...dla, owner: 'joint', balance: 10000 }, { ...dla, balance: -500 }]), { a: 55000, b: 5000 });
+  const left = { a: 30000, b: 0 };
+  const d1 = companyDraw(20000, left, ['a', 'b']);
+  assert.equal(d1.repaidTotal, 20000);
+  assert.equal(d1.dividends.a + d1.dividends.b, 0);
+  const d2 = companyDraw(20000, left, ['a', 'b']);
+  assert.equal(d2.repaid.a, 10000);
+  assert.equal(d2.dividends.a, 5000);
+  assert.equal(d2.dividends.b, 5000);
+  assert.equal(left.a, 0);
+  // A company paying £30k a year: with a big director's loan, no dividend tax at first.
+  const co = { kind: 'property', id: 'c', value: 600000, rent: 3500, heldBy: 'company' };
+  const a = { business: businessFlows(people, [co]) };
+  const without = project(people, [co], a, NOW);
+  const withDla = project(people, [co, { ...dla, balance: 100000 }], a, NOW);
+  assert.ok(withDla.summary.lifetimeTax < without.summary.lifetimeTax - 1000);
+  assert.ok(withDla.summary.dla.clearedYear > NOW.getFullYear());
+  near(withDla.summary.dla.left, 0, 1);
+  const firstYear = withDla.years.find((y) => y.taxBy);
+  assert.ok(firstYear.dlaRepaid > 0);
+  // The calculator: tax on company money only above the loan.
+  const t0 = drawdownTax(people, [co], a, { business: 30000, now: NOW });
+  const t1 = drawdownTax(people, [co, { ...dla, balance: 20000 }], a, { business: 30000, now: NOW });
+  assert.equal(t1.dlaRepaid, 20000);
+  assert.ok(t1.sources.business.tax < t0.sources.business.tax);
+  const t2 = drawdownTax(people, [co, { ...dla, balance: 40000 }], a, { business: 30000, now: NOW });
+  near(t2.sources.business.tax, 0, 0.5);
+});
+
+test('assets: personal and business net worth projected, now / retired / end', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60, salary: 40000 }];
+  const recs = [
+    { kind: 'pension', owner: 'a', type: 'sipp', value: 100000 },
+    { kind: 'account', type: 'home', balance: 400000 },
+    { kind: 'account', type: 'vehicle', balance: 20000, depreciation: 10 },
+    { kind: 'account', type: 'isa', balance: 10000, inRetirement: false, growth: 4 },
+    { kind: 'account', scope: 'business', type: 'biz_cash', balance: 30000, inRetirement: false, growth: 0 },
+    { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 5000 },
+    { kind: 'liability', balance: 50000, rate: 0, payment: 500 },
+    { kind: 'property', value: 200000, mortgageBalance: 100000, mortgageRate: 5, rent: 1000, heldBy: 'a' },
+  ];
+  const proj = project(people, recs, { propertyGrowth: 3 }, NOW);
+  const n = proj.summary.assets.now;
+  assert.equal(n.home, 400000);
+  assert.equal(n.vehicles, 20000);
+  assert.equal(n.otherSavings, 10000);
+  assert.equal(n.businessCash, 30000);
+  assert.equal(n.dla, 5000);
+  assert.equal(n.debts, 50000);
+  assert.equal(n.personal, 100000 + 400000 + 20000 + 10000 + 5000 - 50000);
+  assert.equal(n.business, 200000 - 100000 + 30000 - 5000);
+  assert.equal(n.total, n.personal + n.business);
+  const y5 = proj.years[5].assets;
+  near(y5.home, 400000 * 1.03 ** 5, 1);
+  near(y5.vehicles, 20000 * 0.9 ** 5, 1);
+  assert.ok(y5.debts < 50000);
+  const e = proj.summary.assets.atEnd;
+  assert.ok(e.home > n.home && e.year === proj.years[proj.years.length - 1].year);
+  near(e.real.total, e.total / proj.years[proj.years.length - 1].deflate, 1);
+});

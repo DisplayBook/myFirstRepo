@@ -7,7 +7,7 @@
 // financial advice: check big decisions with an adviser or accountant.
 
 import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax, dividendTax, statePensionAge, ageLabel } from './rules.js';
-import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount, isInterestOnly, debtPayment, debtBalanceOn } from './calc.js';
+import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount, isInterestOnly, debtPayment, debtBalanceOn, propertyList } from './calc.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const pct = (v) => num(v) / 100;
@@ -57,15 +57,7 @@ export function businessFlows(people, records) {
     companyCash += Math.max(0, m.net - ct * share);
   }
   // Each property's parts, so the projection can raise rents at their own rate.
-  const list = props.map((x) => {
-    const owners = x.heldBy === 'company' ? [] : people.some((p) => p.id === x.heldBy) ? [x.heldBy] : people.map((p) => p.id);
-    const rentYear = (num(x.rent) + num(x.otherIncome)) * 12 * (1 - pct(x.voidPct));
-    return {
-      company: x.heldBy === 'company', owners, rent: rentYear, mgmtPct: pct(x.mgmtPct),
-      fixed: num(x.insurance) + num(x.maintenance) + num(x.serviceCharge) + num(x.otherCosts),
-      mortgage: { balance: num(x.mortgageBalance), rate: pct(x.mortgageRate), repayment: x.mortgageType === 'repayment', years: num(x.mortgageYears), payment: num(x.mortgagePayment) },
-    };
-  });
+  const list = propertyList(people, records);
   return { cash: personalCash + companyCash, companyCash, byPerson: shares.byPerson, props: list };
 }
 
@@ -409,6 +401,7 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   if (dla > 0) {
     add('consider', 'Business', 'dla', `Draw your ${money(dla)} director's loan tax-free`,
       `The business owes you ${money(dla)} on the director's loan account. Repaying it is tax-free, because it is your own money coming back, so take it before salary or dividends. `
+      + (s.dla && assumptions.business && s.dla.repaidReal > 0 ? `The retirement plan does this: the first ${money(s.dla.repaidReal)} the company pays out (today's money) repays the loan tax-free${s.dla.clearedYear ? `, cleared by ${s.dla.clearedYear}` : ''}, and only what's taken above it is taxed as dividends. ` : '')
       + 'Good times to draw it: the years between retiring and the State Pension, or to pay for bucket-list items. It is already yours, so it counts in your net worth (and your estate). Keep the company\'s records up to date with your accountant.');
   } else if (dla < 0) {
     add('act', 'Business', 'dla-owed', `You owe the company ${money(-dla)}`,
@@ -462,6 +455,16 @@ export function advise({ people, records, assumptions, now = new Date(), money }
           + 'Each of you then uses your own personal allowance and basic-rate band, which can save thousands a year.');
       }
     }
+  }
+
+  // ---------- the property business over time ----------
+  const P = s.property;
+  if (P && P.now.value > 0) {
+    const e = P.atEnd.real;
+    add('info', 'Property business', 'prop-growth', `Your properties could be worth ${money(P.atRetire.real.value)} when you've both retired`,
+      `At ${P.growth}% a year (shown in today's money, after inflation) the ${P.count === 1 ? 'property' : `${P.count} properties`} go from ${money(P.now.value)} now to about ${money(P.atRetire.real.value)} in ${P.atRetire.year}, with ${money(P.atRetire.real.debt)} of mortgages left, and ${money(e.value)} by the end of the plan (equity ${money(e.equity)}). `
+      + `Rental income after costs and mortgage payments goes from ${money(P.now.cash)} a year now to about ${money(P.atRetire.real.cash)} in ${P.atRetire.year}, roughly ${money(P.incomeInRetirementReal)} over your retirement. `
+      + 'That equity is a reserve the plan doesn\'t spend: selling a property later (or downsizing the portfolio) could pay for big costs or care, but brings Capital Gains Tax and selling costs, and whatever you keep counts towards inheritance tax.');
   }
 
   // ---------- mortgages & debts ----------
