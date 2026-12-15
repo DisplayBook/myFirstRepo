@@ -268,3 +268,17 @@ export function corporationTax(profit, r = RULES) {
   if (p >= c.upper) return p * c.main;
   return p * c.main - (3 / 200) * (c.upper - p); // marginal relief
 }
+
+/**
+ * Stamp Duty Land Tax on buying a home in England or Northern Ireland (from 1 April
+ * 2025, not a first-time buyer, no other home kept).
+ */
+export const SDLT_BANDS = [[125000, 0], [250000, 0.02], [925000, 0.05], [1500000, 0.10], [Infinity, 0.12]];
+export function stampDuty(price) {
+  let tax = 0, from = 0;
+  for (const [to, rate] of SDLT_BANDS) {
+    if (price > from) tax += (Math.min(price, to) - from) * rate;
+    from = to;
+  }
+  return tax;
+}

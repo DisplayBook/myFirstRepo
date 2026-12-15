@@ -5,7 +5,7 @@ import {
   annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
-import { RULES, statePensionAge, ageLabel } from './rules.js';
+import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId, idToken } from './store.js';
 import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
 import { aiProxyUrl } from './config.js';
@@ -551,6 +551,7 @@ function planSummaries(w) {
     grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
     company: co,
     lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
+    home: !w.homeSale || w.homeSale.mode === 'keep' ? 'keep it' : `${w.homeSale.mode === 'rent' ? 'sell and rent' : 'move somewhere cheaper'} in ${w.homeSale.year}`,
   };
 }
 
@@ -568,10 +569,21 @@ function viewRetire() {
     lumpPct: { ...(a.lumpPct || {}) }, lumpUse: a.lumpUse || 'savings',
     rentGrowth: a.rentGrowth ?? a.inflation,
     propertyGrowth: a.propertyGrowth ?? 3,
+    homeSale: { ...(a.homeSale || { mode: 'keep' }) },
   });
   if (w.rentGrowth === undefined) w.rentGrowth = a.rentGrowth ?? a.inflation;
   if (w.propertyGrowth === undefined) w.propertyGrowth = a.propertyGrowth ?? 3;
   w.lumpPct ||= {};
+  const homeRecs = state.records.filter((r) => r.kind === 'account' && r.type === 'home' && Number(r.balance) > 0);
+  const homeNow = homeRecs.reduce((t, r) => t + Number(r.balance), 0);
+  const y0 = new Date().getFullYear();
+  const bothRetiredYr = y0 + Math.max(...ppl.map((p) => Math.ceil((w.retireAges[p.id] ?? 67) - (ageOn(p.dob) ?? 40))));
+  w.homeSale ||= { ...(a.homeSale || { mode: 'keep' }) };
+  const hsale = w.homeSale;
+  hsale.year ||= Math.max(y0 + 1, bothRetiredYr);
+  hsale.newHome ??= Math.round((homeNow * 0.5) / 10000) * 10000;
+  hsale.rent ??= 2000;
+  const agesAt = (yr) => ppl.map((p) => `${esc(p.name)} ${Math.floor((ageOn(p.dob) ?? 40) + (yr - y0))}`).join(', ');
   w.lumpAge ||= { ...(a.lumpAge || {}) };
   for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
   const slider = (key, label, min, max, step, value, fmt) => `<label class="slider"><span>${label}<output>${fmt(value)}</output></span><input type="range" data-w="${key}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
@@ -617,6 +629,17 @@ function viewRetire() {
         ${slider('targetIncome', 'A year after tax, in today’s money', 10000, 150000, 1000, w.targetIncome, (v) => money(v))}
         ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['flat', 'The same every year']], w.spendPattern === 'dwz' ? 'All of it until the older of you is 75, then 85%, and 70% from 85.' : 'The same amount (after inflation) every year.')}
         ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Pensions first usually means less inheritance tax (unused pensions are taxed from April 2027).')}`)}
+      ${homeRecs.length ? group('home', 'Our home', `
+        <div class="seg small-seg" role="radiogroup" aria-label="Our home">
+          ${[['keep', 'Keep it'], ['downsize', 'Move somewhere cheaper'], ['rent', 'Sell and rent']].map(([v, l]) => `<label><input type="radio" name="home-mode" value="${v}" ${hsale.mode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
+        </div>
+        ${hsale.mode === 'keep' ? '' : `
+        ${slider('homeYear', 'Sell in', y0 + 1, y0 + 45, 1, hsale.year, (v) => `${v}`)}
+        <small class="muted" data-home-ages>${agesAt(hsale.year)}</small>
+        ${hsale.mode === 'downsize'
+          ? slider('newHome', 'New home costs (today’s money)', 50000, Math.max(100000, Math.ceil(homeNow / 10000) * 10000), 10000, Math.min(hsale.newHome, Math.max(100000, Math.ceil(homeNow / 10000) * 10000)), (v) => money(v))
+          : slider('rent', 'Rent a month (today’s money)', 500, 8000, 100, hsale.rent, (v) => money(v))}
+        <div class="home-sale-note small" id="home-sale-note"></div>`}`) : ''}
       ${coProfit > 0 ? group('company', 'Money from the company', `
         <div class="seg small-seg" role="radiogroup" aria-label="Money from the company">
           ${[['needed', 'As needed'], ['all', 'All'], ['fixed', 'Set amount']].map(([v, l]) => `<label><input type="radio" name="co-mode" value="${v}" ${w.companyMode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
@@ -681,7 +704,7 @@ function whatIfAssumptions() {
   const w = state.whatIf;
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale };
 }
 
 // The top of the "Take from the company" slider: what "all" takes in the first year
@@ -774,6 +797,7 @@ function renderRetireResults() {
     markers.push({ x: yr, label: `${p.name} retires at ${p.retireAge}`, kind: 'retire', row: i });
   });
   if (s.ranOut) markers.push({ x: s.ranOut, label: `Short of money from ${s.ranOut}`, kind: 'out', row: 2 });
+  if (s.homeSale) markers.push({ x: s.homeSale.year, label: s.homeSale.mode === 'rent' ? 'Home sold' : 'Home sold, moved', kind: 'retire', row: 3 });
   for (const b of ofKind('bucket').filter((x) => !x.done && x.year)) markers.push({ x: Number(b.year), label: `${b.name} (${money(b.cost)})`, kind: 'bucket' });
 
   const useLabel = { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '';
@@ -808,6 +832,11 @@ function renderRetireResults() {
     </section>`;
   if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
   if (!host.closest('[hidden]')) drawIncomeChart(proj, val);
+  const hsNote = $('#home-sale-note');
+  if (hsNote) {
+    const h = s.homeSale;
+    hsNote.innerHTML = h ? `${h.released >= 0 ? `Releases <b>${money(real ? h.released / h.deflate : h.released)}</b> into savings in ${h.year}` : `<span class="neg">Costs ${money(real ? -h.released / h.deflate : -h.released)} more than the sale brings in (${h.year})</span>`}${real ? '' : ` (${money(h.released / h.deflate)} in today’s money)`}. <a href="#/retire/assets">See how</a>` : '';
+  }
   renderAssets(proj, a, { pts, markers: markers.filter((m) => m.kind === 'retire'), val });
   renderTaxCard(proj, a);
   scheduleAdviser();
@@ -931,6 +960,8 @@ function renderAssets(proj, a, { pts, markers, val }) {
       </tbody></table></div></details>
       <p class="muted small">Values are before selling costs and tax (Capital Gains Tax on rental property and investments outside ISAs). Pensions, property and savings all count towards your estate for inheritance tax.</p>
     </section>
+    ${estateCard(proj, a)}
+    ${homeSaleCard(proj)}
     ${propertyCard(proj, a)}`;
   if (host.closest('[hidden]')) return;
   if (series.length) stackedArea($('#assets-chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows, title: 'Projected net worth by year' });
@@ -962,7 +993,10 @@ function valuesCard(proj, a) {
   const cell = (v, yr) => money(state.realMoney ? v / defl(yr) : v);
   const rowsFor = (list) => list.map((x) => {
     const g = valueGrowth(x.r, a);
-    return `<tr><td>${esc(x.name)}<small class="muted note">${x.kind} · ${g}% a year${(x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== undefined && (x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== '' ? ' (its own rate)' : ''}</small></td>${cols.map(([, yr]) => `<td>${cell(futureValue(x.value, g, yr - y0), yr)}</td>`).join('')}</tr>`;
+    const hs = proj.summary.homeSale;
+    const after = (yr) => x.kind === 'Home' && hs && yr >= hs.year;
+    const valueIn = (yr) => (after(yr) ? (hs.mode === 'downsize' ? `${cell(proj.years.find((y) => y.year === yr)?.assets.home || 0, yr)}<br><small class="muted">new home</small>` : '<span class="muted">sold</span>') : cell(futureValue(x.value, g, yr - y0), yr));
+    return `<tr><td>${esc(x.name)}<small class="muted note">${x.kind} · ${g}% a year${(x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== undefined && (x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== '' ? ' (its own rate)' : ''}${x.kind === 'Home' && hs ? ` · sold in ${hs.year}` : ''}</small></td>${cols.map(([, yr]) => `<td>${valueIn(yr)}</td>`).join('')}</tr>`;
   }).join('');
   const total = (yr) => items.reduce((t, x) => t + futureValue(x.value, valueGrowth(x.r, a), yr - y0), 0);
   return `<section class="card values-card">
@@ -970,8 +1004,98 @@ function valuesCard(proj, a) {
     <p class="muted small">Rising ${a.propertyGrowth ?? 3}% a year (Settings → Assumptions, or the “Property values rise” slider in your plan), unless a home or property has its own rate. ${state.realMoney ? `<b>Today’s money</b>: after ${a.inflation}% a year inflation, so they grow only about ${Math.round(((1 + (a.propertyGrowth ?? 3) / 100) / (1 + a.inflation / 100) - 1) * 1000) / 10}% a year in real terms. Switch to “Actual prices” to see what they could sell for.` : '<b>Actual prices</b>: what they could sell for in each year.'}</p>
     <div class="assets-wrap"><table class="tbl assets-tbl"><thead><tr><th></th>${cols.map(([l, yr]) => `<th>${l}<br><small class="muted">${yr}</small></th>`).join('')}</tr></thead><tbody>
       ${rowsFor(items)}
-      ${items.length > 1 ? `<tr class="sum"><td><b>Total</b></td>${cols.map(([, yr]) => `<td>${cell(total(yr), yr)}</td>`).join('')}</tr>` : ''}
+      ${items.length > 1 && !proj.summary.homeSale ? `<tr class="sum"><td><b>Total</b></td>${cols.map(([, yr]) => `<td>${cell(total(yr), yr)}</td>`).join('')}</tr>` : ''}
     </tbody></table></div>
+  </section>`;
+}
+
+// Your estate for inheritance tax: what counts, the allowances, the tax, and what
+// doesn't count. Worked out for the second of you to die (a married couple pays no
+// inheritance tax on what they leave each other, and the survivor gets both allowances).
+function estateCard(proj, a) {
+  const s = proj.summary;
+  const A = s.assets;
+  const ppl = proj.people;
+  const couple = ppl.length > 1;
+  const real = state.realMoney;
+  const cols = [['Now', A.now], ['When you’ve both retired', A.atRetire], ['End of the plan', A.atEnd]];
+  const pensionsFrom = new Date(`${RULES.iht.pensionsIncludedFrom}T00:00:00`);
+  const calc = cols.map(([, o]) => {
+    const yr = o.year;
+    const defl = proj.years.find((y) => y.year === yr)?.deflate || 1;
+    const date = yr === A.now.year ? new Date() : new Date(`${yr}-06-01T00:00:00`);
+    // Allowances are frozen until April 2031; assumed to rise with inflation after that.
+    const scale = (1 + (Number(a.inflation) || 0) / 100) ** Math.max(0, yr - 2031);
+    const r = { ...RULES, iht: { ...RULES.iht, nilRateBand: RULES.iht.nilRateBand * scale, residenceNilRateBand: RULES.iht.residenceNilRateBand * scale, rnrbTaperStart: RULES.iht.rnrbTaperStart * scale } };
+    const business = o.propertyValue - o.propertyDebt + o.businessCash; // shares in the company plus the loan to it
+    const sold = s.homeSale && yr >= s.homeSale.year;
+    const estate = o.home + o.savings + o.otherSavings + o.vehicles + business - o.debts;
+    // The residence allowance applies to a home left to children or grandchildren;
+    // after selling, the "downsizing addition" usually keeps it.
+    const homeForRnrb = sold ? Math.max(o.home, RULES.iht.residenceNilRateBand * scale * (couple ? 2 : 1)) : o.home;
+    const t = inheritanceTax({ estate, pensions: o.pensions, home: homeForRnrb, couple, date }, r);
+    return { o, yr, defl, date, business, estate, pensionsIn: date >= pensionsFrom, ...t, nrb: r.iht.nilRateBand * (couple ? 2 : 1), rnrb: t.threshold - r.iht.nilRateBand * (couple ? 2 : 1) };
+  });
+  const m = (c, v) => money(real ? v / c.defl : v);
+  const row = (label, f, { note = '', minus = false, cls = '' } = {}) => `<tr class="${cls}"><td>${label}${note ? `<small class="muted note">${note}</small>` : ''}</td>${calc.map((c) => { const v = f(c); return `<td>${typeof v === 'string' ? v : `${minus && v > 0.5 ? '−' : ''}${m(c, v)}`}</td>`; }).join('')}</tr>`;
+  const any = (f) => calc.some((c) => Math.abs(f(c)) > 0.5);
+  const lifePols = ofKind('policy').filter((p) => p.scope !== 'business' && p.type === 'life');
+  const end = calc[2];
+  return `<section class="card estate-card">
+    <h2>Your estate and inheritance tax</h2>
+    <p class="muted small">If the second of you died in that year (${modeText()}). Nothing is due on what you leave each other${couple ? ', and the one who lives longer gets both your allowances' : ''}.</p>
+    <div class="tiles">
+      ${calc.map((c, i) => tile(`${['Inheritance tax now', 'When you’ve both retired', 'At the end of the plan'][i]}`, m(c, c.tax), `${c.yr} · estate ${m(c, c.total)}, tax-free up to ${m(c, c.threshold)}`, c.tax > 0.5 ? 'neg' : 'pos')).join('')}
+    </div>
+    <div class="assets-wrap"><table class="tbl assets-tbl estate-tbl"><thead><tr><th></th>${calc.map((c, i) => `<th>${cols[i][0]}<br><small class="muted">${c.yr}</small></th>`).join('')}</tr></thead><tbody>
+      <tr class="grp"><th colspan="4">Counts towards your estate</th></tr>
+      ${any((c) => c.o.home) ? row('Home', (c) => c.o.home, { note: s.homeSale ? `sold in ${s.homeSale.year}${s.homeSale.mode === 'downsize' ? ', then the new home' : ''}` : '' }) : ''}
+      ${row('Savings, ISAs &amp; investments', (c) => c.o.savings + c.o.otherSavings, { note: 'ISAs are tax-free while you’re alive, but not for inheritance tax' })}
+      ${any((c) => c.o.pensions) ? row('Pensions', (c) => (c.pensionsIn ? c.o.pensions : `<span class="muted">${m(c, c.o.pensions)}<br><small>not until 6 Apr 2027</small></span>`), { note: 'unused pensions count from 6 April 2027' }) : ''}
+      ${any((c) => c.o.vehicles) ? row('Cars', (c) => c.o.vehicles) : ''}
+      ${any((c) => c.business) ? row('Property business', (c) => c.business, { note: 'rental properties and company, after mortgages; no Business Relief for lettings' }) : ''}
+      ${any((c) => c.o.debts) ? row('Mortgages &amp; debts', (c) => c.o.debts, { minus: true }) : ''}
+      ${row('<b>Your estate</b>', (c) => c.total, { cls: 'sum' })}
+      <tr class="grp"><th colspan="4">Passes on tax-free</th></tr>
+      ${row('Nil-rate band', (c) => c.nrb, { note: couple ? '£325,000 each' : '£325,000' })}
+      ${row('Residence allowance', (c) => c.rnrb, { note: `${couple ? '£175,000 each' : '£175,000'} if the home (or downsizing addition) goes to children or grandchildren; less above £2m` })}
+      <tr class="grp"><th colspan="4">Taxed</th></tr>
+      ${row('Above the allowances', (c) => Math.max(0, c.total - c.threshold))}
+      ${row('<b>Inheritance tax at 40%</b>', (c) => c.tax, { cls: 'sum total' })}
+      ${any((c) => c.fromPensions) ? row('… of which because of pensions', (c) => c.fromPensions) : ''}
+      ${row('Left to your family', (c) => c.total - c.tax, { cls: 'sum' })}
+    </tbody></table></div>
+    <h3>Not part of your estate</h3>
+    <ul class="small estate-out">
+      <li><b>What you leave each other</b>: no inheritance tax on the first death.</li>
+      <li><b>What you spend</b>, and <b>gifts</b>: £3,000 a year each, regular gifts out of surplus income (no limit, if they don’t lower your standard of living), wedding gifts, and larger gifts once you’ve lived 7 years after giving them (less tax from 3 years).</li>
+      <li><b>Life insurance written in trust</b>${lifePols.length ? ` (${lifePols.map((p) => esc(p.provider || p.name || 'life cover')).join(', ')}: check it is)` : ''}: it’s paid straight to the people you choose. Without a trust it adds to the estate.</li>
+      <li><b>Allowances are assumed</b> to stay frozen until April 2031, then rise with inflation.</li>
+    </ul>
+    ${end.o.pensions > 0.5 ? `<p class="muted small">Pensions left when the second of you dies after 75 also carry income tax for whoever draws them, on top of inheritance tax: up to two-thirds of an unspent pension can go in tax. That’s why your plan spends pensions first.</p>` : ''}
+  </section>`;
+}
+
+// Selling the home: what it sells for, what comes off, and what goes into savings.
+function homeSaleCard(proj) {
+  const h = proj.summary.homeSale;
+  if (!h) return '';
+  const real = state.realMoney;
+  const m = (v) => money(real ? v / h.deflate : v);
+  const ppl = proj.people;
+  const row = (l, v, note = '', minus = true) => (v > 0.5 ? `<tr><td>${l}${note ? `<small class="muted note">${note}</small>` : ''}</td><td>${minus ? '−' : ''}${m(v)}</td></tr>` : '');
+  return `<section class="card home-sale-card">
+    <h2>Selling your home in ${h.year}</h2>
+    <p class="muted small">${ppl.map((p) => `${esc(p.name)} ${h.ages[p.id]}`).join(', ')} · ${modeText()}. Its value is projected at the property-growth rate. There’s no Capital Gains Tax on selling your main home.</p>
+    <div class="assets-wrap"><table class="tbl assets-tbl"><tbody>
+      ${row('Sells for', h.value, '', false)}
+      ${row('Estate agent and solicitor', h.costs, 'about 2%')}
+      ${row('Mortgage paid off', h.mortgage)}
+      ${h.mode === 'downsize' ? row('New home', h.newHome, 'what you chose in today’s money, risen with house prices') + row('Stamp duty on the new home', h.stampDuty, 'England & NI rates') + row('Solicitor, survey and moving', h.buyCosts, 'about 1%') : ''}
+      <tr class="total"><td><b>${h.released >= 0 ? 'Released into savings' : 'Taken from savings'}</b></td><td><b>${m(Math.abs(h.released))}</b></td></tr>
+    </tbody></table></div>
+    ${h.mode === 'rent' ? `<p class="small">From then on rent of ${money(h.rent)} a month (today’s money, rising with inflation) is paid on top of your spending once you’ve both retired${proj.years.some((y) => y.year >= h.year && y.year < proj.summary.retireYear) ? '; while either of you still works it comes out of your salaries' : ''}.</p>` : ''}
+    <p class="muted small">The money goes into your savings, grows with them and is spent as your plan needs it. It stays in your estate for inheritance tax; if you sell or move somewhere cheaper, the residence allowance can usually still be kept (the “downsizing addition”), as long as the home or other assets go to your children or grandchildren.</p>
   </section>`;
 }
 
@@ -1222,14 +1346,21 @@ function bindRetire() {
     else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else if (k.startsWith('lumpAge:')) state.whatIf.lumpAge[k.slice(8)] = v;
     else if (k === 'companyDraw') state.whatIf.companyDraw = v;
+    else if (k === 'homeYear') {
+      state.whatIf.homeSale.year = v;
+      const el = main.querySelector('[data-home-ages]');
+      if (el) el.textContent = people().map((p) => `${p.name} ${Math.floor((ageOn(p.dob) ?? 40) + (v - new Date().getFullYear()))}`).join(', ');
+    }
+    else if (k === 'newHome' || k === 'rent') state.whatIf.homeSale[k] = v;
     else state.whatIf[k] = v;
     const out = r.parentElement.querySelector('output');
     const gs = planSummaries(state.whatIf);
     main.querySelectorAll('[data-gsum]').forEach((el) => { el.textContent = gs[el.dataset.gsum]; });
-    out.textContent = k === 'companyDraw' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
+  main.querySelectorAll('input[name=home-mode]').forEach((r) => r.addEventListener('change', () => { state.whatIf.homeSale.mode = r.value; route(); }));
   main.querySelectorAll('input[name=co-mode]').forEach((r) => r.addEventListener('change', () => {
     state.whatIf.companyMode = r.value;
     if (r.value === 'fixed' && state.whatIf.companyDraw == null) state.whatIf.companyDraw = Math.round(Math.max(0, businessFlows(people(), state.records).companyCash) / 500) * 500;
@@ -1246,7 +1377,7 @@ function bindRetire() {
     const w = state.whatIf;
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale },
     });
     toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
   });

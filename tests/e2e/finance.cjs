@@ -301,6 +301,26 @@ async function main() {
       await alex.locator('.money-mode label', { hasText: 'Actual prices' }).click();
       await alex.locator('.values-card p', { hasText: 'Actual prices' }).waitFor();
       await shot(alex, 'retirement-assets');
+      // Estate: what counts for inheritance tax and what doesn't.
+      const estate = alex.locator('.estate-card');
+      await estate.locator('h2', { hasText: 'Your estate and inheritance tax' }).waitFor();
+      await estate.locator('tr', { hasText: 'Inheritance tax at 40%' }).waitFor();
+      await estate.locator('h3', { hasText: 'Not part of your estate' }).waitFor();
+      // Selling the home: the cash released goes into savings.
+      await openPlanGroups(alex);
+      await alex.locator('.seg label', { hasText: 'Move somewhere cheaper' }).click();
+      await openPlanGroups(alex);
+      await alex.locator('input[data-w=homeYear]').fill(String(new Date().getFullYear() + 10));
+      await alex.locator('#home-sale-note', { hasText: 'into savings' }).waitFor();
+      const sale = alex.locator('.home-sale-card');
+      await sale.locator('h2', { hasText: `Selling your home in ${new Date().getFullYear() + 10}` }).waitFor();
+      await sale.locator('tr.total', { hasText: 'Released into savings' }).waitFor();
+      await alex.locator('.values-card tr', { hasText: 'Our home' }).locator('small', { hasText: 'new home' }).first().waitFor();
+      await shot(alex, 'retirement-home-sale');
+      await alex.locator('.seg label', { hasText: 'Sell and rent' }).click();
+      await alex.locator('input[data-w=rent]').waitFor();
+      await alex.locator('.seg label', { hasText: 'Keep it' }).click();
+      await alex.locator('.home-sale-card').waitFor({ state: 'detached' });
       const propCard = alex.locator('.prop-card');
       await propCard.locator('h2', { hasText: 'Your property business' }).waitFor();
       await propCard.locator('#prop-chart svg').waitFor();

@@ -1,7 +1,7 @@
 // Pure calculations for the Family Finance planner: no DOM, no storage.
 // Everything here is unit-tested (tests/unit/family-finance.test.js).
 
-import { RULES, personIncomeTax, rulesForYear, corporationTax, statePensionAge } from './rules.js';
+import { RULES, personIncomeTax, rulesForYear, corporationTax, statePensionAge, stampDuty } from './rules.js';
 
 export const ACCOUNT_TYPES = {
   current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
@@ -507,9 +507,15 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const rate = (r, dflt) => (r.growth !== undefined && r.growth !== '' && r.growth !== null ? num(r.growth) : dflt);
   const others = records.filter((r) => r.kind === 'account' && !r.inRetirement && !BELONGINGS.includes(r.type) && r.type !== 'dla')
     .map((r) => ({ business: isBusinessAccount(r), balance: assetValue(r, now), monthly: num(r.monthly), growth: rate(r, Math.min(num(a.growth), 3)) }));
-  const homes = records.filter((r) => r.kind === 'account' && r.type === 'home').map((r) => ({ value: num(r.balance), growth: valueGrowth(r, a) }));
+  let homes = records.filter((r) => r.kind === 'account' && r.type === 'home').map((r) => ({ value: num(r.balance), growth: valueGrowth(r, a) }));
   const cars = records.filter((r) => r.kind === 'account' && r.type === 'vehicle').map((r) => ({ value: assetValue(r, now), dep: r.depreciation === undefined || r.depreciation === '' ? 15 : Math.min(Math.max(num(r.depreciation), 0), 100) }));
   const allDebts = records.filter((r) => r.kind === 'liability' && num(r.balance) > 0);
+  // Selling the home: in `a.homeSale.year`, at its projected value, less selling costs
+  // and the mortgages on it; buying somewhere cheaper (or renting) and the rest into savings.
+  const hs = a.homeSale && ['downsize', 'rent'].includes(a.homeSale.mode) && homes.length ? a.homeSale : null;
+  let homeSale = null;
+  const soldDebts = new Set();
+  let rentMonthly = 0; // today's money, once sold to rent
   const assetsAt = (y, pensions) => {
     const t = y - year0;
     const cleared = new Set(debtList.filter((x) => x.cleared).map((x) => x.d));
@@ -520,7 +526,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       otherSavings: others.filter((o) => !o.business).reduce((s, o) => s + o.balance, 0),
       home: homes.reduce((s, h) => s + h.value * (1 + pct(h.growth)) ** t, 0),
       vehicles: cars.reduce((s, c) => s + c.value * (1 - c.dep / 100) ** t, 0),
-      debts: allDebts.reduce((s, d) => s + (cleared.has(d) ? 0 : t === 0 ? num(d.balance) : debtBalanceOn(d, on, now)), 0),
+      debts: allDebts.reduce((s, d) => s + (cleared.has(d) || soldDebts.has(d) ? 0 : t === 0 ? num(d.balance) : debtBalanceOn(d, on, now)), 0),
       dla: Object.values(dlaLeft).reduce((s, v) => s + v, 0),
       propertyValue: prop ? prop.value : 0, propertyDebt: prop ? prop.debt : 0,
       businessCash: others.filter((o) => o.business).reduce((s, o) => s + o.balance, 0) + companyKept,
@@ -688,13 +694,34 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       }
       if (a.lumpUse !== 'spend') saved += left; // the rest goes into savings
     }
+    if (hs && yEnd === Math.max(year0 + 1, num(hs.year))) {
+      const t = yEnd - year0;
+      const value = homes.reduce((s, h) => s + h.value * (1 + pct(h.growth)) ** t, 0);
+      const g = homes[0].growth;
+      const costs = value * SELLING_COSTS;
+      const on = new Date(`${yEnd}-01-01T00:00:00`);
+      let mortgage = 0;
+      for (const x of debtList.filter((x) => !x.cleared && x.d.type === 'mortgage')) { mortgage += debtBalanceOn(x.d, on, now); x.cleared = true; }
+      // Mortgages not in the plan's debts (when debts are left out) are still paid off from the sale.
+      if (!debtList.length) mortgage = allDebts.filter((d) => d.type === 'mortgage').reduce((s2, d) => s2 + debtBalanceOn(d, on, now), 0);
+      for (const d of allDebts.filter((d) => d.type === 'mortgage')) soldDebts.add(d);
+      const newHome = hs.mode === 'downsize' ? Math.max(0, num(hs.newHome)) * (1 + pct(g)) ** t : 0;
+      const sdlt = newHome ? stampDuty(newHome) : 0;
+      const buyCosts = newHome ? newHome * BUYING_COSTS : 0;
+      const released = value - costs - mortgage - newHome - sdlt - buyCosts;
+      saved += released;
+      homes = newHome ? [{ value: Math.max(0, num(hs.newHome)), growth: g }] : [];
+      if (hs.mode === 'rent') rentMonthly = Math.max(0, num(hs.rent));
+      homeSale = { year: yEnd, mode: hs.mode, value, costs, mortgage, newHome, stampDuty: sdlt, buyCosts, released, deflate, rent: rentMonthly, ages: Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, yEnd))])) };
+    }
+    const rentCost = rentMonthly && allRetired ? rentMonthly * 12 * deflate : 0;
     const debt = { payments: 0, lumpSum: 0 };
     for (const x of debtList) {
       if (x.cleared) continue;
       const row = x.sched[yEnd];
       if (row) { debt.payments += row.payments; debt.lumpSum += row.lumpSum; }
     }
-    const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum;
+    const debtCost = (allRetired ? debt.payments : 0) + debt.lumpSum + rentCost; // rent after selling the home counts here too
     // Once you've both retired the spending target is after tax, so the tax on your
     // income is part of what has to be paid for.
     const taxOn = afterTax && allRetired;
@@ -810,7 +837,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
       business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
     } : null;
-    snapshot(yEnd, { income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { rentCost, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -829,6 +856,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     ranOut,
     ranOutAges: ranOut ? Object.fromEntries(ppl.map((p) => [p.id, Math.floor(ageIn(p, ranOut))])) : null,
     shortfallYears,
+    homeSale,
     lumps,
     // Income and tax in the first year you've both retired, and tax over retirement.
     retiredTax: (() => {
@@ -1093,6 +1121,9 @@ export function earliestRetirement(people, records, assumptions = {}, now = new 
  * the spending is covered from the first short year on, and pensions that still
  * have money but can't be touched yet that year.
  */
+export const SELLING_COSTS = 0.02; // estate agent and solicitor, about 2% of the price
+export const BUYING_COSTS = 0.01; // solicitor, survey and moving, about 1%
+
 export function shortfallInfo(proj, accessAge = 57) {
   const s = proj.summary;
   if (!s || !s.ranOut) return null;
