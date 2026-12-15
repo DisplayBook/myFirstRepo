@@ -149,3 +149,42 @@ test('drawdown calculator: tax on each source, total and what is left', () => {
   near(r.gross, 24000 + 20000 + 15000 + 10000, 0.5);
   near(r.net, r.gross - r.tax, 0.5);
 });
+
+test('tax-free cash: taken at the age you choose, not before the minimum pension age', async () => {
+  const { earliestPensionAge, pensionAgeOk } = await import('../../family-finance/js/calc.js');
+  assert.equal(earliestPensionAge('1972-06-01'), 55); // 55 in 2027, before April 2028
+  assert.equal(earliestPensionAge('1978-06-01'), 57);
+  assert.equal(pensionAgeOk(56, 2027), true);
+  assert.equal(pensionAgeOk(56, 2029), false);
+  const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 65, statePension: 0 }];
+  const pot = { kind: 'pension', owner: 'a', value: 400000, contribMode: 'fixed', monthly: 0 };
+  const a = { growth: 0, inflation: 0, targetIncome: 0, accessAge: 57, lumpPct: { a: 25 } };
+  assert.equal(project(people, [pot], a, NOW).summary.lumps.a.year, 2035); // at retirement, 65
+  const early = project(people, [pot], { ...a, lumpAge: { a: 58 } }, NOW);
+  assert.equal(early.summary.lumps.a.year, 2028);
+  near(early.years.find((y) => y.year === 2028).savings, 100000, 1);
+  // Asking for 55 when that is after April 2028 waits until 57.
+  assert.equal(project(people, [pot], { ...a, lumpAge: { a: 55 } }, NOW).summary.lumps.a.year, 2027);
+});
+
+test('drawdown calculator: each person set by hand adds up to the total', () => {
+  const people = [
+    { id: 'a', name: 'A', dob: '1960-01-01', retireAge: 61, statePension: 12000 },
+    { id: 'b', name: 'B', dob: '1960-01-01', retireAge: 61, statePension: 12000 },
+  ];
+  const recs = [
+    { kind: 'pension', owner: 'a', value: 500000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'pension', owner: 'b', value: 500000, contribMode: 'fixed', monthly: 0 },
+  ];
+  const r = drawdownTax(people, recs, {}, { perPerson: { a: { pension: 40000, savings: 5000 }, b: { pension: 0, savings: 3000 } }, statePension: true, now: NOW });
+  assert.equal(r.byPerson.a.pension, 40000);
+  assert.equal(r.byPerson.b.pension, 0);
+  near(r.sources.pension.gross, 40000, 0.5);
+  near(r.sources.savings.gross, 8000, 0.5);
+  near(r.byPerson.a.tax, (12000 + 30000 - 12570) * 0.2, 1);
+  near(r.byPerson.b.tax, 0, 0.5);
+  near(r.byPerson.a.net + r.byPerson.b.net, r.net, 1);
+  near(r.marginal, (12750 - 12570) * 0.2 / 1000, 0.001); // the next £1,000 goes to B, mostly within the allowance
+  const auto = drawdownTax(people, recs, {}, { gross: 40000, savings: 8000, statePension: true, now: NOW });
+  assert.ok(auto.tax < r.tax); // sharing it saves tax
+});
