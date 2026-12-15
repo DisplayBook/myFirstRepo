@@ -125,3 +125,27 @@ test('rental business: rents rise at their own rate, mortgage payments stay fixe
   const up = project(people, [io], { ...a, rentGrowth: 4 }, NOW).years.find((x) => x.year === 2036);
   assert.ok(up.fixedIncome > flat.fixedIncome + 5000);
 });
+
+test('drawdown calculator: tax on each source, total and what is left', () => {
+  const people = [
+    { id: 'a', name: 'A', dob: '1960-01-01', retireAge: 61, statePension: 12000 },
+    { id: 'b', name: 'B', dob: '1960-01-01', retireAge: 61, statePension: 12000 },
+  ];
+  const recs = [
+    { kind: 'pension', owner: 'a', value: 500000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'pension', owner: 'b', value: 500000, contribMode: 'fixed', monthly: 0 },
+    { kind: 'account', type: 'savings', balance: 100000, growth: 4, inRetirement: true },
+    { kind: 'account', type: 'cash_isa', balance: 100000, growth: 4, inRetirement: true },
+    { kind: 'property', heldBy: 'company', rent: 2000 },
+  ];
+  const business = businessFlows(people, recs);
+  const r = drawdownTax(people, recs, { business }, { gross: 20000, savings: 15000, business: 10000, statePension: true, now: NOW });
+  near(r.savingsInterest, 4000, 0.5); // ISA interest isn't counted
+  near(r.sources.pension.tax, 2 * (19500 - 12570) * 0.2, 1); // £570 of each allowance left after the State Pension
+  near(r.sources.savings.tax, 2 * (2000 - 1000) * 0.2, 1); // £2,000 interest each: £1,000 allowance, then 20%
+  near(r.sources.business.tax, 2 * (5000 - 500) * 0.1075, 1); // dividends: £500 allowance then 10.75%
+  const sum = Object.values(r.sources).reduce((t, x) => t + x.tax, 0);
+  near(sum, r.tax, 0.5);
+  near(r.gross, 24000 + 20000 + 15000 + 10000, 0.5);
+  near(r.net, r.gross - r.tax, 0.5);
+});

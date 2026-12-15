@@ -266,12 +266,20 @@ async function main() {
       await alex.locator('.tile', { hasText: 'Net income in retirement' }).waitFor();
       const card = alex.locator('.tax-card');
       await card.getByRole('heading', { name: 'Tax calculator' }).waitFor();
-      await alex.locator('#tc-gross').fill('20000');
+      const pen = card.locator('input[data-tc=gross]');
+      await pen.fill('20000');
       const low = await card.locator('#tc-result .tile', { hasText: 'Next £1,000' }).locator('.tv').textContent();
-      await alex.locator('#tc-gross').fill('150000');
+      await pen.fill('150000');
       const high = await card.locator('#tc-result .tile', { hasText: 'Next £1,000' }).locator('.tv').textContent();
       if (!(parseFloat(high) > parseFloat(low))) throw new Error(`marginal rate should rise: ${low} → ${high}`);
-      await alex.locator('#tc-gross').fill('40000');
+      await pen.fill('40000');
+      // Savings and business sliders: a row each with tax, and a total.
+      await card.locator('input[data-tc=savings]').fill('10000');
+      await card.locator('input[data-tc=business]').fill('5000');
+      await card.locator('.tax-sources tr', { hasText: 'Savings & ISAs' }).waitFor();
+      await card.locator('.tax-sources tr', { hasText: 'Business' }).waitFor();
+      const total = await card.locator('.tax-sources tr.sum td').nth(1).textContent();
+      if (!total.includes('£')) throw new Error('total row missing');
       await card.scrollIntoViewIfNeeded();
       await shot(alex, 'retirement-tax');
       await sam.goto(`${BASE}#/retire`);
