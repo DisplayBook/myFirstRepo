@@ -203,14 +203,18 @@ async function main() {
 
     await check('a change on the phone shows up on the laptop live', async () => {
       await sam.goto(`${BASE}#/retire`);
+      await sam.locator('[data-rtab=bucket]').click();
       await add(sam, 'bucket', { name: 'Northern Lights in Norway', cost: 6000, year: 2029, priority: 'must' });
       await add(sam, 'bucket', { name: 'Campervan round New Zealand', cost: 18000, year: 2040 });
       await alex.goto(`${BASE}#/retire`);
+      await alex.locator('[data-rtab=bucket]').click();
       await alex.getByText('Northern Lights in Norway').waitFor({ timeout: 10000 });
       const row = alex.locator('.row', { hasText: 'Campervan' });
       await alex.locator('.row', { hasText: 'Northern Lights' }).locator('[data-tick]').click();
       await sam.locator('.row.done', { hasText: 'Northern Lights' }).waitFor({ timeout: 10000 });
       assert.ok(await row.count());
+      await alex.locator('[data-rtab=overview]').click();
+      await sam.locator('[data-rtab=overview]').click();
     });
 
     await check('retirement sliders change the projection', async () => {
@@ -228,6 +232,8 @@ async function main() {
       await alex.locator('input[data-w=growthOverride]').fill('5');
       await alex.locator('input[data-w^="age:"]').first().fill('62');
       // The adviser: recommendations, the Die with Zero figures and "try" buttons.
+      await alex.locator('[data-rtab=adviser]').click();
+      await alex.locator('[data-count=adviser]').waitFor({ state: 'attached' });
       await alex.locator('.adviser').getByText('Your adviser').waitFor();
       await alex.locator('.adv').first().waitFor();
       await alex.getByText(/Include rental income after tax/).waitFor();
@@ -243,6 +249,7 @@ async function main() {
         await alex.locator('.adviser').waitFor();
       }
       await alex.locator('input[data-w^="age:"]').first().fill('62');
+      await alex.locator('[data-rtab=overview]').click();
       // Tax-free cash at retirement, used to pay off debts.
       await alex.locator('input[data-w^="lump:"]').first().fill('25');
       await alex.locator('input[data-w^="lumpAge:"]').first().fill('62');
@@ -251,20 +258,24 @@ async function main() {
       // Rent increases change the retirement income.
       const netTile = alex.locator('.tile', { hasText: 'Net income in retirement' }).locator('.ts');
       await alex.locator('input[data-w=rentGrowth]').fill('0');
-      const rentBefore = await alex.locator('.tax-card .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
+      const rentBefore = await alex.locator('.tax-summary .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
       await alex.locator('input[data-w=rentGrowth]').fill('6');
       await alex.locator('input[data-w=rentGrowth]').locator('xpath=..').locator('output', { hasText: '6%' }).waitFor();
-      const rentAfter = await alex.locator('.tax-card .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
+      const rentAfter = await alex.locator('.tax-summary .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
       if (rentAfter === rentBefore) throw new Error('rent growth should change the money coming in');
       await alex.locator('input[data-w=rentGrowth]').fill('2.5');
       await netTile.waitFor();
       await alex.locator('#chart .tick.age').first().waitFor();
+      await alex.locator('[data-rtab=adviser]').click();
       await alex.locator('.adv summary b', { hasText: /tax-free cash in/ }).first().waitFor();
+      await alex.locator('[data-rtab=overview]').click();
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });
       await alex.locator('.tip').waitFor();
       await shot(alex, 'retirement');
       // Net income after tax and the tax calculator.
       await alex.locator('.tile', { hasText: 'Net income in retirement' }).waitFor();
+      await alex.locator('[data-rtab=tax]').click();
+      await shot(alex, 'retirement-tax-tab');
       const card = alex.locator('.tax-card');
       await card.getByRole('heading', { name: 'Tax calculator' }).waitFor();
       // Limited to the plan: the sliders share out what the plan draws.
@@ -280,7 +291,7 @@ async function main() {
         return t;
       };
       if ((await sumOf()) > budgetNum) throw new Error('total should stay within the plan');
-      await card.locator('h3', { hasText: 'Tax calculator' }).scrollIntoViewIfNeeded();
+      await card.locator('h2', { hasText: 'Tax calculator' }).scrollIntoViewIfNeeded();
       await shot(alex, 'retirement-tax-limited');
       // Not limited: any amounts.
       await card.locator('#tc-limit').uncheck();
