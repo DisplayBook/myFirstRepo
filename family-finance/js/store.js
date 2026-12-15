@@ -15,11 +15,14 @@
 // time never overwrite each other.
 
 import { firebaseConfig } from './config.js';
+import { importKey, exportKey, keyFits, openLock, makeLock, sealMeta, openMeta, sealRecord, openRecord } from './crypto.js';
 
 const FIREBASE_VERSION = '10.14.1';
 const SETTINGS = 'ff:settings';
 const LOCAL = (id) => `ff:house:${id}`;
 const SNAP = (id) => `ff:snap:${id}`;
+const KEY = (id) => `ff:key:${id}`;
+const BACKUP = (id) => `ff:backup:${id}`;
 
 const readJSON = (k, fallback) => {
   try { const v = JSON.parse(localStorage.getItem(k)); return v ?? fallback; } catch { return fallback; }
@@ -33,6 +36,23 @@ const writeJSON = (k, v) => {
 export const DEFAULT_SETTINGS = { name: '', household: '', kind: '' };
 export function getSettings() { return { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS, {}) }; }
 export function setSettings(patch) { const s = { ...getSettings(), ...patch }; writeJSON(SETTINGS, s); return s; }
+
+/** When this device last downloaded a backup of the household (ISO date or ''). */
+export const lastBackup = (id) => localStorage.getItem(BACKUP(id)) || '';
+export const markBackup = (id) => localStorage.setItem(BACKUP(id), new Date().toISOString());
+
+/** Everything this device keeps about a household (not the shared copy). */
+export function forgetDevice(id) {
+  for (const k of [LOCAL(id), SNAP(id), KEY(id), BACKUP(id), `ff:chat:${id}`]) localStorage.removeItem(k);
+  keys.delete(id);
+}
+/** Carry this device's backup date and chat history over to a household's new id. */
+export function carryOver(from, to) {
+  for (const k of [BACKUP, (id) => `ff:chat:${id}`]) {
+    const v = localStorage.getItem(k(from));
+    if (v) localStorage.setItem(k(to), v);
+  }
+}
 
 export const cloudConfigured = () => !!(firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId);
 
@@ -121,6 +141,49 @@ async function ready(msg) {
   return c;
 }
 
+// ---------- the household passphrase (encrypted shared households) ----------
+//
+// The key made from the passphrase is kept on each device that has entered it,
+// so it isn't asked for every time. Whether a household is encrypted comes
+// from the shared copy: its "lock" field.
+
+const keys = new Map(); // household id -> CryptoKey
+const locks = new Map(); // household id -> the lock last seen in the shared copy, or null
+const owners = new Map(); // household id -> owner uid in the shared copy
+const resends = new Map(); // household id -> redo the last update (after unlocking)
+
+async function keyFor(id) {
+  if (keys.has(id)) return keys.get(id);
+  const b64 = localStorage.getItem(KEY(id));
+  if (!b64) return null;
+  try { const k = await importKey(b64); keys.set(id, k); return k; } catch { return null; }
+}
+async function keepKey(id, key) { keys.set(id, key); localStorage.setItem(KEY(id), await exportKey(key)); }
+function dropKey(id) { keys.delete(id); localStorage.removeItem(KEY(id)); }
+
+/** The shared copy, opened with this device's key. */
+async function decode(id, meta, records) {
+  const lock = meta.lock || null;
+  let key = await keyFor(id);
+  if (lock && key && !(await keyFits(lock, key))) { dropKey(id); key = null; }
+  const strip = ({ lock: _l, ...m }) => m;
+  if (lock && !key) return { meta: {}, records: [], locked: true, encrypted: true };
+  if (!key) return { meta: strip(meta), records, locked: false, encrypted: false };
+  try {
+    const m = await openMeta(key, meta);
+    const r = await Promise.all(records.map((x) => openRecord(key, x).catch(() => null)));
+    return { meta: strip(m), records: r.filter(Boolean), locked: false, encrypted: !!lock };
+  } catch {
+    return { meta: {}, records: [], locked: true, encrypted: true };
+  }
+}
+async function sealingKey(id) {
+  if (!locks.get(id)) return null;
+  const key = await keyFor(id);
+  if (!key) throw new Error('Enter the household passphrase first');
+  return key;
+}
+
 const snapTimers = new Map();
 function saveSnapshot(id, data) {
   clearTimeout(snapTimers.get(id));
@@ -134,16 +197,25 @@ const cloud = {
     let live = false;
     const unsubs = [];
     let meta = null, metaExists = null, records = null, member = null, metaMeta = null, recMeta = null;
-    const send = () => {
+    let seq = 0;
+    const send = async () => {
       if (metaExists === null || records === null || member === null) return;
+      const my = ++seq;
+      const raw = meta || {};
+      locks.set(id, raw.lock || null);
+      if (raw.owner) owners.set(id, raw.owner);
+      // The other device turned encryption off: forget the old key.
+      if (!raw.lock && metaExists && metaMeta && !metaMeta.fromCache && !metaMeta.hasPendingWrites && localStorage.getItem(KEY(id))) dropKey(id);
+      const out = await decode(id, raw, records);
+      if (my !== seq || stopped) return;
       live = true;
-      const data = { meta: meta || {}, records, exists: metaExists, member };
-      onData(data);
-      if (metaExists && member) saveSnapshot(id, { meta: meta || {}, records });
+      onData({ meta: out.meta, records: out.records, exists: metaExists, member, locked: out.locked, encrypted: out.encrypted });
+      if (metaExists && member && !out.locked) saveSnapshot(id, { meta: out.meta, records: out.records, encrypted: out.encrypted });
       const pending = metaMeta?.hasPendingWrites || recMeta?.hasPendingWrites;
       const cached = metaMeta?.fromCache || recMeta?.fromCache;
       onStatus({ state: pending ? 'pending' : cached ? 'offline' : 'synced' });
     };
+    resends.set(id, () => { send(); });
     onStatus({ state: 'connecting' });
     const early = readJSON(SNAP(id), null);
     if (early?.data) queueMicrotask(() => { if (!stopped && !live) onData({ ...early.data, exists: true, member: true }); });
@@ -184,7 +256,7 @@ const cloud = {
       };
     }).catch(fallBack);
     start();
-    return () => { stopped = true; clearTimeout(retryTimer); window.removeEventListener('online', retry); unsubs.forEach((u) => u()); };
+    return () => { stopped = true; resends.delete(id); clearTimeout(retryTimer); window.removeEventListener('online', retry); unsubs.forEach((u) => u()); };
   },
   // The household, its owner's member entry and the first invite code go in one
   // batch; the rules check them together.
@@ -232,12 +304,15 @@ const cloud = {
   // app does not wait on them before updating the screen.
   async saveMeta(id, patch) {
     const { fs, db } = await loadCloud();
-    await fs.setDoc(fs.doc(db, 'households', id), clean(patch), { merge: true });
+    const key = await sealingKey(id);
+    const { owner: _o, lock: _l, ...p } = clean(patch);
+    await fs.setDoc(fs.doc(db, 'households', id), key ? await sealMeta(key, p) : p, { merge: true });
   },
   async saveRecord(id, rec) {
     const { fs, db } = await loadCloud();
-    const { id: recId, ...data } = rec;
-    await fs.setDoc(fs.doc(db, 'households', id, 'records', recId), clean(data));
+    const key = await sealingKey(id);
+    const { id: recId, ...data } = clean(rec);
+    await fs.setDoc(fs.doc(db, 'households', id, 'records', recId), key ? await sealRecord(key, data) : data);
   },
   async deleteRecord(id, recId) {
     const { fs, db } = await loadCloud();
@@ -245,16 +320,76 @@ const cloud = {
   },
   async importAll(id, data) {
     const { fs, db } = await loadCloud();
-    const { owner, ...meta } = data.meta || {};
+    const key = await sealingKey(id);
+    const { owner: _o, lock: _l, encrypted: _e, ...meta } = clean(data.meta || {});
     let batch = fs.writeBatch(db);
     let n = 0;
-    batch.set(fs.doc(db, 'households', id), clean(meta), { merge: true });
+    batch.set(fs.doc(db, 'households', id), key ? await sealMeta(key, meta) : meta, { merge: true });
     for (const r of data.records || []) {
-      const { id: recId, ...rest } = r;
-      batch.set(fs.doc(db, 'households', id, 'records', recId), clean(rest));
+      const { id: recId, ...rest } = clean(r);
+      batch.set(fs.doc(db, 'households', id, 'records', recId), key ? await sealRecord(key, rest) : rest);
       if (++n % 400 === 0) { await batch.commit(); batch = fs.writeBatch(db); }
     }
     await batch.commit();
+  },
+
+  // ----- encryption -----
+  /** Is the shared copy encrypted, and can this device open it? */
+  lockState(id) { return { encrypted: !!locks.get(id), unlocked: keys.has(id) }; },
+  /** Try a passphrase on this device. True if it was right. */
+  async unlock(id, pass) {
+    const lock = locks.get(id);
+    if (!lock) return true;
+    const key = await openLock(lock, pass);
+    if (!key) return false;
+    await keepKey(id, key);
+    resends.get(id)?.();
+    return true;
+  },
+  /** Encrypt everything with a (new) passphrase, or with pass = null turn encryption off. */
+  async setPassphrase(id, pass, meta, records) {
+    const { fs, db } = await ready('Connect to the internet to change encryption');
+    const made = pass ? await makeLock(pass) : null;
+    const owner = owners.get(id) || meta.owner;
+    const { owner: _o, lock: _l, encrypted: _e, ...rest } = clean(meta);
+    const doc = made ? { owner, lock: made.lock, ...(await sealMeta(made.key, rest)) } : { owner, ...rest };
+    // Know the new key before the change shows up here.
+    if (made) { await keepKey(id, made.key); locks.set(id, made.lock); } else locks.set(id, null);
+    let batch = fs.writeBatch(db);
+    let n = 0;
+    batch.set(fs.doc(db, 'households', id), doc);
+    for (const r of records) {
+      const { id: recId, ...data } = clean(r);
+      batch.set(fs.doc(db, 'households', id, 'records', recId), made ? await sealRecord(made.key, data) : data);
+      if (++n % 400 === 0) { await batch.commit(); batch = fs.writeBatch(db); }
+    }
+    await batch.commit();
+    if (!made) dropKey(id);
+  },
+  /** Delete the shared copy for everyone: the figures, invites and devices. */
+  async wipe(id) {
+    const { fs, db, auth } = await ready('Connect to the internet to delete the shared copy');
+    const uid = auth.currentUser.uid;
+    const all = async (sub) => (await fs.getDocs(fs.collection(db, 'households', id, sub))).docs;
+    const del = async (docs) => {
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = fs.writeBatch(db);
+        docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    };
+    await del(await all('records'));
+    await del(await all('invites'));
+    // The household itself can't be deleted (the rules keep it); empty it instead.
+    await fs.setDoc(fs.doc(db, 'households', id), { owner: owners.get(id) || uid, closed: new Date().toISOString() });
+    const members = await all('members');
+    await del(members.filter((d) => d.id !== uid));
+    await del(members.filter((d) => d.id === uid));
+  },
+  /** Take this device out of the household; the shared copy stays for the others. */
+  async leave(id) {
+    const { fs, db, auth } = await ready('Connect to the internet to leave the household');
+    await fs.deleteDoc(fs.doc(db, 'households', id, 'members', auth.currentUser.uid));
   },
 };
 

@@ -6,7 +6,7 @@ import {
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
-import { getSettings, setSettings, cloudConfigured, backend, newId, idToken } from './store.js';
+import { getSettings, setSettings, cloudConfigured, backend, newId, idToken, lastBackup, markBackup, forgetDevice, carryOver } from './store.js';
 import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
 import { aiProxyUrl } from './config.js';
 
@@ -18,6 +18,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 const state = {
   meta: {}, records: [], status: { state: 'connecting' }, ready: false, member: true,
+  locked: false, encrypted: false, // an encrypted shared household, and whether this device can open it
   whatIf: null, // retirement sliders (not saved until "Save as our plan")
   realMoney: localStorage.getItem('ff-money') === 'today', // actual prices unless this device chose today's money
 };
@@ -26,6 +27,7 @@ let stopListening = null;
 
 const people = () => state.meta.people || [];
 const assumptions = () => ({ ...DEFAULT_ASSUMPTIONS, ...(state.meta.assumptions || {}) });
+const aiOff = () => !!state.meta.aiOff;
 const ofKind = (k) => state.records.filter((r) => r.kind === k);
 const personName = (id) => (id === 'joint' ? 'Joint' : id === 'company' ? 'Limited company' : people().find((p) => p.id === id)?.name || '—');
 const ownerLabel = (id) => (id === 'joint' || !id ? `Joint${people().length > 1 ? ` · ${people().map((p) => p.name).join(' & ')}` : ''}` : id === 'company' ? 'Limited company' : `${personName(id)} only`);
@@ -411,6 +413,7 @@ function viewHome() {
   const done = bucket.filter((b) => b.done).length;
   const hello = getSettings().name ? `Hi ${esc(getSettings().name)}` : 'Overview';
   return `<h1>${hello}</h1>
+  ${backupNag()}
   <div class="tiles">
     ${tile('Personal net worth', money(ps.netWorth), `Savings ${moneyShort(ps.cash)} · Pensions ${moneyShort(ps.pensions)}`)}
     ${tile('Business net assets', money(bs.netAssets), `${bs.count} propert${bs.count === 1 ? 'y' : 'ies'} · LTV ${pctFmt(bs.ltv, 0)}`)}
@@ -1725,9 +1728,13 @@ function viewSettings() {
     </form>
   </section>
   ${shareCard()}
+  ${storageCard()}
   <section class="card"><h2>Backup</h2>
-    <p class="muted small">Download everything as a file, or load a backup (adds to and updates what’s here).</p>
+    <p class="muted small">Download everything as a file, or load a backup (adds to and updates what’s here). Last downloaded on this device: <b>${lastBackup(s.household) ? dateFmt(lastBackup(s.household)) : 'never'}</b>.</p>
     <div class="actions"><button class="btn" data-export>⬇ Download backup</button><label class="btn">⬆ Load backup<input type="file" accept=".json,application/json" id="import" hidden></label></div>
+  </section>
+  <section class="card"><h2>AI adviser</h2>
+    <label class="check"><input type="checkbox" id="ai-on" ${aiOff() ? '' : 'checked'}> Use the AI adviser<small>When it’s on, your question and a summary of your figures are sent to Claude (Anthropic) to answer it. Turn it off and nothing is sent: the Adviser tab is hidden${s.kind === 'cloud' ? ' on both your devices' : ''}. The app’s own suggestions (Retirement › Adviser) work on the device and stay.</small></label>
   </section>
   <section class="card"><h2>Household</h2>
     <p class="muted small">${esc(state.meta.name || 'Our household')} · ${s.kind === 'cloud' ? 'shared and synced' : 'saved on this device only'}</p>
@@ -1738,10 +1745,7 @@ function viewSettings() {
 
 function shareCard() {
   const s = getSettings();
-  if (s.kind !== 'cloud') {
-    return `<section class="card"><h2>Share with your partner</h2><p class="muted small">This household is only on this device.${cloudConfigured() ? ' Move it to shared sync so you both see and edit the same figures.' : ''}</p>
-      ${cloudConfigured() ? '<button class="btn primary" data-move-cloud>Move to shared sync</button>' : ''}</section>`;
-  }
+  if (s.kind !== 'cloud') return '';
   return `<section class="card"><h2>Share with your partner</h2>
     <p class="muted small">Send this invite link to your partner (e.g. in a message to yourselves). Opening it adds their phone or computer to the household. Only devices that joined can see your figures.</p>
     <div class="invite"><input id="invite" readonly value="Loading…"><button class="btn small" data-copy>Copy</button></div>
@@ -1749,6 +1753,116 @@ function shareCard() {
     <div class="actions"><button class="btn small" data-new-invite>Make a new invite link</button></div>
     <p class="muted small">A new link stops the old one working; devices that already joined stay in.</p>
   </section>`;
+}
+
+// Where the figures are kept: shared through Firebase (optionally encrypted) or on this device only.
+function storageCard() {
+  const s = getSettings();
+  if (s.kind !== 'cloud') {
+    return `<section class="card" id="storage"><h2>Where your data is kept</h2>
+      <p><b>This device only.</b> Nothing is sent to the database: your figures are saved in this browser’s storage. Nobody else can see them, but they’re gone if this device is lost or its browser data is cleared, so download a backup now and then.</p>
+      ${cloudConfigured() ? `<p class="muted small">Shared sync keeps the figures in Google Firebase so you both see and edit them, and you can encrypt them there with a passphrase.</p>
+      <div class="actions"><button class="btn primary" data-move-cloud>Move to shared sync</button></div>` : ''}
+    </section>`;
+  }
+  return `<section class="card" id="storage"><h2>Where your data is kept</h2>
+    <p><b>Shared and synced.</b> Your figures are kept in Google Firebase so your devices see the same thing; each device also keeps a copy to work offline. Only devices that joined the household can read them through the app.</p>
+    ${state.encrypted
+    ? `<p class="lock-on">🔒 <b>Encrypted with your household passphrase.</b> Firebase holds only scrambled figures: names, amounts, providers, notes and plans can’t be read there, even by whoever runs the Firebase project. Each device asks for the passphrase once.</p>
+      <div class="actions"><button class="btn" data-pass="change">Change passphrase…</button><button class="btn" data-pass-off>Turn off encryption</button></div>`
+    : `<p class="muted small">Not encrypted: the figures are stored as plain text, which whoever runs the Firebase project can read (Google encrypts its disks and the connection). Add a passphrase to scramble them before they leave this device.</p>
+      <div class="actions"><button class="btn primary" data-pass="on">🔒 Encrypt with a passphrase…</button></div>`}
+    <p class="muted small">Or keep everything on this device only: nothing in the database, no sharing.</p>
+    <div class="actions"><button class="btn" data-to-device>Keep on this device only…</button></div>
+  </section>`;
+}
+
+function passphraseSheet(mode) {
+  openSheet(`<form class="form" id="pass-form"><header class="sheet-head"><h2>${mode === 'change' ? 'Change the passphrase' : 'Encrypt with a passphrase'}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
+    <p class="small">Your figures will be scrambled on this device before they’re sent, and unscrambled only on devices that know the passphrase. ${mode === 'change' ? 'Each of your other devices will ask for the new one.' : 'Your partner’s device will ask for it once: tell them it in person, not in the same message as the invite link.'}</p>
+    <label class="field"><span>Passphrase</span><input name="pass" type="password" autocomplete="new-password" minlength="8" required><small>At least 8 characters. A few unrelated words is easy to remember and hard to guess.</small></label>
+    <label class="field"><span>Type it again</span><input name="pass2" type="password" autocomplete="new-password" required></label>
+    <label class="check"><input type="checkbox" name="ok" required> I understand that if we both forget it, the figures can’t be recovered<small>Nobody can reset it, not even us. Keep it somewhere safe, and download a backup now and then.</small></label>
+    <p class="warn small" data-pass-msg hidden></p>
+    <div class="actions"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${mode === 'change' ? 'Change passphrase' : 'Encrypt'}</button></div></form>`);
+  const f = $('#pass-form');
+  f.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = f.querySelector('[data-pass-msg]');
+    const say = (t) => { msg.textContent = t; msg.hidden = false; };
+    const pass = f.pass.value;
+    if (pass.length < 8) return say('Use at least 8 characters.');
+    if (pass !== f.pass2.value) return say('The two passphrases are different.');
+    if (!f.ok.checked) return say('Tick the box to confirm.');
+    const btn = e.submitter; if (btn) { btn.disabled = true; btn.textContent = 'Encrypting…'; }
+    try {
+      await store.setPassphrase(getSettings().household, pass, state.meta, state.records);
+      closeSheet();
+      toast(mode === 'change' ? 'Passphrase changed' : 'Encrypted');
+    } catch (err) { say(`Could not encrypt: ${err.message}`); if (btn) { btn.disabled = false; btn.textContent = 'Encrypt'; } }
+  });
+}
+
+function toDeviceSheet() {
+  const others = people().filter((p) => p.name !== getSettings().name).map((p) => p.name).join(' & ') || 'your partner';
+  openSheet(`<form class="form" id="to-device"><header class="sheet-head"><h2>Keep on this device only</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
+    <p class="small">Everything is copied into this device’s storage, and this device stops syncing. What should happen to the shared copy in Firebase?</p>
+    <label class="check"><input type="radio" name="what" value="wipe" checked> Delete it, for both of us<small>The figures, invite links and joined devices are deleted from Firebase. ${esc(others)}’s device loses access; send them a backup if they want a copy.</small></label>
+    <label class="check"><input type="radio" name="what" value="leave"> Leave it shared for ${esc(others)}<small>Only this device leaves. The shared copy stays as it is, and changes made here won’t reach it.</small></label>
+    <p class="muted small">You can move back to shared sync at any time from Settings.</p>
+    <p class="warn small" data-msg hidden></p>
+    <div class="actions"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Move to this device</button></div></form>`);
+  const f = $('#to-device');
+  f.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const wipe = f.what.value === 'wipe';
+    if (wipe && !confirm('Delete the shared copy from Firebase for both of you? This device keeps its copy.')) return;
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    const id = getSettings().household;
+    const nid = newId(24);
+    const local = backend('local');
+    const { owner: _o, ...meta } = state.meta;
+    const records = state.records;
+    try {
+      await local.create(nid, meta);
+      await local.importAll(nid, { meta, records });
+      stopListening?.();
+      stopListening = null;
+      await (wipe ? store.wipe(id) : store.leave(id));
+    } catch (err) {
+      localStorage.removeItem(`ff:house:${nid}`);
+      const m = f.querySelector('[data-msg]'); m.textContent = `Could not move: ${err.message}`; m.hidden = false;
+      if (btn) btn.disabled = false;
+      if (!stopListening) start();
+      return;
+    }
+    carryOver(id, nid);
+    forgetDevice(id);
+    setSettings({ household: nid, kind: 'local' });
+    closeSheet();
+    start();
+    toast(wipe ? 'Now on this device only. The shared copy is deleted.' : 'Now on this device only');
+  });
+}
+
+function exportBackup() {
+  const { owner: _o, ...meta } = state.meta;
+  const blob = new Blob([JSON.stringify({ app: 'family-finance', version: 1, exported: new Date().toISOString(), meta, records: state.records }, null, 2)], { type: 'application/json' });
+  download(blob, `family-finance-${new Date().toISOString().slice(0, 10)}.json`);
+  markBackup(getSettings().household);
+}
+
+// On this device only and no recent backup: a reminder on the Home page.
+function backupNag() {
+  const s = getSettings();
+  if (s.kind === 'cloud' || !state.records.length) return '';
+  const last = lastBackup(s.household);
+  const days = last ? Math.floor((Date.now() - Date.parse(last)) / 864e5) : null;
+  if (days !== null && days < 30) return '';
+  return `<section class="card nag"><p><b>Your figures are only on this device.</b> ${days === null ? 'You haven’t downloaded a backup yet.' : `Your last backup was ${days} days ago.`} If this device is lost or its browser data is cleared, they’re gone.</p>
+    <div class="actions"><button class="btn primary" data-backup>⬇ Download backup</button></div></section>`;
 }
 
 async function bindSettings() {
@@ -1763,10 +1877,15 @@ async function bindSettings() {
     state.whatIf = null;
     toast('Saved');
   });
-  $('[data-export]').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify({ app: 'family-finance', version: 1, exported: new Date().toISOString(), meta: state.meta, records: state.records }, null, 2)], { type: 'application/json' });
-    download(blob, `family-finance-${new Date().toISOString().slice(0, 10)}.json`);
+  $('[data-export]').addEventListener('click', () => { exportBackup(); route.last = null; route(); toast('Backup downloaded'); });
+  $('#ai-on').addEventListener('change', (e) => { saveMeta({ aiOff: !e.target.checked }); toast(e.target.checked ? 'AI adviser on' : 'AI adviser off: nothing is sent'); });
+  main.querySelectorAll('[data-pass]').forEach((b) => b.addEventListener('click', () => passphraseSheet(b.dataset.pass)));
+  $('[data-pass-off]')?.addEventListener('click', async (e) => {
+    if (!confirm('Turn off encryption? Your figures will be stored in Firebase as plain text again.')) return;
+    e.target.disabled = true;
+    try { await store.setPassphrase(s.household, null, state.meta, state.records); toast('Encryption turned off'); } catch (err) { toast(`Could not turn off: ${err.message}`); e.target.disabled = false; }
   });
+  $('[data-to-device]')?.addEventListener('click', toDeviceSheet);
   $('#import').addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -1779,8 +1898,7 @@ async function bindSettings() {
   });
   $('[data-leave]').addEventListener('click', () => {
     if (!confirm(s.kind === 'cloud' ? 'Remove the household from this device? It stays shared for your partner, and you can rejoin with an invite link.' : 'Remove the household from this device? Everything in it will be deleted unless you downloaded a backup.')) return;
-    if (s.kind !== 'cloud') localStorage.removeItem(`ff:house:${s.household}`);
-    localStorage.removeItem(`ff:snap:${s.household}`);
+    forgetDevice(s.household);
     setSettings({ household: '', kind: '' });
     location.hash = '#/home';
     start();
@@ -1789,10 +1907,13 @@ async function bindSettings() {
     try {
       const id = newId(24);
       const cloud = backend('cloud');
-      await cloud.create(id, state.meta);
-      await cloud.importAll(id, { meta: state.meta, records: state.records });
+      const { owner: _o, ...meta } = state.meta;
+      await cloud.create(id, meta);
+      await cloud.importAll(id, { meta, records: state.records });
+      carryOver(s.household, id);
+      forgetDevice(s.household);
       setSettings({ household: id, kind: 'cloud' });
-      toast('Moved to shared sync');
+      toast('Moved to shared sync. Invite your partner, or encrypt it with a passphrase.');
       start();
     } catch (err) { toast(`Could not move: ${err.message}`); }
   });
@@ -2016,6 +2137,9 @@ const bubble = (m) => `<li class="msg ${m.role === 'user' ? 'me' : 'bot'}${m.err
     : `${renderMarkdown(m.text)}${m.sources?.length ? `<div class="sources small">Sources: ${m.sources.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(' · ')}</div>` : ''}`}</div></li>`;
 
 function viewAsk() {
+  if (aiOff()) {
+    return `<h1>Ask the adviser</h1><section class="card"><h2>The AI adviser is turned off</h2><p>Nothing about your figures is sent to an AI service. You can turn it back on in <a href="#/settings">Settings</a>. The app’s own suggestions are still under <a href="#/retire/adviser">Retirement › Adviser</a>.</p></section>`;
+  }
   const log = chatLog();
   const can = sharedAdviser() || ownKey();
   const setup = can ? '' : `<section class="card">
@@ -2082,6 +2206,7 @@ function drawLast() {
 }
 
 async function sendQuestion(text) {
+  if (aiOff()) return;
   const question = String(text || '').trim();
   if (!question || chat.busy) return;
   const auth = await adviserAuth().catch((err) => { toast(err.message); return null; });
@@ -2144,6 +2269,14 @@ function route() {
   }
   tabbar.hidden = false;
   if (!state.ready) { main.innerHTML = '<p class="center muted">Loading…</p>'; return; }
+  $('[data-tab=ask]').hidden = aiOff();
+  if (state.locked) {
+    tabbar.hidden = true;
+    route.last = null;
+    main.innerHTML = viewLocked();
+    bindLocked();
+    return;
+  }
   if (!state.member) {
     main.innerHTML = `<section class="card"><h2>Not in this household</h2><p>This device isn’t (or is no longer) part of the household. Ask your partner for a new invite link and open it here.</p><button class="btn" data-leave-now>Start again</button></section>`;
     $('[data-leave-now]').addEventListener('click', () => { setSettings({ household: '', kind: '' }); start(); });
@@ -2169,10 +2302,34 @@ function route() {
   bindCommon();
   if (view === 'retire') bindRetire();
   if (view === 'settings') bindSettings();
-  if (view === 'ask') bindAsk(); else window.scrollTo(0, y);
+  if (view === 'ask' && !aiOff()) bindAsk(); else window.scrollTo(0, y);
+}
+
+function viewLocked() {
+  return `<section class="card locked"><h2>🔒 Enter your household passphrase</h2>
+    <p>Your household’s figures are encrypted. Enter the passphrase you chose together (ask your partner if you didn’t set it). This device remembers it.</p>
+    <form id="unlock" class="invite"><input name="pass" type="password" autocomplete="current-password" aria-label="Household passphrase" placeholder="Passphrase"><button class="btn primary">Unlock</button></form>
+    <p class="warn small" id="unlock-msg" hidden>That passphrase isn’t right.</p>
+    <div class="actions"><button class="btn" data-leave-now>Leave this household</button></div>
+  </section>`;
+}
+function bindLocked() {
+  $('#unlock').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.submitter; if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    const ok = await store.unlock(getSettings().household, e.target.pass.value).catch(() => false);
+    if (!ok) { $('#unlock-msg').hidden = false; if (btn) { btn.disabled = false; btn.textContent = 'Unlock'; } }
+  });
+  $('[data-leave-now]').addEventListener('click', () => {
+    if (!confirm('Leave this household on this device?')) return;
+    forgetDevice(getSettings().household);
+    setSettings({ household: '', kind: '' });
+    start();
+  });
 }
 
 function bindCommon() {
+  $('[data-backup]', main)?.addEventListener('click', () => { exportBackup(); route.last = null; route(); toast('Backup downloaded'); });
   main.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => editRecord(b.dataset.add, null, JSON.parse(b.dataset.preset || '{}'))));
   main.querySelectorAll('[data-edit]').forEach((row) => row.addEventListener('click', (e) => {
     if (e.target.closest('[data-tick]')) return;
@@ -2195,6 +2352,8 @@ function start() {
   stopListening = null;
   state.ready = false;
   state.member = true;
+  state.locked = false;
+  state.encrypted = false;
   state.meta = {};
   state.records = [];
   state.whatIf = null;
@@ -2207,6 +2366,8 @@ function start() {
     state.meta = data.meta;
     state.records = data.records;
     state.member = data.member !== false;
+    state.locked = !!data.locked;
+    state.encrypted = !!data.encrypted;
     state.ready = true;
     if (!sheet.open) route();
   }, (st) => { state.status = st; showStatus(); });

@@ -391,3 +391,11 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .survivor-card[open] > summary::after { transform: rotate(90deg); }
 .sv-controls { display: grid; gap: .6rem; margin: .8rem 0; max-width: 560px; }
 .sv-list { padding-left: 1.1rem; display: grid; gap: .35rem; }
+
+/* where the data is kept, encryption, backups */
+.tabbar[hidden], .tabbar a[hidden] { display: none; }
+.lock-on { background: var(--good-bg); border-radius: 10px; padding: .6rem .8rem; }
+.nag { border-left: 4px solid var(--warn); background: var(--warn-bg); }
+.nag p { margin-top: 0; }
+.card.locked { max-width: 560px; margin: 2rem auto; }
+#storage .actions + p { margin-top: 1rem; }
