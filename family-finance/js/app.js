@@ -19,7 +19,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const state = {
   meta: {}, records: [], status: { state: 'connecting' }, ready: false, member: true,
   whatIf: null, // retirement sliders (not saved until "Save as our plan")
-  realMoney: true,
+  realMoney: localStorage.getItem('ff-money') === 'today', // actual prices unless this device chose today's money
 };
 let store = null;
 let stopListening = null;
@@ -346,6 +346,9 @@ async function saveMeta(patch) {
 
 // ---------- shared pieces ----------
 
+// Which kind of amounts the retirement page is showing.
+const modeText = () => (state.realMoney ? 'today’s money' : 'actual prices');
+
 // The year you've both retired on the saved plan, and a home or property's value then.
 const bothRetiredYear = () => {
   const y0 = new Date().getFullYear();
@@ -591,12 +594,19 @@ function viewRetire() {
       </fieldset>
     </div>
     <div class="toggle-row plan-foot">
-      <label class="check"><input type="checkbox" id="real" ${state.realMoney ? 'checked' : ''}> Show in today’s money (after ${a.inflation}% inflation)</label>
       ${ofKind('property').length ? `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Include rental income after tax (${money(businessIncome(ppl, state.records, { retired: true }).net)} a year)</label>` : ''}
     </div>
   </details>
   </aside>
   <div class="retire-main">
+  <div class="money-mode" role="radiogroup" aria-label="Show amounts as">
+    <span class="muted small">Show amounts as</span>
+    <div class="seg">
+      <label><input type="radio" name="money-mode" value="actual" ${state.realMoney ? '' : 'checked'}><span>Actual prices</span></label>
+      <label><input type="radio" name="money-mode" value="today" ${state.realMoney ? 'checked' : ''}><span>Today’s money</span></label>
+    </div>
+    <span class="muted small money-hint">${state.realMoney ? `Future amounts shrunk by ${a.inflation}% a year inflation, so you can compare them with prices today.` : 'What things will actually cost or be worth in each year.'}</span>
+  </div>
   <nav class="subtabs" role="tablist" aria-label="Retirement">
     ${tabs.map(([k, l]) => `<button role="tab" class="subtab" data-rtab="${k}" aria-selected="${tab === k}">${l}<span class="tab-count" data-count="${k}"></span></button>`).join('')}
   </nav>
@@ -729,9 +739,9 @@ function renderRetireResults() {
   }).join('');
   const sumHost = $('#retire-summary');
   if (sumHost) sumHost.innerHTML = `<div class="tiles summary-tiles">
-      ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)} a year`, s.ranOut ? 'neg' : 'pos')}
-      ${s.retiredTax ? tile('Net income in retirement', `${money(s.retiredTax.netReal)}<small>/yr</small>`, `after ${money(s.retiredTax.taxReal)} tax (${pctFmt(s.retiredTax.effective)} of your income) in ${s.retiredTax.year}, today’s money`) : tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
-      ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}${real ? ', today’s money' : ''}`)}
+      ${tile('Will it last?', s.ranOut ? `Runs out ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? `${ppl.map((p) => `${esc(p.name)} ${s.ranOutAges[p.id]}`).join(', ')} · spend less, retire later or save more` : `spending ${money(w.targetIncome)} a year in today’s money${real && s.retiredTax ? '' : s.retiredTax ? ` (${money(s.retiredTax.net)} in ${s.retiredTax.year})` : ''}`, s.ranOut ? 'neg' : 'pos')}
+      ${s.retiredTax ? tile('Net income in retirement', `${money(real ? s.retiredTax.netReal : s.retiredTax.net)}<small>/yr</small>`, `after ${money(real ? s.retiredTax.taxReal : s.retiredTax.tax)} tax (${pctFmt(s.retiredTax.effective)} of your income) in ${s.retiredTax.year}, ${modeText()}`) : tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
+      ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}, ${modeText()}`)}
     </div>`;
   host.innerHTML = `${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
     <section class="card">
@@ -775,7 +785,7 @@ function renderAssets(proj, a, { pts, markers, val }) {
     ${valuesCard(proj, a)}
     <section class="card assets-card">
       <h2>Everything you own</h2>
-      <p class="muted small">Personal and business, as the plan goes on${real ? ', in today’s money' : ''}: pensions and savings as in the projection (after what you spend), your home and rental properties rising ${a.propertyGrowth ?? 3}% a year, cars losing value, mortgages and debts paid down.</p>
+      <p class="muted small">Personal and business, as the plan goes on (${modeText()}): pensions and savings as in the projection (after what you spend), your home and rental properties rising ${a.propertyGrowth ?? 3}% a year, cars losing value, mortgages and debts paid down.</p>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}</div>
       <div class="chart-wrap" id="assets-chart"></div>
       <div class="assets-wrap"><table class="tbl assets-tbl"><thead><tr><th></th>${cols.map(([l, o]) => `<th>${l}<br><small class="muted">${o.year}</small></th>`).join('')}</tr></thead><tbody>
@@ -829,7 +839,7 @@ function valuesCard(proj, a) {
   const A = proj.summary.assets;
   const cols = [['Now', A.now.year], ['When you’ve both retired', A.atRetire.year], ['End of the plan', A.atEnd.year]];
   const defl = (yr) => proj.years.find((y) => y.year === yr)?.deflate || 1;
-  const cell = (v, yr) => `${money(v)}${state.realMoney && yr > y0 ? `<small class="muted note">${money(v / defl(yr))} in today’s money</small>` : ''}`;
+  const cell = (v, yr) => money(state.realMoney ? v / defl(yr) : v);
   const rowsFor = (list) => list.map((x) => {
     const g = valueGrowth(x.r, a);
     return `<tr><td>${esc(x.name)}<small class="muted note">${x.kind} · ${g}% a year${(x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== undefined && (x.kind === 'Home' ? x.r.valueGrowth : x.r.growth) !== '' ? ' (its own rate)' : ''}</small></td>${cols.map(([, yr]) => `<td>${cell(futureValue(x.value, g, yr - y0), yr)}</td>`).join('')}</tr>`;
@@ -837,7 +847,7 @@ function valuesCard(proj, a) {
   const total = (yr) => items.reduce((t, x) => t + futureValue(x.value, valueGrowth(x.r, a), yr - y0), 0);
   return `<section class="card values-card">
     <h2>Home &amp; property values</h2>
-    <p class="muted small">Actual prices, rising ${a.propertyGrowth ?? 3}% a year (Settings → Assumptions, or the “Property values rise” slider in your plan), unless a home or property has its own rate.${state.realMoney ? ` Under each: the same in today’s money, after ${a.inflation}% inflation.` : ''}</p>
+    <p class="muted small">Rising ${a.propertyGrowth ?? 3}% a year (Settings → Assumptions, or the “Property values rise” slider in your plan), unless a home or property has its own rate. ${state.realMoney ? `<b>Today’s money</b>: after ${a.inflation}% a year inflation, so they grow only about ${Math.round(((1 + (a.propertyGrowth ?? 3) / 100) / (1 + a.inflation / 100) - 1) * 1000) / 10}% a year in real terms. Switch to “Actual prices” to see what they could sell for.` : '<b>Actual prices</b>: what they could sell for in each year.'}</p>
     <div class="assets-wrap"><table class="tbl assets-tbl"><thead><tr><th></th>${cols.map(([l, yr]) => `<th>${l}<br><small class="muted">${yr}</small></th>`).join('')}</tr></thead><tbody>
       ${rowsFor(items)}
       ${items.length > 1 ? `<tr class="sum"><td><b>Total</b></td>${cols.map(([, yr]) => `<td>${cell(total(yr), yr)}</td>`).join('')}</tr>` : ''}
@@ -862,7 +872,7 @@ function propertyCard(proj, a) {
   const rows = proj.years.filter((y, i) => i === 0 || i === proj.years.length - 1 || (y.year - proj.years[0].year) % 5 === 0 || y.year === P.atRetire.year);
   return `<section class="card prop-card">
     <h2>Your property business</h2>
-    <p class="muted small">${P.count} ${P.count === 1 ? 'property' : 'properties'}, values rising ${a.propertyGrowth ?? 3}% a year (or each property’s own rate) and rents ${a.rentGrowth ?? a.inflation}% a year${real ? '; today’s money' : ''}.</p>
+    <p class="muted small">${P.count} ${P.count === 1 ? 'property' : 'properties'}, values rising ${a.propertyGrowth ?? 3}% a year (or each property’s own rate) and rents ${a.rentGrowth ?? a.inflation}% a year; ${modeText()}.</p>
     <div class="tiles">
       ${at('Worth now', P.now)}
       ${at('When you’ve both retired', P.atRetire)}
@@ -870,7 +880,7 @@ function propertyCard(proj, a) {
     </div>
     <div class="tiles two">
       ${tile('Rental income a year', `${money(cashNow)} → ${money(cashRet)}`, `now → ${P.atRetire.year}, after costs, mortgage payments${ofKind('property').some((x) => x.heldBy === 'company') ? ' and corporation tax' : ''}, before personal tax`)}
-      ${tile('Income over your retirement', money(P.incomeInRetirementReal), `all years to ${a.endAge || 95}, today’s money · ${counted ? 'counted in the plan' : 'not counted: tick “Include rental income”'}`)}
+      ${tile('Income over your retirement', money(real ? P.incomeInRetirementReal : P.incomeInRetirement), `all years to ${a.endAge || 95}, ${modeText()} · ${counted ? 'counted in the plan' : 'not counted: tick “Include rental income”'}`)}
     </div>
     <div class="legend"><span><i class="sw s4"></i>Your equity</span><span><i class="sw s5"></i>Mortgages</span></div>
     <div class="chart-wrap" id="prop-chart"></div>
@@ -949,12 +959,12 @@ function renderTaxCard(proj, a) {
   const bizMax = tc.limit ? cap : Math.max(50000, Math.ceil((Math.max(bizDefault, tc.business) * 2) / 10000) * 10000);
   host.innerHTML = `<section class="card tax-summary">
     <h2>Income &amp; tax in retirement</h2>
-    <p class="muted small">In ${first.year}, the first year you’ve both retired${real ? ' (today’s money)' : ''}. Your spending target is after tax; the plan draws enough extra to pay it.</p>
+    <p class="muted small">In ${first.year}, the first year you’ve both retired (${modeText()}). Your spending target is after tax; the plan draws enough extra to pay it.</p>
     <div class="tiles">
       ${tile('Money coming in', money(v(first, first.gross)), 'pensions, savings, rentals, before tax')}
       ${tile('Income tax', money(v(first, first.tax)), `${pctFmt(s.retiredTax.effective)} of your income`, first.tax > 0 ? 'neg' : '')}
       ${tile('To spend after tax', money(v(first, first.net)), `you planned ${money(v(first, first.spend))}`, first.net + 1 < first.spend ? 'neg' : 'pos')}
-      ${tile('Tax over your retirement', money(s.lifetimeTax), `all years to ${a.endAge || 95}, today’s money`)}
+      ${tile('Tax over your retirement', money(real ? s.lifetimeTax : s.lifetimeTaxNominal), `all years to ${a.endAge || 95}, ${modeText()}`)}
     </div>
     <h3>Each of you in ${first.year}</h3>
     <div class="tscroll"><table class="tbl tax-people"><thead><tr><th></th><th>From pensions</th><th>Taxable income</th><th>Tax</th><th>Average rate</th><th>Top rate</th></tr></thead><tbody>
@@ -1096,7 +1106,13 @@ function bindRetire() {
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
-  $('#real')?.addEventListener('change', (e) => { state.realMoney = e.target.checked; renderRetireResults(); });
+  main.querySelectorAll('input[name=money-mode]').forEach((r) => r.addEventListener('change', () => {
+    state.realMoney = r.value === 'today';
+    localStorage.setItem('ff-money', r.value);
+    const hint = main.querySelector('.money-hint');
+    if (hint) hint.textContent = state.realMoney ? `Future amounts shrunk by ${assumptions().inflation}% a year inflation, so you can compare them with prices today.` : 'What things will actually cost or be worth in each year.';
+    renderRetireResults();
+  }));
   $('#biz')?.addEventListener('change', (e) => { state.whatIf.includeBusiness = e.target.checked; renderRetireResults(); });
   $('[data-reset-whatif]')?.addEventListener('click', () => { state.whatIf = null; route(); });
   $('[data-save-plan]')?.addEventListener('click', async () => {

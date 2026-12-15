@@ -527,6 +527,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   };
   const propAt = (t) => (propList.length ? propertyYear(propList, t, { growth: num(a.propertyGrowth ?? 3), rentGrowth: num(a.rentGrowth ?? a.inflation), infl: num(a.inflation) }) : null);
   let lifetimeTax = 0;
+  let lifetimeTaxNominal = 0;
   const atRetire = {};
 
   const snapshot = (y, extraInfo = {}) => {
@@ -725,6 +726,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       tax = t.total;
       taxBy = t.byPerson;
       lifetimeTax += tax / deflate;
+      lifetimeTaxNominal += tax;
     } else if (afterTax) {
       for (const p of ppl) {
         const working = ageIn(p, yEnd) < p.retireAge;
@@ -771,6 +773,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       return { year: y.year, gross: y.gross, tax: y.tax, net: y.net, grossReal: y.gross / y.deflate, taxReal: y.tax / y.deflate, netReal: y.net / y.deflate, income, effective: income > 0 ? y.tax / income : 0, byPerson: y.taxBy };
     })(),
     lifetimeTax,
+    lifetimeTaxNominal,
     // Director's loans repaid tax-free from the company's cash in retirement.
     dla: dlaStart > 0 ? { owed: dlaStart, repaidReal: dlaRepaidReal, clearedYear: dlaClearedYear, left: Object.values(dlaLeft).reduce((t, v) => t + v, 0) } : null,
     // Everything you own, personal and business: now, when you've both retired and at
@@ -791,6 +794,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
         atRetire: at(atLast),
         atEnd: at(last),
         incomeInRetirementReal: retired.reduce((t, y) => t + Math.max(0, y.property.cash) / y.deflate, 0),
+        incomeInRetirement: retired.reduce((t, y) => t + Math.max(0, y.property.cash), 0),
         growth: num(a.propertyGrowth ?? 3),
       };
     })() : null,

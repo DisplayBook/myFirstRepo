@@ -330,3 +330,8 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .assets-tbl { width: 100%; }
 .assets-tbl .note { display: block; font-size: .75rem; }
 .assets-tbl td:first-child { min-width: 170px; }
+
+/* Retirement: actual prices vs today's money. */
+.money-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
+.money-mode .seg { margin: 0; }
+.money-mode .money-hint { flex: 1 1 260px; }
