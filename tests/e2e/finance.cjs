@@ -252,6 +252,17 @@ async function main() {
       assert.ok(titles.some((t) => /inheritance tax/i.test(t)), titles.join(' / '));
       assert.ok(titles.some((t) => /State Pension/.test(t)), titles.join(' / '));
       await alex.locator('select[data-w=spendPattern]').selectOption('flat');
+      // Gradually less: the sliders appear, and the note says what it means at 85 and 95.
+      await alex.locator('select[data-w=spendPattern]').selectOption('gradual');
+      await alex.locator('input[data-w=spendDecline]').fill('2');
+      await alex.locator('[data-decline-note]', { hasText: 'at 85' }).waitFor();
+      // Care in the last years: shows where it starts on the income chart.
+      await alex.locator('input[data-w=careCost]').fill('70000');
+      await alex.locator('input[data-w=careCost]').locator('xpath=..').locator('output', { hasText: '£70,000' }).waitFor();
+      await alex.locator('[data-rtab=overview]').click();
+      await alex.locator('#income-chart .marker text', { hasText: 'Care costs start' }).waitFor();
+      await alex.locator('input[data-w=careCost]').fill('0');
+      await alex.locator('[data-rtab=adviser]').click();
       await alex.locator('select[data-w=spendPattern]').selectOption('dwz');
       const tryBtn = alex.locator('[data-use-max]');
       if (await tryBtn.count()) {
