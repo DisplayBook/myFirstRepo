@@ -727,11 +727,46 @@ function renderTaxCard(proj, a) {
   tc.mode ||= 'auto';
   if (!tc.per) tc.per = Object.fromEntries(ppl.map((p) => [p.id, { pension: Math.round((first.pensionDrawn[p.id] || 0) / first.deflate / 1000) * 1000, savings: Math.round(tc.savings / ppl.length / 1000) * 1000 }]));
   const potOf = (id) => state.records.filter((r) => r.kind === 'pension' && r.type !== 'db' && r.owner === id).reduce((t, r) => t + (Number(r.value) || 0), 0);
-  const perMax = (id) => Math.max(50000, Math.ceil(Math.min(potOf(id) || 150000, 200000) / 10000) * 10000, (tc.per[id]?.pension || 0));
-  const money0 = (k) => money(k.split(':').reduce((o, x) => o?.[x], tc) || 0);
-  const max = Math.max(150000, Math.ceil((tc.gross * 1.5) / 10000) * 10000);
-  const savMax = Math.max(50000, Math.ceil((tc.savings * 1.5) / 10000) * 10000);
-  const bizMax = Math.max(50000, Math.ceil((Math.max(bizDefault, tc.business) * 2) / 10000) * 10000);
+  const perMax = (id) => tc.limit ? Math.max(STEP, Math.ceil(tc.budget / STEP) * STEP) : Math.max(50000, Math.ceil(Math.min(potOf(id) || 150000, 200000) / 10000) * 10000, (tc.per[id]?.pension || 0));
+  // What the plan draws before tax from pensions, savings and the business in the first
+  // year you've both retired (today's money): the sliders can share this out.
+  const STEP = 500;
+  const budget = Math.max(0, Math.round((firstDraw + (first.fromSavings || 0) / first.deflate + (a.business ? bizDefault : 0)) / STEP) * STEP);
+  const target = first.spend / first.deflate;
+  if (tc.limit === undefined) tc.limit = budget >= 1000;
+  const keysFor = (mode) => [...(mode === 'manual' ? ppl.flatMap((p) => [`per:${p.id}:pension`, `per:${p.id}:savings`]) : ['gross', 'savings']), ...(hasBiz ? ['business'] : [])];
+  const keys = () => keysFor(tc.mode);
+  const getV = (k) => (k.startsWith('per:') ? tc.per[k.split(':')[1]]?.[k.split(':')[2]] : tc[k]) || 0;
+  const setV = (k, val) => { if (k.startsWith('per:')) { const [, id, what] = k.split(':'); tc.per[id][what] = val; } else tc[k] = val; };
+  const total = () => keys().reduce((t, k) => t + getV(k), 0);
+  // Keep the total within the plan: take any excess off the other sliders, in proportion.
+  const fit = (changed) => {
+    const ks = keys();
+    if (changed) setV(changed, Math.min(getV(changed), budget));
+    let over = total() - budget;
+    if (over <= 0) return;
+    const others = ks.filter((k) => k !== changed && getV(k) > 0);
+    const sum = others.reduce((t, k) => t + getV(k), 0);
+    for (const k of others) setV(k, Math.max(0, Math.floor((getV(k) - (over * getV(k)) / sum) / STEP) * STEP));
+    over = total() - budget;
+    for (const k of [...others, ...(changed ? [changed] : [])].sort((x, y) => getV(y) - getV(x))) {
+      if (over <= 0) break;
+      const cut = Math.min(getV(k), Math.ceil(over / STEP) * STEP);
+      setV(k, getV(k) - cut); over -= cut;
+    }
+  };
+  // When the plan's spending changes, the amounts follow it.
+  if (tc.limit && tc.budget > 0 && tc.budget !== budget) {
+    const f = budget / tc.budget;
+    for (const k of new Set([...keysFor('auto'), ...keysFor('manual')])) setV(k, Math.round((getV(k) * f) / STEP) * STEP);
+  }
+  tc.budget = budget;
+  if (tc.limit) fit(null);
+  const money0 = (k) => money(getV(k));
+  const cap = Math.max(STEP, Math.ceil(budget / STEP) * STEP);
+  const max = tc.limit ? cap : Math.max(150000, Math.ceil((tc.gross * 1.5) / 10000) * 10000);
+  const savMax = tc.limit ? cap : Math.max(50000, Math.ceil((tc.savings * 1.5) / 10000) * 10000);
+  const bizMax = tc.limit ? cap : Math.max(50000, Math.ceil((Math.max(bizDefault, tc.business) * 2) / 10000) * 10000);
   host.innerHTML = `<section class="card tax-card">
     <h2>Income &amp; tax in retirement</h2>
     <p class="muted small">In ${first.year}, the first year you’ve both retired${real ? ' (today’s money)' : ''}. Your spending target is after tax; the plan draws enough extra to pay it.</p>
@@ -753,13 +788,15 @@ function renderTaxCard(proj, a) {
     <div class="tc-sliders">
       ${tc.mode === 'manual'
         ? ppl.map((p, i) => `<div class="tc-person"><h4><i class="sw s${i + 1}"></i>${esc(p.name)}</h4>
-            <label class="slider"><span>From pensions<output data-tc-out="per:${p.id}:pension">${money(tc.per[p.id].pension)}</output></span><input type="range" data-tc="per:${p.id}:pension" min="0" max="${perMax(p.id)}" step="1000" value="${tc.per[p.id].pension}"></label>
-            <label class="slider"><span>From savings &amp; ISAs<output data-tc-out="per:${p.id}:savings">${money(tc.per[p.id].savings)}</output></span><input type="range" data-tc="per:${p.id}:savings" min="0" max="${savMax}" step="1000" value="${tc.per[p.id].savings}"></label>
+            <label class="slider"><span>From pensions<output data-tc-out="per:${p.id}:pension">${money(tc.per[p.id].pension)}</output></span><input type="range" data-tc="per:${p.id}:pension" min="0" max="${perMax(p.id)}" step="${tc.limit ? STEP : 1000}" value="${tc.per[p.id].pension}"></label>
+            <label class="slider"><span>From savings &amp; ISAs<output data-tc-out="per:${p.id}:savings">${money(tc.per[p.id].savings)}</output></span><input type="range" data-tc="per:${p.id}:savings" min="0" max="${savMax}" step="${tc.limit ? STEP : 1000}" value="${tc.per[p.id].savings}"></label>
           </div>`).join('')
-        : `<label class="slider"><span>From pensions<output data-tc-out="gross">${money(tc.gross)}</output></span><input type="range" data-tc="gross" min="0" max="${max}" step="1000" value="${tc.gross}"></label>
-      <label class="slider"><span>From savings &amp; ISAs<output data-tc-out="savings">${money(tc.savings)}</output></span><input type="range" data-tc="savings" min="0" max="${savMax}" step="1000" value="${tc.savings}"></label>`}
+        : `<label class="slider"><span>From pensions<output data-tc-out="gross">${money(tc.gross)}</output></span><input type="range" data-tc="gross" min="0" max="${max}" step="${tc.limit ? STEP : 1000}" value="${tc.gross}"></label>
+      <label class="slider"><span>From savings &amp; ISAs<output data-tc-out="savings">${money(tc.savings)}</output></span><input type="range" data-tc="savings" min="0" max="${savMax}" step="${tc.limit ? STEP : 1000}" value="${tc.savings}"></label>`}
       ${hasBiz ? `<label class="slider"><span>From the business<output data-tc-out="business">${money(tc.business)}</output></span><input type="range" data-tc="business" min="0" max="${bizMax}" step="500" value="${tc.business}"></label>` : ''}
     </div>
+    <label class="check"><input type="checkbox" id="tc-limit" ${tc.limit ? 'checked' : ''} ${budget < 1000 ? 'disabled' : ''}> Keep within our plan (${money(budget)} a year)</label>
+    <p class="small tc-budget" id="tc-budget"></p>
     <label class="check"><input type="checkbox" id="tc-state" ${tc.withState ? 'checked' : ''}> Include State Pensions${ppl.some((p) => p.retireAge < p.spa) ? ' (from 67 or your State Pension age)' : ''}</label>
     <div id="tc-result"></div>
     <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th><th>Coming in</th><th>Tax</th><th>After tax</th>${ppl.map((p) => `<th>${esc(p.name)} rate</th>`).join('')}</tr></thead><tbody>
@@ -782,7 +819,7 @@ function renderTaxCard(proj, a) {
     $('#tc-result').innerHTML = `<div class="tiles">
         ${tile('Total taken', `${money(r.gross)}<small>/yr</small>`, 'before tax')}
         ${tile('Total tax', money(r.tax), `${pctFmt(r.effective)} of what you take`, r.tax > 0 ? 'neg' : 'pos')}
-        ${tile('Left after tax', `${money(r.net)}<small>/yr</small>`, `${money(r.net / 12)} a month`, 'pos')}
+        ${tile('Left after tax', `${money(r.net)}<small>/yr</small>`, `${money(r.net / 12)} a month · ${Math.abs(r.net - target) < 500 ? 'about your' : r.net > target ? `${money(r.net - target)} more than your` : `${money(target - r.net)} less than your`} ${money(target)} target`, r.net + 500 < target ? 'neg' : 'pos')}
         ${tile('Next £1,000 from pensions', `${pctFmt(r.marginal, 0)} tax`, `${tc.mode === 'manual' ? 'taken by whoever pays least on it; ' : ''}${r.marginal > 0.3 ? 'over a band threshold: consider taking more from ISAs instead' : 'still in the lower band'}`, r.marginal > 0.3 ? 'neg' : '')}
       </div>
       <div class="tscroll"><table class="tbl tax-sources"><thead><tr><th>Taken from</th><th>Before tax</th><th>Tax</th><th>After tax</th><th>Rate</th></tr></thead><tbody>
@@ -796,13 +833,34 @@ function renderTaxCard(proj, a) {
       </tbody></table></div>
       ${potWarn(r)}`;
   };
+  const showBudget = () => {
+    const el = $('#tc-budget');
+    if (!el) return;
+    const t = total();
+    const left = budget - t;
+    el.innerHTML = tc.limit
+      ? `To spend ${money(target)} a year after tax, your plan takes about <b>${money(budget)}</b> a year from pensions, savings and the business before tax (${first.year}, today’s money). Shared out: <b>${money(t)}</b>${left >= STEP ? ` · <span class="neg-text">${money(left)} not yet shared out</span>` : ' · all of it'}.`
+      : 'Not limited to your plan: try any amounts to see the tax.';
+  };
+  const syncSliders = () => {
+    for (const k of keys()) {
+      const el = host.querySelector(`input[data-tc="${k}"]`);
+      if (el) el.value = getV(k);
+      const out = host.querySelector(`[data-tc-out="${k}"]`);
+      if (out) out.textContent = money0(k);
+    }
+  };
   draw();
+  showBudget();
   host.querySelectorAll('input[data-tc]').forEach((el) => el.addEventListener('input', () => {
     const k = el.dataset.tc;
-    if (k.startsWith('per:')) { const [, id, what] = k.split(':'); tc.per[id][what] = Number(el.value); } else tc[k] = Number(el.value);
-    host.querySelector(`[data-tc-out="${k}"]`).textContent = money0(k);
+    setV(k, Number(el.value));
+    if (tc.limit) fit(k);
+    syncSliders();
+    showBudget();
     draw();
   }));
+  $('#tc-limit')?.addEventListener('change', (e) => { tc.limit = e.target.checked; if (tc.limit) fit(null); renderTaxCard(proj, a); });
   host.querySelectorAll('input[name=tc-mode]').forEach((el) => el.addEventListener('change', () => {
     if (tc.mode === 'auto' && el.value === 'manual') {
       // Start from the current shared amounts.

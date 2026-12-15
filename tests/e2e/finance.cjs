@@ -267,6 +267,24 @@ async function main() {
       await alex.locator('.tile', { hasText: 'Net income in retirement' }).waitFor();
       const card = alex.locator('.tax-card');
       await card.getByRole('heading', { name: 'Tax calculator' }).waitFor();
+      // Limited to the plan: the sliders share out what the plan draws.
+      await card.locator('#tc-budget', { hasText: 'Shared out' }).waitFor();
+      const capMax = Number(await card.locator('input[data-tc=gross]').getAttribute('max'));
+      const budgetTxt = await card.locator('#tc-limit').locator('xpath=..').textContent();
+      const budgetNum = Number(budgetTxt.replace(/[^0-9]/g, ''));
+      if (capMax < budgetNum || capMax > budgetNum + 500) throw new Error(`slider max ${capMax} should match the plan ${budgetNum}`);
+      await card.locator('input[data-tc=gross]').fill(String(capMax));
+      const sumOf = async () => {
+        let t = 0;
+        for (const k of ['gross', 'savings', 'business']) { const el = card.locator(`input[data-tc=${k}]`); if (await el.count()) t += Number(await el.inputValue()); }
+        return t;
+      };
+      if ((await sumOf()) > budgetNum) throw new Error('total should stay within the plan');
+      await card.locator('h3', { hasText: 'Tax calculator' }).scrollIntoViewIfNeeded();
+      await shot(alex, 'retirement-tax-limited');
+      // Not limited: any amounts.
+      await card.locator('#tc-limit').uncheck();
+      await card.locator('#tc-budget', { hasText: 'Not limited' }).waitFor();
       const pen = card.locator('input[data-tc=gross]');
       await pen.fill('20000');
       const low = await card.locator('#tc-result .tile', { hasText: 'Next £1,000' }).locator('.tv').textContent();
