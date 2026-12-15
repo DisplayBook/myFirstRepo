@@ -247,6 +247,16 @@ async function main() {
       await alex.locator('input[data-w^="lump:"]').first().fill('25');
       await alex.locator('select[data-w=lumpUse]').selectOption('debts');
       await alex.locator('.tile', { hasText: /tax-free cash pays off debts/ }).first().waitFor();
+      // Rent increases change the retirement income.
+      const netTile = alex.locator('.tile', { hasText: 'Net income in retirement' }).locator('.ts');
+      await alex.locator('input[data-w=rentGrowth]').fill('0');
+      const rentBefore = await alex.locator('.tax-card .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
+      await alex.locator('input[data-w=rentGrowth]').fill('6');
+      await alex.locator('input[data-w=rentGrowth]').locator('xpath=..').locator('output', { hasText: '6%' }).waitFor();
+      const rentAfter = await alex.locator('.tax-card .tile', { hasText: 'Money coming in' }).locator('.tv').textContent();
+      if (rentAfter === rentBefore) throw new Error('rent growth should change the money coming in');
+      await alex.locator('input[data-w=rentGrowth]').fill('2.5');
+      await netTile.waitFor();
       await alex.locator('#chart .tick.age').first().waitFor();
       await alex.locator('.adv summary b', { hasText: /tax-free cash in/ }).first().waitFor();
       await alex.locator('#chart svg').hover({ position: { x: 300, y: 150 } });

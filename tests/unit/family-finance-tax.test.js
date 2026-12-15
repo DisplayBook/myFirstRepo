@@ -106,3 +106,22 @@ test('drawdown calculator: tax and rates for a chosen amount', () => {
   near(big.marginal, 0.3, 0.001); // 40% on the taxable 75%
   assert.ok(big.effective > r.effective);
 });
+
+test('rental business: rents rise at their own rate, mortgage payments stay fixed', async () => {
+  const { businessYear } = await import('../../family-finance/js/calc.js');
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 61, statePension: 0 }];
+  const io = { kind: 'property', heldBy: 'a', rent: 1000, insurance: 1200, mortgageBalance: 120000, mortgageRate: 5, mortgageType: 'interest' };
+  const flows = businessFlows(people, [io]);
+  const y10 = businessYear(flows, 10, { rentF: 1.03 ** 10, costF: 1.02 ** 10 });
+  near(y10.cash, 12000 * 1.03 ** 10 - 1200 * 1.02 ** 10 - 6000, 1); // interest-only: £500 a month, unchanged
+  near(y10.byPerson.a.interest, 6000, 1);
+  const rep = { ...io, mortgageType: 'repayment', mortgageYears: 5, mortgageRate: 0, mortgageBalance: 60000 };
+  const f2 = businessFlows(people, [rep]);
+  near(businessYear(f2, 1).cash, 12000 - 1200 - 12000, 1); // £1,000 a month for 5 years
+  near(businessYear(f2, 6).cash, 12000 - 1200, 1); // paid off
+  // The projection uses the rent growth.
+  const a = { growth: 0, inflation: 0, targetIncome: 0, accessAge: 57, business: flows };
+  const flat = project(people, [io], { ...a, rentGrowth: 0 }, NOW).years.find((x) => x.year === 2036);
+  const up = project(people, [io], { ...a, rentGrowth: 4 }, NOW).years.find((x) => x.year === 2036);
+  assert.ok(up.fixedIncome > flat.fixedIncome + 5000);
+});

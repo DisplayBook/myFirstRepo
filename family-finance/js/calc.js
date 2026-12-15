@@ -1,7 +1,7 @@
 // Pure calculations for the Family Finance planner: no DOM, no storage.
 // Everything here is unit-tested (tests/unit/family-finance.test.js).
 
-import { RULES, personIncomeTax, rulesForYear } from './rules.js';
+import { RULES, personIncomeTax, rulesForYear, corporationTax } from './rules.js';
 
 export const ACCOUNT_TYPES = {
   current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
@@ -310,7 +310,9 @@ export const DEFAULT_ASSUMPTIONS = {
  *   pensions, the taxable 75% of pension withdrawals, rental profit, company dividends and
  *   returns on savings outside ISAs) and enough extra is drawn to pay it. Withdrawals are
  *   shared to keep both taxable incomes level. Thresholds are frozen to 2031, then rise
- *   with inflation. `a.business` = businessFlows() (before personal tax); without it
+ *   with inflation. `a.business` = businessFlows() (before personal tax): rents rise by
+ *   `a.rentGrowth` % a year (default: inflation), costs with inflation, mortgage
+ *   payments stay fixed until a repayment mortgage ends. Without it
  *   `a.businessIncome` is used as an after-tax amount.
  * `real` values are in today's money.
  */
@@ -365,6 +367,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const taxedShare = savedAll > 0 ? savings.filter((x) => !x.taxFree).reduce((s, x) => s + Math.max(0, x.balance), 0) / savedAll : 0;
   const afterTax = a.afterTax !== false;
   const biz = a.business || null; // rental business before personal tax (today's money)
+  const rentGrowth = pct(a.rentGrowth ?? a.inflation);
   const lumpTaxFree = (id) => (lumps[id] ? lumps[id].taxFreeLeft : 0.25);
   let lifetimeTax = 0;
   const atRetire = {};
@@ -420,19 +423,23 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // and once you've both retired the rental business; plus returns on taxed savings.
     const base = {};
     let fixedIncome = 0; // cash that arrives without touching savings or pensions
+    // The rental business this year: rents rise at `rentGrowth` (default: inflation).
+    const bizNow = !allRetired || !biz ? null
+      : biz.props ? businessYear(biz, yEnd - year0, { rentF: (1 + rentGrowth) ** (yEnd - year0), costF: deflate })
+        : { cash: num(biz.cash) * deflate, companyCash: num(biz.companyCash) * deflate, byPerson: Object.fromEntries(Object.entries(biz.byPerson || {}).map(([k, v]) => [k, { profit: num(v.profit) * deflate, interest: num(v.interest) * deflate }])) };
     for (const p of ppl) {
       let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
       for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) earned += d.income * deflate;
-      const bp = allRetired && biz ? biz.byPerson?.[p.id] || {} : {};
+      const bp = bizNow?.byPerson?.[p.id] || {};
       base[p.id] = {
-        earned, property: num(bp.profit) * deflate, interest: num(bp.interest) * deflate,
-        dividends: allRetired && biz ? (num(biz.companyCash) * deflate) / n : 0,
+        earned, property: num(bp.profit), interest: num(bp.interest),
+        dividends: bizNow ? num(bizNow.companyCash) / n : 0,
         savings: afterTax ? (savedReturn * taxedShare) / n : 0,
       };
       fixedIncome += earned;
     }
     if (allRetired) {
-      if (biz) fixedIncome += num(biz.cash) * deflate;
+      if (bizNow) fixedIncome += bizNow.cash;
       else if (num(a.businessIncome)) fixedIncome += num(a.businessIncome) * deflate; // already after tax
     }
     const rules = rulesForYear(yEnd, infl);
@@ -606,6 +613,50 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     leftPensionsAtEnd: Object.values(years[years.length - 1].byPerson).reduce((s, v) => s + v, 0) / years[years.length - 1].deflate,
   };
   return { years, people: ppl, summary };
+}
+
+/** A buy-to-let mortgage in year `t` from now: payments made and the interest in them. */
+function mortgageYear(m, t) {
+  if (!m || !m.balance) return { paid: 0, interest: 0 };
+  const r = m.rate / 12;
+  if (m.repayment && m.years > 0) {
+    const n = m.years * 12;
+    const P = m.payment > 0 ? m.payment : (r ? (m.balance * r) / (1 - (1 + r) ** -n) : m.balance / n);
+    const bal = (k) => (k >= n ? 0 : Math.max(0, r ? m.balance * (1 + r) ** k - (P * ((1 + r) ** k - 1)) / r : m.balance - P * k));
+    const from = 12 * (t - 1);
+    const to = Math.min(12 * t, n);
+    if (from >= n) return { paid: 0, interest: 0 }; // paid off
+    const paid = P * (to - from);
+    return { paid, interest: Math.max(0, paid - (bal(from) - bal(to))) };
+  }
+  const P = m.payment > 0 ? m.payment : m.balance * r;
+  return { paid: P * 12, interest: P * 12 }; // interest only: the payment stays the same
+}
+
+/**
+ * The rental business in year `t` from now (nominal pounds), from businessFlows():
+ * rents (and the management fee) rise by `rentF`, other running costs by `costF`
+ * (inflation), and mortgage payments stay as they are until a repayment mortgage is
+ * paid off. A company pays corporation tax on its profit after mortgage interest.
+ * Returns { cash, companyCash, byPerson: { id: { profit, interest } } }.
+ */
+export function businessYear(biz, t, { rentF = 1, costF = 1 } = {}) {
+  const byPerson = {};
+  let personalCash = 0, coProfit = 0, coCash = 0;
+  for (const x of biz.props || []) {
+    const rent = x.rent * rentF;
+    const costs = rent * x.mgmtPct + x.fixed * costF;
+    const mg = mortgageYear(x.mortgage, t);
+    if (x.company) { coProfit += rent - costs - mg.interest; coCash += rent - costs - mg.paid; continue; }
+    personalCash += rent - costs - mg.paid;
+    for (const id of x.owners) {
+      const b = byPerson[id] || (byPerson[id] = { profit: 0, interest: 0 });
+      b.profit += (rent - costs) / x.owners.length;
+      b.interest += mg.interest / x.owners.length;
+    }
+  }
+  const companyCash = Math.max(0, coCash - corporationTax(coProfit));
+  return { cash: personalCash + companyCash, companyCash, byPerson };
 }
 
 /**
