@@ -287,6 +287,14 @@ async function main() {
       const homeCells = await homeRow.locator('td').allTextContents();
       const amt = (t) => Number((t.match(/£([\d,]+)/) || [])[1].replace(/,/g, ''));
       if (!(amt(homeCells[2]) > amt(homeCells[1]) && amt(homeCells[3]) > amt(homeCells[2]))) throw new Error(`home value should rise: ${homeCells.join(' | ')}`);
+      // Switch between actual prices and today's money: the home is worth less in today's money, and the choice is remembered.
+      await alex.locator('.money-mode label', { hasText: 'Today’s money' }).click();
+      await alex.locator('.values-card p', { hasText: 'Today’s money' }).waitFor();
+      const todayCells = await alex.locator('.values-card tr', { hasText: 'Our home' }).locator('td').allTextContents();
+      if (!(amt(todayCells[2]) < amt(homeCells[2]) && amt(todayCells[1]) === amt(homeCells[1]))) throw new Error(`today's money should be lower later on: ${todayCells.join(' | ')} vs ${homeCells.join(' | ')}`);
+      if ((await alex.evaluate(() => localStorage.getItem('ff-money'))) !== 'today') throw new Error('the choice should be remembered');
+      await alex.locator('.money-mode label', { hasText: 'Actual prices' }).click();
+      await alex.locator('.values-card p', { hasText: 'Actual prices' }).waitFor();
       await shot(alex, 'retirement-assets');
       const propCard = alex.locator('.prop-card');
       await propCard.locator('h2', { hasText: 'Your property business' }).waitFor();
