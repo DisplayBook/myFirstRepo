@@ -243,8 +243,13 @@ export function advise({ people, records, assumptions, now = new Date(), money }
       : use === 'spend'
         ? 'You plan to spend it straight away. That is very Die with Zero: the go-go years are when it buys the most. Just check the "Will it last?" figure still holds. '
         : 'It moves into savings. Outside a pension its growth can be taxed, so put £20,000 a year each into ISAs, and use it first for the years before the State Pension, when your personal allowance is otherwise unused. ';
-    add('info', 'Retirement', `lump-${p.id}`, `${p.name}: ${money(l.amount)} tax-free cash in ${l.year}`,
-      `${p.name} takes ${money(l.amount)} (about ${money(l.real)} in today's money) tax-free from the pension. ${what}`
+    const lumpAgeNow = Math.floor(yr?.ages?.[p.id] ?? 0);
+    const pp = proj.people.find((x) => x.id === p.id);
+    const early = pp && lumpAgeNow && lumpAgeNow < pp.retireAge
+      ? `That's before ${p.name} retires at ${pp.retireAge}: you can keep working and paying in, but the cash then grows outside the pension (where growth can be taxed and it counts as savings), so take it early only for a clear use such as clearing a mortgage. `
+      : '';
+    add('info', 'Retirement', `lump-${p.id}`, `${p.name}: ${money(l.amount)} tax-free cash in ${l.year}${lumpAgeNow ? ` (age ${lumpAgeNow})` : ''}`,
+      `${p.name} takes ${money(l.amount)} (about ${money(l.real)} in today's money) tax-free from the pension. ${early}${what}`
       + `After that, later withdrawals from ${p.name}'s pension are ${l.taxFreeLeft > 0 ? `only ${Math.round(l.taxFreeLeft * 100)}% tax-free` : 'fully taxed as income'}. Taking only tax-free cash does not trigger the ${money(r.mpaa)} money purchase annual allowance. `
       + 'Since pensions face inheritance tax from April 2027, taking cash out doesn\'t cost you an IHT shelter any more; the reason to leave it in is tax-free growth.', p.name);
   }

@@ -16,6 +16,22 @@ export const BUSINESS_ACCOUNT_TYPES = {
 /** A business account or asset (rather than a personal one). */
 export const isBusinessAccount = (r) => r.kind === 'account' && r.scope === 'business';
 
+/**
+ * The earliest age someone can take money (including tax-free cash) from a private
+ * pension: 55, rising to 57 from 6 April 2028. People who reach 55 before then can
+ * take it at 55 or 56 only before that date.
+ */
+export function earliestPensionAge(dob, r = RULES) {
+  if (!dob) return r.minPensionAge.from2028;
+  const at55 = new Date(`${dob}T00:00:00`);
+  at55.setFullYear(at55.getFullYear() + r.minPensionAge.now);
+  return at55 < new Date(`${r.minPensionAge.date}T00:00:00`) ? r.minPensionAge.now : r.minPensionAge.from2028;
+}
+/** Whether money can come out of a private pension at `age` in `year`. */
+export function pensionAgeOk(age, year, r = RULES) {
+  return age >= r.minPensionAge.from2028 || (age >= r.minPensionAge.now && year <= Number(r.minPensionAge.date.slice(0, 4)));
+}
+
 /** Accounts whose interest and growth are free of tax. */
 export const TAX_FREE_ACCOUNTS = ['cash_isa', 'ss_isa', 'lisa', 'premium_bonds'];
 /** Things you own rather than save: never used to pay for retirement. */
@@ -348,6 +364,13 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   // Tax-free lump sums: a % of each person's pots, taken when they retire (or when
   // they reach the pension access age, if later), capped at the lump sum allowance.
   const lumpPct = a.lumpPct || {};
+  // When: at the age chosen in `a.lumpAge` (default: retirement, or the access age if
+  // later), never before the minimum pension age (55, or 57 from 6 April 2028).
+  const lumpDue = (p, yEnd) => {
+    const age = ageIn(p, yEnd);
+    const want = num(a.lumpAge?.[p.id]) || Math.max(p.retireAge, num(a.accessAge));
+    return age >= want && pensionAgeOk(age, yEnd);
+  };
   const lumpCap = num(a.lumpSumCap) || 268275;
   const lumps = {};
 
@@ -467,7 +490,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     let lumpThisYear = 0;
     for (const p of ppl) {
       const share = Math.min(25, Math.max(0, num(lumpPct[p.id]))) / 100;
-      if (!share || lumps[p.id] || ageIn(p, yEnd) < p.retireAge || ageIn(p, yEnd) < num(a.accessAge)) continue;
+      if (!share || lumps[p.id] || !lumpDue(p, yEnd)) continue;
       const own = pots.filter((x) => x.owner === p.id);
       const total = own.reduce((t, x) => t + x.balance, 0);
       const amount = Math.min(total * share, lumpCap); // the allowance is a fixed sum, not raised with inflation
@@ -696,9 +719,11 @@ export function splitDraw(W, people) {
  * interest, dividends. Returns { gross, tax, net, income, effective, marginal (on the
  * next £1,000 from pensions), sources: { state, pension, savings, business: { gross,
  * tax, net } }, savingsInterest, byPerson: { id: { pension, taxable, income, tax,
- * effective, marginal, band, sources } } }.
+ * effective, marginal, band, sources, savings, cash, net } } }.
+ * `perPerson` = { id: { pension, savings } } sets each person's withdrawals instead
+ * (then `gross` and `savings` are their totals).
  */
-export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, business = null, statePension = true, now = new Date() } = {}) {
+export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, business = null, statePension = true, perPerson = null, now = new Date() } = {}) {
   const date = new Date(Math.max(now, new Date(`${RULES.propertyRates.from}T00:00:00`)));
   const n = people.length || 1;
   const biz = a.business || null;
@@ -738,9 +763,19 @@ export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, b
     return { p, b, f: 1 - taxFree, avail: anyPots ? potsBy[p.id] || 0 : Infinity };
   });
   const stateGross = info.reduce((t, x) => t + x.b.earned, 0);
+  const manual = perPerson && typeof perPerson === 'object';
+  if (manual) {
+    gross = people.reduce((t, p) => t + Math.max(0, num(perPerson[p.id]?.pension)), 0);
+    savings = people.reduce((t, p) => t + Math.max(0, num(perPerson[p.id]?.savings)), 0);
+  }
   const sav = Math.max(0, num(savings));
-  const run = (W) => {
-    const draws = splitDraw(W, info.map((x) => ({ id: x.p.id, avail: x.avail === Infinity ? W : x.avail, level: x.b.earned + x.b.property + x.b.dividends + x.b.savings, f: x.f })));
+  // Each person's share of the business cash (rentals by ownership, dividends equally).
+  const profitAll = info.reduce((t, x) => t + x.b.property, 0);
+  const bizCashOf = (x) => (profitAll > 0 ? (B * (1 - fromCo) * x.b.property) / profitAll : 0) + divEach;
+  const run = (W, bump = null) => {
+    const draws = manual
+      ? Object.fromEntries(people.map((p) => [p.id, Math.max(0, num(perPerson[p.id]?.pension)) + (bump === p.id ? 1000 : 0)]))
+      : splitDraw(W, info.map((x) => ({ id: x.p.id, avail: x.avail === Infinity ? W : x.avail, level: x.b.earned + x.b.property + x.b.dividends + x.b.savings, f: x.f })));
     const byPerson = {};
     const src = { state: 0, pension: 0, savings: 0, business: 0 };
     let tax = 0, income = 0;
@@ -758,14 +793,19 @@ export function drawdownTax(people, records, a = {}, { gross = 0, savings = 0, b
       const taxable = r.income;
       const all = taxable + w * (1 - x.f);
       const band = taxable > RULES.additionalRateStart ? 'additional' : taxable > RULES.higherRateStart ? 'higher' : taxable > RULES.personalAllowance ? 'basic' : 'none';
-      byPerson[x.p.id] = { pension: w, taxable, income: all, tax: r.tax, effective: all > 0 ? r.tax / all : 0, marginal: r.marginal, band, sources };
+      const savTaken = manual ? Math.max(0, num(perPerson[x.p.id]?.savings)) : sav / n;
+      const cash = x.b.earned + w + savTaken + bizCashOf(x);
+      byPerson[x.p.id] = { pension: w, taxable, income: all, tax: r.tax, effective: all > 0 ? r.tax / all : 0, marginal: r.marginal, band, sources, savings: savTaken, cash, net: cash - r.tax };
       tax += r.tax; income += all;
     }
     return { tax, income, byPerson, src };
   };
   const g = Math.max(0, num(gross));
   const r = run(g);
-  const next = run(g + 1000);
+  // Next £1,000: shared as usual, or (set by hand) taken by whoever pays least on it.
+  const next = manual
+    ? people.map((p) => run(g, p.id)).reduce((m, x) => (x.tax < m.tax ? x : m), { tax: Infinity })
+    : run(g + 1000);
   const row = (grossAmt, t) => ({ gross: grossAmt, tax: t, net: grossAmt - t });
   const sources = {
     state: row(stateGross, r.src.state),

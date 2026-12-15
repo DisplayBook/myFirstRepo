@@ -245,8 +245,9 @@ async function main() {
       await alex.locator('input[data-w^="age:"]').first().fill('62');
       // Tax-free cash at retirement, used to pay off debts.
       await alex.locator('input[data-w^="lump:"]').first().fill('25');
+      await alex.locator('input[data-w^="lumpAge:"]').first().fill('62');
       await alex.locator('select[data-w=lumpUse]').selectOption('debts');
-      await alex.locator('.tile', { hasText: /tax-free cash pays off debts/ }).first().waitFor();
+      await alex.locator('.tile', { hasText: /tax-free cash at 62 pays off debts/ }).first().waitFor();
       // Rent increases change the retirement income.
       const netTile = alex.locator('.tile', { hasText: 'Net income in retirement' }).locator('.ts');
       await alex.locator('input[data-w=rentGrowth]').fill('0');
@@ -280,6 +281,17 @@ async function main() {
       await card.locator('.tax-sources tr', { hasText: 'Business' }).waitFor();
       const total = await card.locator('.tax-sources tr.sum td').nth(1).textContent();
       if (!total.includes('£')) throw new Error('total row missing');
+      // Set each person's withdrawals by hand.
+      await card.locator('.seg label', { hasText: 'Set each person' }).click();
+      const perPen = alex.locator('.tax-card input[data-tc^="per:"][data-tc$=":pension"]');
+      await perPen.first().waitFor();
+      await perPen.nth(0).fill('30000');
+      await perPen.nth(1).fill('10000');
+      await alex.locator('.tax-card .tax-people tr.sum td', { hasText: '£40,000' }).first().waitFor();
+      await alex.locator('.tax-card').scrollIntoViewIfNeeded();
+      await shot(alex, 'retirement-tax-manual');
+      await alex.locator('.tax-card .seg label', { hasText: 'Share it for least tax' }).click();
+      await alex.locator('.tax-card input[data-tc=gross]').waitFor();
       await card.scrollIntoViewIfNeeded();
       await shot(alex, 'retirement-tax');
       await sam.goto(`${BASE}#/retire`);

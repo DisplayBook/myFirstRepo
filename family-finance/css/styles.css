@@ -254,3 +254,9 @@ h1 small { font-size: .9rem; color: var(--muted); font-weight: 500; }
 .tax-sources td small { display: block; font-size: .75rem; line-height: 1.3; margin-top: .1rem; }
 .tax-sources .sum td { border-top: 2px solid var(--line); }
 .tc-sliders { display: grid; gap: .25rem 1.5rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; margin: .25rem 0 .75rem; flex-wrap: wrap; }
+.seg label { padding: .35rem .85rem; border-radius: 999px; cursor: pointer; font-size: .88rem; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg label:has(input:checked) { background: var(--accent, #1f6f5c); color: #fff; }
+.seg label:has(input:focus-visible) { outline: 2px solid var(--accent, #1f6f5c); outline-offset: 2px; }
+.tc-person h4 { margin: .25rem 0; display: flex; align-items: center; gap: .4rem; }
