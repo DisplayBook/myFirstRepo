@@ -335,3 +335,19 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .money-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
 .money-mode .seg { margin: 0; }
 .money-mode .money-hint { flex: 1 1 260px; }
+
+/* Income in retirement by source. */
+:root { --inc-state: #3b82f6; --inc-db: #93c5fd; --inc-pension: #1e3a8a; --inc-savings: #10b981; --inc-rentals: #e2a72e; --inc-loan: #c4b5fd; --inc-dividends: #7c5cd6; --inc-tax: #ef6b5b; }
+@media (prefers-color-scheme: dark) { :root { --inc-pension: #6d8ff0; --inc-db: #b5cdfb; } }
+.sw.inc-state, .chart .bar.inc-state { background: var(--inc-state); fill: var(--inc-state); }
+.sw.inc-db, .chart .bar.inc-db { background: var(--inc-db); fill: var(--inc-db); }
+.sw.inc-pension, .chart .bar.inc-pension { background: var(--inc-pension); fill: var(--inc-pension); }
+.sw.inc-savings, .chart .bar.inc-savings { background: var(--inc-savings); fill: var(--inc-savings); }
+.sw.inc-rentals, .chart .bar.inc-rentals { background: var(--inc-rentals); fill: var(--inc-rentals); }
+.sw.inc-loan, .chart .bar.inc-loan { background: var(--inc-loan); fill: var(--inc-loan); }
+.sw.inc-dividends, .chart .bar.inc-dividends { background: var(--inc-dividends); fill: var(--inc-dividends); }
+.sw.inc-tax, .chart .bar.inc-tax { background: var(--inc-tax); fill: var(--inc-tax); }
+.sw.inc-line { background: none; border-top: 2px solid var(--text); height: 0; margin-top: 6px; }
+.chart .line.inc-line { fill: none; stroke: var(--text); stroke-width: 2; stroke-dasharray: 5 3; }
+.chart .cross-band { fill: var(--text); opacity: .07; }
+.legend.inline { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }

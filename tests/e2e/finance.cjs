@@ -418,6 +418,36 @@ async function main() {
       await shot(alex, 'home');
     });
 
+    await check('income by source, and how much to take from the company', async () => {
+      // Put one property in the limited company.
+      const setHeldBy = async (v) => {
+        await alex.goto(`${BASE}#/business`);
+        await alex.locator('.prop', { hasText: 'Flat 3, Quay House' }).click();
+        await sheet(alex).locator('[name=heldBy]').selectOption(v);
+        await sheet(alex).locator('button[type=submit]').click();
+        await alex.locator('#sheet').waitFor({ state: 'hidden' });
+      };
+      await setHeldBy('company');
+      await alex.goto(`${BASE}#/retire/overview`);
+      const card = alex.locator('.income-card');
+      await card.locator('h2', { hasText: 'Your income in retirement' }).waitFor();
+      await card.locator('#income-chart svg rect.bar').first().waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Company: dividends' }).waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Rental income (owned personally)' }).waitFor();
+      const slider = alex.locator('input[data-w=companyDraw]');
+      await slider.locator('xpath=..').locator('output', { hasText: /^All/ }).waitFor();
+      await slider.fill('0');
+      await slider.locator('xpath=..').locator('output', { hasText: '£0' }).waitFor();
+      if (await card.locator(':scope > .legend span', { hasText: 'Company: dividends' }).count()) throw new Error('taking nothing from the company should remove dividends');
+      await card.locator('p', { hasText: 'Not taken from the company' }).waitFor();
+      await slider.fill(await slider.getAttribute('max'));
+      await card.locator(':scope > .legend span', { hasText: 'Company: dividends' }).waitFor();
+      await card.locator('#income-chart svg').hover({ position: { x: 400, y: 120 } });
+      await card.locator('.tip', { hasText: 'Before tax' }).waitFor();
+      await shot(alex, 'retirement-income');
+      await setHeldBy('joint');
+    });
+
     await check('a big computer screen uses the whole window', async () => {
       await alex.setViewportSize({ width: 1920, height: 1080 });
       await alex.goto(`${BASE}#/home`);

@@ -3,7 +3,7 @@ import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
   annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue } from './calc.js';
-import { stackedArea } from './chart.js';
+import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId, idToken } from './store.js';
@@ -543,6 +543,7 @@ function viewRetire() {
     extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
     includeBusiness: a.includeBusiness !== false,
+    companyDraw: a.companyDraw ?? null,
     lumpPct: { ...(a.lumpPct || {}) }, lumpUse: a.lumpUse || 'savings',
     rentGrowth: a.rentGrowth ?? a.inflation,
     propertyGrowth: a.propertyGrowth ?? 3,
@@ -589,6 +590,10 @@ function viewRetire() {
         ${ofKind('property').length ? slider('rentGrowth', 'Rent increases (a year)', 0, 8, 0.5, w.rentGrowth, (v) => `${v}%`) : ''}
         ${ofKind('property').length ? slider('propertyGrowth', 'Property values rise (a year)', -2, 8, 0.5, w.propertyGrowth, (v) => `${v}%`) : ''}
       </fieldset>
+      ${companyMax() > 0 ? `<fieldset class="plan-group"><legend>Money from the company</legend>
+        ${slider('companyDraw', 'Take out a year (today’s money)', 0, companyMax(), 500, w.companyDraw ?? companyMax(), (v) => (v >= companyMax() ? `All (${money(companyMax())})` : money(v)))}
+        <small class="muted">The company makes about ${money(companyMax())} a year after corporation tax now (more as rents rise). From when you’ve both retired, the first money out repays any director’s loan tax-free, then it’s paid as dividends. What you don’t take stays in the company.${w.includeBusiness ? '' : ' Tick “Include rental income” below to use it.'}</small>
+      </fieldset>` : ''}
       <fieldset class="plan-group"><legend>Tax-free cash</legend>
         ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each. You can take it from 55 (57 from April 2028), even before you retire. Later withdrawals then carry less tax-free.`)}
       </fieldset>
@@ -647,7 +652,14 @@ function whatIfAssumptions() {
   const w = state.whatIf;
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyDraw: w.companyDraw ?? null };
+}
+
+// What the limited company makes a year after corporation tax today (rounded up to
+// £500): the most the "Take from the company" slider goes to.
+function companyMax() {
+  if (!ofKind('property').some((x) => x.heldBy === 'company')) return 0;
+  return Math.ceil(Math.max(0, businessFlows(people(), state.records).companyCash) / 500) * 500;
 }
 
 // ----- the adviser -----
@@ -751,11 +763,76 @@ function renderRetireResults() {
       <details><summary>Table</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${series.map((x) => `<th>${x.label}</th>`).join('')}<th>Total</th><th>Taken out</th><th>Tax</th></tr></thead><tbody>
       ${proj.years.map((y, i) => `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${series.map((x) => `<td>${money(x.values[i])}</td>`).join('')}<td>${money(val(y, y.total))}</td><td>${y.drawn ? money(val(y, y.drawn)) : ''}</td><td>${y.tax ? money(val(y, y.tax)) : ''}</td></tr>`).join('')}
       </tbody></table></div></details>
-    </section>`;
+    </section>
+    ${incomeCard(proj, a)}`;
   if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
+  if (!host.closest('[hidden]')) drawIncomeChart(proj, val);
   renderAssets(proj, a, { pts, markers: markers.filter((m) => m.kind === 'retire'), val });
   renderTaxCard(proj, a);
   scheduleAdviser();
+}
+
+// Where your income comes from each year once you've both retired.
+const INCOME_SOURCES = [
+  ['state', 'State Pensions', 'inc-state'],
+  ['db', 'Final salary pensions', 'inc-db'],
+  ['pension', 'Pension withdrawals', 'inc-pension'],
+  ['savings', 'Savings & ISAs', 'inc-savings'],
+  ['rentals', 'Rental income (owned personally)', 'inc-rentals'],
+  ['business', 'Rental business', 'inc-rentals'],
+  ['loan', 'Company: director’s loan repaid (tax-free)', 'inc-loan'],
+  ['dividends', 'Company: dividends', 'inc-dividends'],
+];
+function incomeCard(proj, a) {
+  const yrs = proj.years.filter((y) => y.income);
+  if (!yrs.length) return '';
+  const ppl = proj.people;
+  const real = state.realMoney;
+  const v = (y, x) => (real ? x / y.deflate : x);
+  const used = INCOME_SOURCES.filter(([k]) => yrs.some((y) => y.income[k] > 0.5));
+  const s = proj.summary;
+  const first = yrs[0];
+  const kept = s.companyKeptAtEnd > 0.5 ? (real ? s.companyKeptAtEnd / proj.years[proj.years.length - 1].deflate : s.companyKeptAtEnd) : 0;
+  const shareRow = (y) => {
+    const tot = used.reduce((t, [k]) => t + y.income[k], 0) || 1;
+    return used.filter(([k]) => y.income[k] > 0.5).map(([k, l, c]) => `<span><i class="sw ${c}"></i>${l.replace('Company: ', '')} ${Math.round((y.income[k] / tot) * 100)}%</span>`).join('');
+  };
+  return `<section class="card income-card">
+    <h2>Your income in retirement</h2>
+    <p class="muted small">Where the money comes from each year once you’ve both retired, before tax (${modeText()}). Income tax is shown below the line; the line across the bars is what you plan to spend.</p>
+    <div class="legend">${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}<span><i class="sw inc-tax"></i>Income tax</span><span><i class="sw inc-line"></i>Spending</span></div>
+    <div class="chart-wrap" id="income-chart"></div>
+    <p class="small"><b>In ${first.year}:</b> <span class="legend inline">${shareRow(first)}</span></p>
+    ${kept ? `<p class="muted small">Not taken from the company: ${money(kept)} left in it by the end of the plan (see Assets). Money left in a property company counts towards inheritance tax.</p>` : ''}
+    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th><th>Spending</th><th>Saved</th></tr></thead><tbody>
+      ${yrs.map((y) => {
+        const tot = used.reduce((t, [k]) => t + y.income[k], 0);
+        return `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${used.map(([k]) => `<td>${y.income[k] > 0.5 ? money(v(y, y.income[k])) : ''}</td>`).join('')}<td>${money(v(y, tot))}</td><td>${y.tax ? money(v(y, y.tax)) : ''}</td><td>${money(v(y, tot - (y.tax || 0)))}</td><td>${money(v(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0)))}</td><td>${y.surplus > 0.5 ? money(v(y, y.surplus)) : ''}</td></tr>`;
+      }).join('')}
+    </tbody></table></div></details>
+  </section>`;
+}
+function drawIncomeChart(proj, val) {
+  const host = $('#income-chart');
+  if (!host) return;
+  const yrs = proj.years.filter((y) => y.income);
+  const ppl = proj.people;
+  const used = INCOME_SOURCES.filter(([k]) => yrs.some((y) => y.income[k] > 0.5));
+  const markers = [];
+  ppl.forEach((p, i) => {
+    const y = yrs.find((x) => x.ages[p.id] >= p.spa);
+    if (y && y !== yrs[0]) markers.push({ x: y.year, label: `${p.name}’s State Pension`, kind: 'retire', row: i });
+  });
+  const s = proj.summary;
+  if (s.dla?.clearedYear && yrs.some((y) => y.year === s.dla.clearedYear + 1)) markers.push({ x: s.dla.clearedYear + 1, label: 'Director’s loan repaid', kind: 'retire', row: ppl.length });
+  stackedBars(host, {
+    points: yrs.map((y) => ({ x: y.year, label: `${y.year} · ${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')}` })),
+    series: used.map(([k, l, c]) => ({ label: l, cls: c, values: yrs.map((y) => val(y, y.income[k])) })),
+    negative: { label: 'Income tax', cls: 'inc-tax', values: yrs.map((y) => val(y, y.tax || 0)) },
+    line: { label: 'Spending', cls: 'inc-line', values: yrs.map((y) => val(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0))) },
+    markers, fmt: (x) => money(x), fmtShort: moneyShort, title: 'Income in retirement by source',
+    ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: yrs.map((y) => Math.floor(y.ages[p.id])) })),
+  });
 }
 
 // Everything you own, personal and business, now and as the plan goes on.
@@ -1100,9 +1177,10 @@ function bindRetire() {
     }
     else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else if (k.startsWith('lumpAge:')) state.whatIf.lumpAge[k.slice(8)] = v;
+    else if (k === 'companyDraw') state.whatIf.companyDraw = v >= Number(r.max) ? null : v; // all of it
     else state.whatIf[k] = v;
     const out = r.parentElement.querySelector('output');
-    out.textContent = k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'companyDraw' ? (v >= Number(r.max) ? `All (${money(Number(r.max))})` : money(v)) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
@@ -1119,7 +1197,7 @@ function bindRetire() {
     const w = state.whatIf;
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyDraw: w.companyDraw ?? null },
     });
     toast(w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan');
   });
