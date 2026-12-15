@@ -158,3 +158,35 @@ test('shortfall: which years are short, how much is covered, and pensions not ye
   const fine = project(people, recs, { growth: 0, inflation: 0, targetIncome: 5000, afterTax: false, retireAges: { a: 57 } }, NOW).summary;
   assert.equal(fine.shortfall, null);
 });
+
+test('selling the home: projected value, costs, mortgage, a cheaper home, the rest into savings', async () => {
+  const { stampDuty } = await import('../../family-finance/js/rules.js');
+  assert.equal(stampDuty(125000), 0);
+  assert.equal(stampDuty(300000), 2500 + 2500);
+  assert.equal(stampDuty(1000000), 2500 + 33750 + 7500);
+  const people = [{ id: 'a', name: 'A', dob: '1966-12-15', retireAge: 61, spa: 67, statePension: 0 }];
+  const recs = [
+    { kind: 'account', type: 'home', balance: 500000 },
+    { kind: 'liability', type: 'mortgage', balance: 100000, rate: 0, endDate: '2046-12-15' },
+  ];
+  const a = { growth: 0, inflation: 0, targetIncome: 0, propertyGrowth: 2 };
+  const keep = project(people, recs, a, NOW);
+  assert.equal(keep.summary.homeSale, null);
+  const sell = project(people, recs, { ...a, homeSale: { mode: 'downsize', year: 2031, newHome: 300000 } }, NOW);
+  const h = sell.summary.homeSale;
+  near(h.value, 500000 * 1.02 ** 5, 1);
+  near(h.costs, h.value * 0.02, 1);
+  assert.ok(h.mortgage > 70000 && h.mortgage < 80000, String(h.mortgage)); // paid down for 4 years of 20
+  near(h.newHome, 300000 * 1.02 ** 5, 1);
+  near(h.stampDuty, stampDuty(h.newHome), 1);
+  near(h.released, h.value - h.costs - h.mortgage - h.newHome - h.stampDuty - h.buyCosts, 1);
+  const after = sell.years.find((y) => y.year === 2032);
+  near(after.savings, h.released, 1);
+  near(after.assets.home, 300000 * 1.02 ** 6, 1);
+  assert.equal(after.assets.debts, 0);
+  // Selling to rent: no new home, rent paid once retired (here from 2028).
+  const rent = project(people, recs, { ...a, homeSale: { mode: 'rent', year: 2031, rent: 1000 } }, NOW);
+  assert.equal(rent.years.find((y) => y.year === 2032).assets.home, 0);
+  near(rent.years.find((y) => y.year === 2033).rentCost, 12000, 1);
+  assert.equal(rent.years.find((y) => y.year === 2030).rentCost, 0);
+});

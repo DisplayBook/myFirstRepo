@@ -338,7 +338,8 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .assets-wrap { overflow-x: auto; margin: 0 0 12px; }
 .assets-tbl { width: 100%; }
 .assets-tbl .note { display: block; font-size: .75rem; }
-.assets-tbl td:first-child { min-width: 170px; }
+.assets-tbl td:first-child { min-width: 170px; white-space: normal; }
+.estate-tbl td:first-child { width: 46%; }
 
 /* Retirement: actual prices vs today's money. */
 .money-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
@@ -363,3 +364,8 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .chart .line.inc-line { fill: none; stroke: var(--text); stroke-width: 2; stroke-dasharray: 5 3; }
 .chart .cross-band { fill: var(--text); opacity: .07; }
 .legend.inline { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+
+.estate-card h3 { margin: 1rem 0 .3rem; font-size: 1rem; }
+.estate-out { margin: 0; padding-left: 1.1rem; display: grid; gap: .3rem; }
+.home-sale-note { color: var(--muted); }
+.home-sale-note b { color: var(--text); }
