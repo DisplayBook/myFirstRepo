@@ -363,3 +363,26 @@ test('income by source each retired year, and choosing how much to take from the
   const yr = rich.years.find((x) => x.income);
   assert.ok(yr.surplus > 0);
 });
+
+test('company rental profit builds up until you retire, then is spread over retirement', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1980-01-01', retireAge: 60, salary: 50000 }];
+  const co = { kind: 'property', id: 'c', value: 400000, rent: 2000, heldBy: 'company' };
+  const recs = [co, { kind: 'account', scope: 'business', type: 'dla', owner: 'a', balance: 30000 }];
+  const business = businessFlows(people, recs);
+  const all = project(people, recs, { business, targetIncome: 30000 }, NOW);
+  const retireY = all.years.find((y) => y.income);
+  const before = all.years[all.years.indexOf(retireY) - 1];
+  // The company's profit (after corporation tax) has built up as cash by retirement, and shows in Assets.
+  assert.ok(before.companyKept > business.companyCash * 10);
+  near(before.assets.businessCash, before.companyKept, 1);
+  // In retirement each year takes that year's profit plus a share of the built-up cash; the loan comes out first, tax-free.
+  const took = retireY.income.loan + retireY.income.dividends;
+  assert.ok(took > business.companyCash * retireY.deflate * 1.2);
+  assert.ok(retireY.income.loan > 0);
+  near(all.summary.companyKeptAtEnd, 0, 1);
+  // The properties are never sold: their value is still in Assets at the end.
+  assert.ok(all.summary.assets.atEnd.propertyValue > 400000);
+  // Rental income not counted in the plan: it all stays in the company.
+  const off = project(people, recs, { targetIncome: 30000 }, NOW);
+  assert.ok(off.summary.companyKeptAtEnd > before.companyKept);
+});

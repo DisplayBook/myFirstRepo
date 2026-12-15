@@ -558,6 +558,8 @@ function viewRetire() {
   const prioLabel = { must: 'Must do', want: 'Would love to', maybe: 'Maybe' };
   const lumpAgeOf = (p) => Number(w.lumpAge[p.id]) || Math.max(w.retireAges[p.id], Number(a.accessAge) || 57, earliestPensionAge(p.dob));
   const sel = (key, label, opts, hint) => `<label class="field"><span>${label}</span><select data-w="${key}">${opts.map(([v, l]) => `<option value="${v}" ${w[key] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>${hint ? `<small>${hint}</small>` : ''}</label>`;
+  const coProfit = ofKind('property').some((x) => x.heldBy === 'company') ? Math.max(0, businessFlows(ppl, state.records).companyCash) : 0;
+  const coMax = coProfit > 0 ? companyMax() : 0;
   const tab = state.retireTab || 'overview';
   const tabs = [['overview', 'Overview'], ['assets', 'Assets'], ['tax', 'Income & tax'], ['adviser', 'Adviser'], ['bucket', 'Bucket list']];
   return `<h1>Retirement planner</h1>
@@ -590,9 +592,9 @@ function viewRetire() {
         ${ofKind('property').length ? slider('rentGrowth', 'Rent increases (a year)', 0, 8, 0.5, w.rentGrowth, (v) => `${v}%`) : ''}
         ${ofKind('property').length ? slider('propertyGrowth', 'Property values rise (a year)', -2, 8, 0.5, w.propertyGrowth, (v) => `${v}%`) : ''}
       </fieldset>
-      ${companyMax() > 0 ? `<fieldset class="plan-group"><legend>Money from the company</legend>
-        ${slider('companyDraw', 'Take out a year (today’s money)', 0, companyMax(), 500, w.companyDraw ?? companyMax(), (v) => (v >= companyMax() ? `All (${money(companyMax())})` : money(v)))}
-        <small class="muted">The company makes about ${money(companyMax())} a year after corporation tax now (more as rents rise). From when you’ve both retired, the first money out repays any director’s loan tax-free, then it’s paid as dividends. What you don’t take stays in the company.${w.includeBusiness ? '' : ' Tick “Include rental income” below to use it.'}</small>
+      ${coMax > 0 ? `<fieldset class="plan-group"><legend>Money from the company</legend>
+        ${slider('companyDraw', 'Take out a year (today’s money)', 0, coMax, 500, w.companyDraw ?? coMax, (v) => (v >= coMax ? 'All' : money(v)))}
+        <small class="muted">Only the company’s rental income comes out: the properties stay in it. It makes about ${money(coProfit)} a year after costs, mortgages and corporation tax now (more as rents rise), and until you’ve both retired that builds up in the company. “All” takes each year’s rental income plus an equal share of what built up, about ${money(coMax)} in your first year. The first money out repays any director’s loan tax-free; after that it’s taxed as dividends. What you don’t take stays in the company.${w.includeBusiness ? '' : ' Tick “Include rental income” below to use it.'}</small>
       </fieldset>` : ''}
       <fieldset class="plan-group"><legend>Tax-free cash</legend>
         ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension, at most ${money(RULES.lumpSumAllowance)} each. You can take it from 55 (57 from April 2028), even before you retire. Later withdrawals then carry less tax-free.`)}
@@ -655,11 +657,15 @@ function whatIfAssumptions() {
   return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyDraw: w.companyDraw ?? null };
 }
 
-// What the limited company makes a year after corporation tax today (rounded up to
-// £500): the most the "Take from the company" slider goes to.
+// The top of the "Take from the company" slider: what "all" takes in the first year
+// you've both retired (that year's rental income plus a share of what built up),
+// in today's money, rounded up to £500.
 function companyMax() {
-  if (!ofKind('property').some((x) => x.heldBy === 'company')) return 0;
-  return Math.ceil(Math.max(0, businessFlows(people(), state.records).companyCash) / 500) * 500;
+  const flows = businessFlows(people(), state.records);
+  const proj = project(people(), state.records, { ...whatIfAssumptions(), business: flows, companyDraw: null });
+  const y = proj.years.find((x) => x.income);
+  const first = y ? (y.income.loan + y.income.dividends) / y.deflate : 0;
+  return Math.ceil(Math.max(first, flows.companyCash, 1) / 500) * 500;
 }
 
 // ----- the adviser -----
@@ -780,8 +786,8 @@ const INCOME_SOURCES = [
   ['savings', 'Savings & ISAs', 'inc-savings'],
   ['rentals', 'Rental income (owned personally)', 'inc-rentals'],
   ['business', 'Rental business', 'inc-rentals'],
-  ['loan', 'Company: director’s loan repaid (tax-free)', 'inc-loan'],
-  ['dividends', 'Company: dividends', 'inc-dividends'],
+  ['loan', 'Company rental income – tax-free (director’s loan)', 'inc-loan'],
+  ['dividends', 'Company rental income – taxed as dividends', 'inc-dividends'],
 ];
 function incomeCard(proj, a) {
   const yrs = proj.years.filter((y) => y.income);
@@ -795,7 +801,7 @@ function incomeCard(proj, a) {
   const kept = s.companyKeptAtEnd > 0.5 ? (real ? s.companyKeptAtEnd / proj.years[proj.years.length - 1].deflate : s.companyKeptAtEnd) : 0;
   const shareRow = (y) => {
     const tot = used.reduce((t, [k]) => t + y.income[k], 0) || 1;
-    return used.filter(([k]) => y.income[k] > 0.5).map(([k, l, c]) => `<span><i class="sw ${c}"></i>${l.replace('Company: ', '')} ${Math.round((y.income[k] / tot) * 100)}%</span>`).join('');
+    return used.filter(([k]) => y.income[k] > 0.5).map(([k, l, c]) => `<span><i class="sw ${c}"></i>${l} ${Math.round((y.income[k] / tot) * 100)}%</span>`).join('');
   };
   return `<section class="card income-card">
     <h2>Your income in retirement</h2>
@@ -1180,7 +1186,7 @@ function bindRetire() {
     else if (k === 'companyDraw') state.whatIf.companyDraw = v >= Number(r.max) ? null : v; // all of it
     else state.whatIf[k] = v;
     const out = r.parentElement.querySelector('output');
-    out.textContent = k === 'companyDraw' ? (v >= Number(r.max) ? `All (${money(Number(r.max))})` : money(v)) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'companyDraw' ? (v >= Number(r.max) ? 'All' : money(v)) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
