@@ -581,6 +581,21 @@ async function main() {
       await alex.locator('.compare-card').waitFor({ state: 'detached' });
     });
 
+    await check('the Home page agrees with the planner (saved plan)', async () => {
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      await alex.locator('[data-undo-whatif]').click();
+      const planner = await alex.locator('.tile', { hasText: 'Will it last?' }).locator('.tv').textContent();
+      await alex.goto(`${BASE}#/home`);
+      const card = alex.locator('a.card', { hasText: 'Retirement' });
+      await card.getByText('Our saved plan').waitFor();
+      const text = await card.textContent();
+      const lasts = /To age/.test(planner);
+      if (lasts !== /Lasts to age/.test(text)) throw new Error(`planner says "${planner}", home says "${text}"`);
+      if (!lasts && !text.includes(`Enough until ${Number(planner.match(/\d{4}/)[0]) - 1}`)) throw new Error(`years differ: "${planner}" vs "${text}"`);
+      if (/Estimated income/.test(text)) throw new Error('the rule-of-thumb income should be gone');
+    });
+
     await check('a big computer screen uses the whole window', async () => {
       await alex.setViewportSize({ width: 1920, height: 1080 });
       await alex.goto(`${BASE}#/home`);
