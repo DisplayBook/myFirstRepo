@@ -41,13 +41,18 @@ small { font-size: .8em; color: var(--muted); font-weight: 400; }
 main { max-width: 980px; margin: 0 auto; padding: 1rem; outline: none; }
 .tabbar { position: fixed; z-index: 6; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-around; background: var(--card);
   border-top: 1px solid var(--line); padding: .3rem .2rem calc(.3rem + env(safe-area-inset-bottom)); }
-.tabbar a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: .35rem 0; color: var(--muted); text-decoration: none; font-size: .72rem; border-radius: 10px; }
-.tabbar svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tabbar a { flex: 1 1 0; min-width: 0; margin: 0 1px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: .4rem 0 .3rem; color: var(--muted); text-decoration: none; font-size: 10.5px; line-height: 1.1; letter-spacing: -.01em; border-radius: 10px; }
+.tabbar a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tabbar .tab-long { display: none; }
+@media (max-width: 359px) { .tabbar { padding-left: 0; padding-right: 0; } .tabbar a { margin: 0; font-size: 9.5px; letter-spacing: -.02em; } }
+.tabbar svg { flex: none; width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tabbar a[aria-current] { color: var(--accent); background: var(--accent-soft); }
 @media (min-width: 900px) {
   body { padding-bottom: 0; padding-left: 92px; }
   .tabbar { top: 0; right: auto; width: 92px; flex-direction: column; justify-content: flex-start; padding-top: 4.2rem; border-top: 0; border-right: 1px solid var(--line); gap: .4rem; }
-  .tabbar a { flex: 0; margin: 0 .4rem; padding: .6rem 0; }
+  .tabbar a { flex: 0 0 auto; margin: 0 .4rem; padding: .6rem 0; font-size: .72rem; letter-spacing: 0; }
+  .tabbar .tab-long { display: inline; }
+  .tabbar .tab-short { display: none; }
 }
 
 .card { display: block; background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1rem; margin: 0 0 1rem; color: inherit; }
