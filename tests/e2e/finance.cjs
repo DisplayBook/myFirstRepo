@@ -646,7 +646,9 @@ async function main() {
       await alex.locator('[data-sim-kind=travel]').click();
       await alex.locator('.tile', { hasText: 'Days in the UK' }).waitFor();
       await alex.getByText(/you stay UK tax resident/).first().waitFor();
-      await alex.locator('.tile', { hasText: 'Travel costs a year' }).waitFor();
+      await alex.locator('.tile', { hasText: 'Your year' }).waitFor();
+      await alex.locator('.sim-year tr.total', { hasText: 'The whole year' }).waitFor();
+      await alex.locator('.sim-year td', { hasText: /At home in the UK: \d+ months/ }).waitFor();
       await shot(alex, 'sims-travel');
       // Tidy up.
       await alex.locator('[data-sim-open]', { hasText: /Move to Israel/ }).click();

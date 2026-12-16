@@ -2470,10 +2470,25 @@ function renderSimResults() {
     const c = r.cost;
     const chk = travelChecks(sim.trips);
     tiles = `${tile('Will it last?', verdict, f.lasts ? `with ${money(f.endReal)} left at the end` : `covers about ${Math.round((s.shortfall?.cover || 0) * 100)}% from then`)}
-      ${tile('Travel costs a year', money(c.total), `${c.months} months away · ${money(c.away)} there + ${money(c.flights)} flights + ${money(c.insurance)} insurance − ${money(c.saved)} saved at home`)}
+      ${tile('Your year', money(c.year.total), `${c.months} months away, ${c.year.homeMonths} at home · ${money(c.total)} more than staying home all year (${money(c.year.ukOnly)})`)}
       ${tile('Days in the UK', `${chk.ukDays}`, chk.ukDays > 90 ? 'you stay UK tax resident' : 'check your tax residence')}
       ${tile('At the end of the plan', money(f.endReal), diff(f.endReal, fu.endReal), f.endReal < fu.endReal ? '' : '')}`;
-    body = `<section class="card"><h2>Checks</h2><ul class="sim-checks">${chk.notes.map((n) => `<li class="${n.ok ? 'ok' : 'bad'}">${n.ok ? '✓' : '⚠'} ${esc(n.text)}</li>`).join('')}</ul>
+    const yr = c.year;
+    const row = (label, amount, note = '') => `<tr><td>${label}${note ? ` <span class="muted small">${note}</span>` : ''}</td><td>${money(amount)}</td></tr>`;
+    body = `<section class="card"><h2>Your year: what it costs</h2>
+      <div class="tscroll"><table class="tbl sim-tax sim-year"><tbody>
+        ${yr.homeMonths ? row(`At home in the UK: ${yr.homeMonths} month${yr.homeMonths === 1 ? '' : 's'}`, yr.home, `${money(yr.ukOnly / 12)} a month`) : ''}
+        ${c.months ? row(`UK bills while you’re away: ${Math.min(c.months, 12)} month${c.months === 1 ? '' : 's'}`, yr.bills, `the house keeps going; ${num0(sim.savePct)}% saved`) : ''}
+        ${c.lines.map((l) => row(`${l.country.flag} ${esc(l.country.name)}: ${l.months} month${l.months === 1 ? '' : 's'}`, l.cost, `${money(l.monthly)} a month for two, short lets`)).join('')}
+        ${c.months ? row(`Flights (${c.lines.length} trip${c.lines.length === 1 ? '' : 's'})`, c.flights) : ''}
+        ${c.months ? row('Travel insurance', c.insurance, 'annual multi-trip for two') : ''}
+        <tr class="total"><td><b>The whole year</b> <span class="muted small">about ${money(yr.total / 12)} a month</span></td><td><b>${money(yr.total)}</b></td></tr>
+        <tr><td class="muted">Staying in the UK all year</td><td class="muted">${money(yr.ukOnly)}</td></tr>
+        <tr><td>Extra for travelling</td><td>${money(c.total)}</td></tr>
+      </tbody></table></div>
+      ${c.months > 12 ? '<p class="warn small">That’s more than 12 months away: check the months.</p>' : ''}
+      <p class="muted small">Today’s money, for the first year you’ve both retired, before tax. UK months use your plan’s spending (${money(yr.ukOnly)} a year); like the plan, spending eases as you get older.</p></section>
+      <section class="card"><h2>Checks</h2><ul class="sim-checks">${chk.notes.map((n) => `<li class="${n.ok ? 'ok' : 'bad'}">${n.ok ? '✓' : '⚠'} ${esc(n.text)}</li>`).join('')}</ul>
       <p class="muted small">You keep living in the UK: income tax, the NHS and your State Pension stay as they are. Travel stops when the older of you reaches ${num0(sim.until) || 80}.</p></section>
       <section class="card"><h2>Staying in each place</h2><ul class="sim-visas">${[...new Set(sim.trips.map((t) => t.country))].map((id) => countryOf(id)).filter(Boolean).map((c) => `<li><b>${c.flag} ${esc(c.name)}</b> · ${esc(c.tourist)} <span class="muted">Living there costs about ${money(c.cost[sim.style])} a month for two (${esc(c.places)}).</span></li>`).join('')}</ul></section>`;
   } else {

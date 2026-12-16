@@ -437,3 +437,4 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .sim-checks li.bad { color: var(--warn); }
 .sim-compare td:first-child { white-space: normal; min-width: 10rem; }
 .sim-tax td:first-child { white-space: normal; min-width: 9rem; }
+.sim-year tr.total td { border-top: 2px solid var(--line); }
