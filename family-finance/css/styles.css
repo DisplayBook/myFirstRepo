@@ -413,3 +413,7 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .lock-now { font-size: 1rem; min-width: 36px; min-height: 36px; }
 body.app-covered { overflow: hidden; }
 body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
+.lock-banner { display: flex; align-items: center; gap: .6rem; padding: .5rem 1rem; background: var(--warn-bg); border-bottom: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: .88rem; }
+.lock-banner[hidden] { display: none; }
+.lock-banner p { margin: 0; flex: 1; }
+.lock-banner .iconbtn { min-width: 36px; min-height: 36px; font-size: 1rem; }

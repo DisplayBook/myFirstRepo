@@ -1857,13 +1857,46 @@ function exportBackup() {
 }
 
 // On this device only and no recent backup: a reminder on the Home page.
+// No Face ID lock on a device that has it: recommend it on the Home page.
+const LOCK_SNOOZE = 'ff:applock-snooze';
+function showLockBanner() {
+  const el = $('#lock-banner');
+  const show = !!getSettings().household && state.ready && !state.locked && state.member
+    && !lockSettings() && appLock.canBio && Date.now() >= Number(localStorage.getItem(LOCK_SNOOZE) || 0);
+  if (!show) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!el.hidden) return;
+  const name = biometricName();
+  el.innerHTML = `<p><b>🔒 Sensitive figures: turn on ${esc(name)}.</b> <span>Anyone holding your unlocked ${appLock.phone ? 'phone' : 'device'} could open your pensions, savings and salaries.</span></p>
+    <button class="btn small primary" data-lock-on>Turn on</button><button class="iconbtn" data-lock-later aria-label="Not now" title="Not now">✕</button>`;
+  el.hidden = false;
+  $('[data-lock-on]', el).addEventListener('click', turnOnLock);
+  $('[data-lock-later]', el).addEventListener('click', () => {
+    localStorage.setItem(LOCK_SNOOZE, String(Date.now() + 7 * 864e5));
+    showLockBanner();
+    toast('We’ll remind you in a week. It’s also in Settings › On this device.');
+  });
+}
+
+async function turnOnLock() {
+  const name = biometricName();
+  try {
+    saveLockSettings(await createLock(getSettings().name));
+    toast(`Locked with ${name} from now on`);
+  } catch (err) {
+    toast(`Could not turn on ${name}${err?.name === 'NotAllowedError' ? ' (cancelled)' : `: ${err.message}`}`);
+  }
+  showLockButton();
+  showLockBanner();
+  if (route.last === 'settings') { route.last = null; route(); }
+}
+
 function backupNag() {
   const s = getSettings();
   if (s.kind === 'cloud' || !state.records.length) return '';
   const last = lastBackup(s.household);
   const days = last ? Math.floor((Date.now() - Date.parse(last)) / 864e5) : null;
   if (days !== null && days < 30) return '';
-  return `<section class="card nag"><p><b>Your figures are only on this device.</b> ${days === null ? 'You haven’t downloaded a backup yet.' : `Your last backup was ${days} days ago.`} If this device is lost or its browser data is cleared, they’re gone.</p>
+  return `<section class="card nag backup-nag"><p><b>Your figures are only on this device.</b> ${days === null ? 'You haven’t downloaded a backup yet.' : `Your last backup was ${days} days ago.`} If this device is lost or its browser data is cleared, they’re gone.</p>
     <div class="actions"><button class="btn primary" data-backup>⬇ Download backup</button></div></section>`;
 }
 
@@ -1897,6 +1930,7 @@ async function bindLockSetting() {
       toast(want ? `Could not turn on ${name}${err?.name === 'NotAllowedError' ? ' (cancelled)' : `: ${err.message}`}` : `${name[0].toUpperCase()}${name.slice(1)} didn’t confirm it’s you, so the lock stays on`);
     }
     showLockButton();
+    showLockBanner();
     bindLockSetting();
   });
   $('#applock-after')?.addEventListener('change', (e) => { saveLockSettings({ ...lockSettings(), after: Number(e.target.value) }); toast('Saved'); });
@@ -2290,6 +2324,7 @@ async function sendQuestion(text) {
 const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, ask: viewAsk, settings: viewSettings };
 
 function route() {
+  showLockBanner();
   const hash = location.hash.replace(/^#\/?/, '');
   const join = hash.match(/^join\/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})$/);
   if (join) {
@@ -2419,7 +2454,11 @@ const lockEl = document.createElement('div');
 lockEl.id = 'applock';
 lockEl.hidden = true;
 document.body.append(lockEl);
-const appLock = { locked: false, hiddenAt: 0, verifying: false };
+const appLock = { locked: false, hiddenAt: 0, verifying: false, canBio: false, phone: /iPhone|Android.+Mobile/.test(navigator.userAgent) };
+biometricsAvailable().then((ok) => {
+  appLock.canBio = ok;
+  showLockBanner();
+});
 
 function showLockButton() { $('#lock-now').hidden = !lockSettings(); }
 

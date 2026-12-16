@@ -687,9 +687,24 @@ async function main() {
       const cdp = await alex.context().newCDPSession(alex);
       await cdp.send('WebAuthn.enable');
       const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-      await alex.goto(`${BASE}#/settings`);
+      await alex.goto(`${BASE}#/home`);
       await alex.reload();
-      await alex.locator('#applock-on').check();
+      // Home recommends it; "Not now" hides it for a week.
+      await alex.locator('#lock-banner').getByText('Sensitive figures').waitFor({ timeout: 10000 });
+      await alex.goto(`${BASE}#/business`);
+      await alex.locator('#lock-banner').waitFor();
+      await shot(alex, 'lock-banner');
+      await alex.locator('[data-lock-later]').click();
+      await alex.locator('#lock-banner').waitFor({ state: 'hidden' });
+      await alex.reload();
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
+      await alex.waitForTimeout(500);
+      assert.equal(await alex.locator('#lock-banner').isVisible(), false);
+      await alex.evaluate(() => localStorage.removeItem('ff:applock-snooze'));
+      await alex.reload();
+      await alex.locator('[data-lock-on]').click();
+      await alex.locator('#lock-banner').waitFor({ state: 'hidden', timeout: 10000 });
+      await alex.goto(`${BASE}#/settings`);
       await alex.locator('#applock-after').waitFor({ timeout: 10000 });
       assert.equal((await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length, 1);
       await alex.locator('#lock-now').waitFor();
@@ -715,6 +730,7 @@ async function main() {
       await alex.locator('#applock-after').waitFor({ state: 'detached', timeout: 10000 });
       await alex.locator('#lock-now').waitFor({ state: 'hidden' });
       assert.equal(await sam.locator('#applock').isVisible(), false);
+      assert.equal(await sam.locator('#lock-banner').isVisible(), false, 'no banner where there is no Face ID');
       await alex.reload();
       await alex.getByRole('heading', { name: 'Settings' }).waitFor();
       assert.equal(await alex.locator('#applock').isVisible(), false);
@@ -761,13 +777,13 @@ async function main() {
       await alex.goto(`${BASE}#/business`);
       await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
       await alex.goto(`${BASE}#/home`);
-      await alex.locator('.nag').getByText('You haven’t downloaded a backup yet.').waitFor();
+      await alex.locator('.backup-nag').getByText('You haven’t downloaded a backup yet.').waitFor();
       await shot(alex, 'backup-nag');
       const [dl] = await Promise.all([alex.waitForEvent('download'), alex.locator('[data-backup]').click()]);
       const backup = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
       assert.ok(backup.records.some((r) => r.provider === 'Aviva'));
       assert.ok(!('owner' in backup.meta));
-      await alex.locator('.nag').waitFor({ state: 'detached' });
+      await alex.locator('.backup-nag').waitFor({ state: 'detached' });
       // The adviser chat history came along; and back to shared sync.
       await alex.goto(`${BASE}#/settings`);
       await alex.locator('[data-move-cloud]').click();
