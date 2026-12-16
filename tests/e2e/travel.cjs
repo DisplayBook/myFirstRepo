@@ -20,6 +20,7 @@ const PLACES = {
   moma: { name: 'Museum of Modern Art', display_name: 'Museum of Modern Art, 11 West 53rd Street, Manhattan, New York, USA', lat: '40.7614', lon: '-73.9776' },
   boston: { name: 'Boston', display_name: 'Boston, Suffolk County, Massachusetts, USA', lat: '42.3601', lon: '-71.0589' },
   heathrow: { name: 'Heathrow Airport', display_name: 'Heathrow Airport, London, England, UK', lat: '51.47', lon: '-0.4543' },
+  'le ridge': { name: 'Le Ridge', display_name: 'Le Ridge, Arc 1950, Bourg-Saint-Maurice, Savoie, France', lat: '45.5712', lon: '6.8301' },
   jfk: { name: 'John F. Kennedy International Airport', display_name: 'John F. Kennedy International Airport, Queens, New York, USA', lat: '40.6413', lon: '-73.7781' },
 };
 
@@ -51,6 +52,7 @@ async function main() {
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
   const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
   let routeCalls = 0;
+  const wxCalls = [];
   const calls = []; // requests to the (mocked) Claude API
 
   try {
@@ -67,6 +69,21 @@ async function main() {
       const coords = new URL(route.request().url()).pathname.split('/').pop().split(';').map((c) => c.split(',').map(Number).reverse());
       const d = km(coords[0], coords[1]) * 1.3; // road km
       route.fulfill({ json: { code: 'Ok', routes: [{ duration: d * 60 + 300, distance: d * 1000, geometry: encode(coords) }] } });
+    });
+    // Open-Meteo forecast: snowy at altitude, otherwise a showery day.
+    await context.route('https://api.open-meteo.com/**', (route) => {
+      const u = new URL(route.request().url());
+      wxCalls.push(u.search);
+      const days = [];
+      for (let d = new Date(`${u.searchParams.get('start_date')}T12:00Z`); d <= new Date(`${u.searchParams.get('end_date')}T12:00Z`); d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
+      const alps = Number(u.searchParams.get('latitude')) > 45 && Number(u.searchParams.get('longitude')) > 6;
+      const fill = (v) => days.map(() => v);
+      const json = {
+        elevation: alps ? 1950 : 12,
+        daily: { time: days, weather_code: fill(alps ? 73 : 61), temperature_2m_max: fill(alps ? -3 : 4), temperature_2m_min: fill(alps ? -9 : -1), precipitation_probability_max: fill(70), snowfall_sum: fill(alps ? 12 : 0), wind_speed_10m_max: fill(15) },
+      };
+      if (u.searchParams.get('hourly') === 'snow_depth') json.hourly = { time: days.map((d) => `${d}T12:00`), snow_depth: days.map((_, i) => 1.2 + i * 0.1) };
+      route.fulfill({ json });
     });
     await context.route('https://tile.openstreetmap.org/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
 
@@ -143,6 +160,26 @@ async function main() {
       await page.getByRole('link', { name: /Day 2/ }).click();
       await page.locator('.daystrip a.sel', { hasText: 'Day 2' }).waitFor();
       assert.equal(await page.locator('.ctx').count(), 0, 'no carried-over chips (Staying at…)');
+    });
+
+    await check('weather: each day on Today shows the forecast where you are staying (regular weather for a city)', async () => {
+      await page.goto(`${BASE}#/today/2026-12-02`);
+      const line = page.locator('#day-2026-12-02 .wx');
+      await line.getByText('🌧️ Rain').waitFor();
+      assert.deepEqual(await line.locator('span').allTextContents(), ['🌧️ Rain', '4° / -1°', '💧 70%']);
+      assert.equal(await page.locator('#day-2026-12-01 .wx').count(), 0, 'no forecast for days already gone');
+      await page.locator('#day-2026-12-05 .wx').waitFor();
+      assert.equal(await page.locator('.wx', { hasText: /deep|new/ }).count(), 0, 'no ski details for a city trip');
+      await page.locator('.wx-note', { hasText: 'Weather from Open-Meteo' }).waitFor();
+      assert.equal(await page.locator('.wx-note', { hasText: 'snow depth' }).count(), 0);
+      const q = new URLSearchParams(wxCalls.at(-1));
+      assert.deepEqual([q.get('latitude'), q.get('longitude'), q.get('start_date'), q.get('end_date'), q.get('hourly')], ['40.75', '-73.99', '2026-12-02', '2026-12-05', null]);
+      // Saved: another visit doesn't fetch again.
+      const before = wxCalls.length;
+      await page.reload();
+      await page.locator('#day-2026-12-03 .wx').waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(wxCalls.length, before, 'served from the saved forecast');
     });
 
     await check('add an activity and a car hire; no drive times are worked out between plans', async () => {
@@ -1271,6 +1308,30 @@ async function main() {
       await page.getByRole('heading', { name: '✅ To do' }).waitFor();
       const who = await page.evaluate(() => [...document.querySelectorAll('#todo-people option')].map((o) => o.value));
       assert.deepEqual(who.sort(), ['Alex', 'Ella', 'Sam'], 'names offered as to-do owners');
+    });
+
+    await check('weather on a ski trip: new snow and snow depth at the resort', async () => {
+      // A few days before: the Ski week is inside the 16-day forecast.
+      await page.clock.setFixedTime(new Date(2026, 11, 17, 9, 0, 0));
+      await page.goto(`${BASE}#/today`);
+      await add('Lodging');
+      await page.getByLabel('Hotel / apartment name').fill('Le Ridge');
+      await pickPlace('Address', 'Le Ridge Les Arcs');
+      await page.getByLabel('Check-in').fill('2026-12-19T16:00');
+      await page.getByLabel('Check-out').fill('2026-12-26T10:00');
+      await save();
+      await page.goto(`${BASE}#/today/2026-12-20`);
+      const line = page.locator('#day-2026-12-20 .wx');
+      await line.getByText('❄️ 12 cm new').waitFor();
+      assert.deepEqual(await line.locator('span').allTextContents(), ['🌨️ Snow', '-3° / -9°', '❄️ 12 cm new', '🏔️ 1.3 m deep']);
+      await page.locator('#day-2026-12-26 .wx', { hasText: '🏔️ 1.9 m deep' }).waitFor();
+      await page.locator('.wx-note', { hasText: 'snow depth is a model estimate at 1,950 m, not the resort\'s snow report' }).waitFor();
+      const q = new URLSearchParams(wxCalls.at(-1));
+      assert.equal(q.get('hourly'), 'snow_depth');
+      assert.equal(q.get('start_date'), '2026-12-19');
+      await shot(page, '35-ski-weather');
+      await page.clock.setFixedTime(new Date(2026, 11, 2, 9, 0, 0));
+      await page.clock.resume();
     });
 
     await check('app lock: Face ID (passkey) to open the app, re-lock after leaving, turn off', async () => {
