@@ -690,17 +690,20 @@ async function main() {
       await alex.goto(`${BASE}#/home`);
       await alex.reload();
       // Home recommends it; "Not now" hides it for a week.
-      await alex.locator('.lock-nag').getByText('This app holds sensitive details').waitFor({ timeout: 10000 });
-      await shot(alex, 'lock-nag');
+      await alex.locator('#lock-banner').getByText('Sensitive figures').waitFor({ timeout: 10000 });
+      await alex.goto(`${BASE}#/business`);
+      await alex.locator('#lock-banner').waitFor();
+      await shot(alex, 'lock-banner');
       await alex.locator('[data-lock-later]').click();
-      await alex.locator('.lock-nag').waitFor({ state: 'detached' });
+      await alex.locator('#lock-banner').waitFor({ state: 'hidden' });
       await alex.reload();
-      await alex.getByText('Hi Alex').waitFor();
-      assert.equal(await alex.locator('.lock-nag').count(), 0);
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor();
+      await alex.waitForTimeout(500);
+      assert.equal(await alex.locator('#lock-banner').isVisible(), false);
       await alex.evaluate(() => localStorage.removeItem('ff:applock-snooze'));
       await alex.reload();
       await alex.locator('[data-lock-on]').click();
-      await alex.locator('.lock-nag').waitFor({ state: 'detached', timeout: 10000 });
+      await alex.locator('#lock-banner').waitFor({ state: 'hidden', timeout: 10000 });
       await alex.goto(`${BASE}#/settings`);
       await alex.locator('#applock-after').waitFor({ timeout: 10000 });
       assert.equal((await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length, 1);
@@ -727,7 +730,7 @@ async function main() {
       await alex.locator('#applock-after').waitFor({ state: 'detached', timeout: 10000 });
       await alex.locator('#lock-now').waitFor({ state: 'hidden' });
       assert.equal(await sam.locator('#applock').isVisible(), false);
-      assert.equal(await sam.locator('.lock-nag').count(), 0, 'no nag where there is no Face ID');
+      assert.equal(await sam.locator('#lock-banner').isVisible(), false, 'no banner where there is no Face ID');
       await alex.reload();
       await alex.getByRole('heading', { name: 'Settings' }).waitFor();
       assert.equal(await alex.locator('#applock').isVisible(), false);

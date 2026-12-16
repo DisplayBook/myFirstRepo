@@ -414,7 +414,6 @@ function viewHome() {
   const done = bucket.filter((b) => b.done).length;
   const hello = getSettings().name ? `Hi ${esc(getSettings().name)}` : 'Overview';
   return `<h1>${hello}</h1>
-  ${lockNag()}
   ${backupNag()}
   <div class="tiles">
     ${tile('Personal net worth', money(ps.netWorth), `Savings ${moneyShort(ps.cash)} · Pensions ${moneyShort(ps.pensions)}`)}
@@ -1860,13 +1859,22 @@ function exportBackup() {
 // On this device only and no recent backup: a reminder on the Home page.
 // No Face ID lock on a device that has it: recommend it on the Home page.
 const LOCK_SNOOZE = 'ff:applock-snooze';
-function lockNag() {
-  if (lockSettings() || !appLock.canBio) return '';
-  const snooze = Number(localStorage.getItem(LOCK_SNOOZE) || 0);
-  if (Date.now() < snooze) return '';
+function showLockBanner() {
+  const el = $('#lock-banner');
+  const show = !!getSettings().household && state.ready && !state.locked && state.member
+    && !lockSettings() && appLock.canBio && Date.now() >= Number(localStorage.getItem(LOCK_SNOOZE) || 0);
+  if (!show) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!el.hidden) return;
   const name = biometricName();
-  return `<section class="card nag lock-nag"><p><b>🔒 Protect your figures with ${esc(name)}.</b> This app holds sensitive details: your pensions, savings, salaries, debts and insurance. Anyone who picks up this ${appLock.phone ? 'phone' : 'device'} while it’s unlocked can open it. Turn on ${esc(name)} so the app asks it’s you first.</p>
-    <div class="actions"><button class="btn primary" data-lock-on>Turn on ${esc(name)}</button><button class="btn" data-lock-later>Not now</button></div></section>`;
+  el.innerHTML = `<p><b>🔒 Sensitive figures: turn on ${esc(name)}.</b> <span>Anyone holding your unlocked ${appLock.phone ? 'phone' : 'device'} could open your pensions, savings and salaries.</span></p>
+    <button class="btn small primary" data-lock-on>Turn on</button><button class="iconbtn" data-lock-later aria-label="Not now" title="Not now">✕</button>`;
+  el.hidden = false;
+  $('[data-lock-on]', el).addEventListener('click', turnOnLock);
+  $('[data-lock-later]', el).addEventListener('click', () => {
+    localStorage.setItem(LOCK_SNOOZE, String(Date.now() + 7 * 864e5));
+    showLockBanner();
+    toast('We’ll remind you in a week. It’s also in Settings › On this device.');
+  });
 }
 
 async function turnOnLock() {
@@ -1878,8 +1886,8 @@ async function turnOnLock() {
     toast(`Could not turn on ${name}${err?.name === 'NotAllowedError' ? ' (cancelled)' : `: ${err.message}`}`);
   }
   showLockButton();
-  route.last = null;
-  route();
+  showLockBanner();
+  if (route.last === 'settings') { route.last = null; route(); }
 }
 
 function backupNag() {
@@ -1922,6 +1930,7 @@ async function bindLockSetting() {
       toast(want ? `Could not turn on ${name}${err?.name === 'NotAllowedError' ? ' (cancelled)' : `: ${err.message}`}` : `${name[0].toUpperCase()}${name.slice(1)} didn’t confirm it’s you, so the lock stays on`);
     }
     showLockButton();
+    showLockBanner();
     bindLockSetting();
   });
   $('#applock-after')?.addEventListener('change', (e) => { saveLockSettings({ ...lockSettings(), after: Number(e.target.value) }); toast('Saved'); });
@@ -2315,6 +2324,7 @@ async function sendQuestion(text) {
 const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, ask: viewAsk, settings: viewSettings };
 
 function route() {
+  showLockBanner();
   const hash = location.hash.replace(/^#\/?/, '');
   const join = hash.match(/^join\/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})$/);
   if (join) {
@@ -2392,12 +2402,6 @@ function bindLocked() {
 }
 
 function bindCommon() {
-  $('[data-lock-on]', main)?.addEventListener('click', turnOnLock);
-  $('[data-lock-later]', main)?.addEventListener('click', () => {
-    localStorage.setItem(LOCK_SNOOZE, String(Date.now() + 7 * 864e5));
-    route.last = null; route();
-    toast('We’ll remind you in a week. It’s also in Settings › On this device.');
-  });
   $('[data-backup]', main)?.addEventListener('click', () => { exportBackup(); route.last = null; route(); toast('Backup downloaded'); });
   main.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => editRecord(b.dataset.add, null, JSON.parse(b.dataset.preset || '{}'))));
   main.querySelectorAll('[data-edit]').forEach((row) => row.addEventListener('click', (e) => {
@@ -2453,7 +2457,7 @@ document.body.append(lockEl);
 const appLock = { locked: false, hiddenAt: 0, verifying: false, canBio: false, phone: /iPhone|Android.+Mobile/.test(navigator.userAgent) };
 biometricsAvailable().then((ok) => {
   appLock.canBio = ok;
-  if (ok && !lockSettings() && state.ready && route.last === 'home' && !sheet.open) { route.last = null; route(); }
+  showLockBanner();
 });
 
 function showLockButton() { $('#lock-now').hidden = !lockSettings(); }
