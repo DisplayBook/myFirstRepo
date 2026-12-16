@@ -73,17 +73,22 @@ async function main() {
     // Open-Meteo forecast: snowy at altitude, otherwise a showery day.
     await context.route('https://api.open-meteo.com/**', (route) => {
       const u = new URL(route.request().url());
-      wxCalls.push(u.search);
+      wxCalls.push(u.pathname + u.search);
+      const lats = u.searchParams.get('latitude').split(',');
+      // Elevation lookup: the top of the slopes is the 43rd point, the valley the 8th.
+      if (u.pathname.endsWith('/elevation')) return route.fulfill({ json: { elevation: lats.map((_, i) => (i === 42 ? 3226 : i === 7 ? 810 : 1900)) } });
       const days = [];
       for (let d = new Date(`${u.searchParams.get('start_date')}T12:00Z`); d <= new Date(`${u.searchParams.get('end_date')}T12:00Z`); d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
-      const alps = Number(u.searchParams.get('latitude')) > 45 && Number(u.searchParams.get('longitude')) > 6;
+      const alps = Number(lats[0]) > 45 && Number(u.searchParams.get('longitude').split(',')[0]) > 6;
       const fill = (v) => days.map(() => v);
       const json = {
         elevation: alps ? 1950 : 12,
         daily: { time: days, weather_code: fill(alps ? 73 : 61), temperature_2m_max: fill(alps ? -3 : 4), temperature_2m_min: fill(alps ? -9 : -1), precipitation_probability_max: fill(70), snowfall_sum: fill(alps ? 12 : 0), wind_speed_10m_max: fill(15) },
       };
-      if (u.searchParams.get('hourly') === 'snow_depth') json.hourly = { time: days.map((d) => `${d}T12:00`), snow_depth: days.map((_, i) => 1.2 + i * 0.1) };
-      route.fulfill({ json });
+      const depth = (m) => ({ ...json, hourly: { time: days.map((d) => `${d}T12:00`), snow_depth: days.map((_, i) => m + i * 0.1) } });
+      if (u.searchParams.get('hourly') !== 'snow_depth') return route.fulfill({ json });
+      // Stay, top and valley in one request.
+      route.fulfill({ json: lats.length === 3 ? [depth(1.2), depth(2.1), depth(0.1)] : depth(1.2) });
     });
     await context.route('https://tile.openstreetmap.org/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
 
@@ -166,14 +171,15 @@ async function main() {
       await page.goto(`${BASE}#/today/2026-12-02`);
       const line = page.locator('#day-2026-12-02 .wx');
       await line.getByText('🌧️ Rain').waitFor();
-      assert.deepEqual(await line.locator('span').allTextContents(), ['🌧️ Rain', '4° / -1°', '💧 70%']);
+      assert.deepEqual(await line.locator('span').allTextContents(), ['📍 Manhattan, New York', '🌧️ Rain', '4° / -1°', '💧 70%'], 'says where the forecast is for');
       assert.equal(await page.locator('#day-2026-12-01 .wx').count(), 0, 'no forecast for days already gone');
       await page.locator('#day-2026-12-05 .wx').waitFor();
       assert.equal(await page.locator('.wx', { hasText: /deep|new/ }).count(), 0, 'no ski details for a city trip');
       await page.locator('.wx-note', { hasText: 'Weather from Open-Meteo' }).waitFor();
       assert.equal(await page.locator('.wx-note', { hasText: 'snow depth' }).count(), 0);
-      const q = new URLSearchParams(wxCalls.at(-1));
+      const q = new URLSearchParams(wxCalls.at(-1).split('?')[1]);
       assert.deepEqual([q.get('latitude'), q.get('longitude'), q.get('start_date'), q.get('end_date'), q.get('hourly')], ['40.75', '-73.99', '2026-12-02', '2026-12-05', null]);
+      assert.equal(wxCalls.filter((c) => c.includes('/elevation')).length, 0, 'no top/valley lookup for a city trip');
       // Saved: another visit doesn't fetch again.
       const before = wxCalls.length;
       await page.reload();
@@ -1320,14 +1326,25 @@ async function main() {
       await page.getByLabel('Check-in').fill('2026-12-19T16:00');
       await page.getByLabel('Check-out').fill('2026-12-26T10:00');
       await save();
+      // The trip's destination names the place.
+      await page.goto(`${BASE}#/plan`);
+      await page.getByRole('button', { name: 'Edit' }).first().click();
+      await page.locator('#plan-basics').getByLabel('Destination').fill('Les Arcs');
+      await page.locator('#plan-basics').getByRole('button', { name: 'Save' }).click();
+      await page.locator('.plan-basics', { hasText: 'Les Arcs' }).waitFor();
       await page.goto(`${BASE}#/today/2026-12-20`);
-      const line = page.locator('#day-2026-12-20 .wx');
-      await line.getByText('❄️ 12 cm new').waitFor();
-      assert.deepEqual(await line.locator('span').allTextContents(), ['🌨️ Snow', '-3° / -9°', '❄️ 12 cm new', '🏔️ 1.3 m deep']);
-      await page.locator('#day-2026-12-26 .wx', { hasText: '🏔️ 1.9 m deep' }).waitFor();
-      await page.locator('.wx-note', { hasText: 'snow depth is a model estimate at 1,950 m, not the resort\'s snow report' }).waitFor();
-      const q = new URLSearchParams(wxCalls.at(-1));
+      const day = page.locator('#day-2026-12-20 .wx');
+      await day.locator('.wx-snow').waitFor();
+      assert.deepEqual(await day.locator('.wx-main span').allTextContents(), ['📍 Les Arcs', '🌨️ Snow', '-3° / -9°']);
+      assert.deepEqual(await day.locator('.wx-snow span').allTextContents(), ['❄️ 12 cm new snow', '⛰️ Top 2.2 m', '🏘️ Valley 20 cm']);
+      await page.locator('#day-2026-12-26 .wx-snow', { hasText: '⛰️ Top 2.8 m' }).waitFor();
+      await page.locator('.wx-note', { hasText: 'top is the highest ground within 5 km of Les Arcs (3,226 m), valley the lowest (810 m)' }).waitFor();
+      const elev = wxCalls.filter((c) => c.includes('/elevation?latitude=45.'));
+      assert.equal(elev.length, 1, 'top and valley looked up once');
+      assert.equal(new URLSearchParams(elev[0].split('?')[1]).get('latitude').split(',').length, 100);
+      const q = new URLSearchParams(wxCalls.at(-1).split('?')[1]);
       assert.equal(q.get('hourly'), 'snow_depth');
+      assert.equal(q.get('latitude').split(',').length, 3, 'stay, top and valley');
       assert.equal(q.get('start_date'), '2026-12-19');
       await shot(page, '35-ski-weather');
       await page.clock.setFixedTime(new Date(2026, 11, 2, 9, 0, 0));

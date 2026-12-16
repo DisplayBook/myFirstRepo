@@ -7,7 +7,7 @@ import {
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
-import { weatherPlaces, cachedWeather, refreshWeather, weatherBits } from './weather.js';
+import { weatherPlaces, cachedWeather, refreshWeather, weatherBits, snowBits, SLOPES_KM } from './weather.js';
 import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, currentPosition, routeRoads } from './geo.js';
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage, safeName } from './files.js';
@@ -562,7 +562,7 @@ function renderToday(arg) {
   const now = localDateTime();
   const nn = shown.includes(today) ? nowAndNext(S.items, now, bufferPct()) : null;
   const ski = isSkiTrip(S.meta, S.items, S.packing);
-  const wxPlaces = weatherPlaces(S.items, shown);
+  const wxPlaces = weatherPlaces(S.items, shown, tripDestination(S.meta, S.items));
   const wx = cachedWeather(wxPlaces);
 
   let banner = '';
@@ -600,11 +600,21 @@ function renderToday(arg) {
 const imperial = () => S.settings.unit === 'mi';
 function wxLine(w, ski) {
   const bits = weatherBits(w, { ski, imperial: imperial() });
-  return bits.length ? `<p class="wx small" ${w.place ? `title="Forecast for ${esc(w.place)}"` : ''}>${bits.map((b) => `<span>${esc(b)}</span>`).join('')}</p>` : '';
+  if (!bits.length) return '';
+  const spans = (list) => list.map((b) => `<span>${esc(b)}</span>`).join('');
+  const snow = ski ? snowBits(w, { imperial: imperial() }) : [];
+  return `<div class="wx small">
+    <p class="wx-main">${w.place ? `<span class="wx-place">📍 ${esc(w.place)}</span>` : ''}${spans(bits)}</p>
+    ${snow.length ? `<p class="wx-snow">${spans(snow)}</p>` : ''}
+  </div>`;
 }
 function wxNote(wx, ski) {
   if (!wx || !Object.keys(wx.days).length) return '';
-  return `<p class="wx-note muted small">Weather from <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>${ski ? ` · snow depth is a model estimate${wx.elevation ? ` at ${wx.elevation.toLocaleString()} m` : ''}, not the resort's snow report` : ''} · updated ${esc(ago(wx.at))}</p>`;
+  const m = (n) => `${n.toLocaleString()} m`;
+  const depth = !ski ? ''
+    : wx.ends ? ` · Snow depth: top is the highest ground within ${SLOPES_KM} km of ${esc(wx.place || 'where you stay')} (${m(wx.ends.top.elevation)}), valley the lowest (${m(wx.ends.valley.elevation)}). Weather-model estimates, not the resort's snow report`
+      : ` · Snow depth is a model estimate${wx.elevation ? ` at ${m(wx.elevation)}` : ''}, not the resort's snow report`;
+  return `<p class="wx-note muted small">Weather from <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>${depth} · updated ${esc(ago(wx.at))}</p>`;
 }
 let wxBusy = false;
 const wxTried = new Map(); // places → last attempt

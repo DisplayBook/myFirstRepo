@@ -717,6 +717,9 @@ details.plan-sec[open] .plan-sec-h .chev { transform: rotate(180deg); }
 body.locked main, body.locked .topbar, body.locked .tabbar, body.locked #fab { visibility: hidden; }
 
 /* Weather on Today */
-.wx { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: -2px 0 10px; color: var(--text); }
+.wx { margin: -2px 0 10px; color: var(--text); }
+.wx p { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+.wx p + p { margin-top: 4px; }
 .wx span { white-space: nowrap; }
+.wx-place { font-weight: 600; }
 .wx-note { text-align: center; margin: 18px 0 0; }

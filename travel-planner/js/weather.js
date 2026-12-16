@@ -1,12 +1,17 @@
 // Weather for each trip day from Open-Meteo (free, no key; forecasts up to 16
 // days ahead). Ski trips also get new snowfall and the modelled snow depth at
-// the place you stay. Pure helpers here; fetching and caching take a fetch
+// the top and in the valley (the highest and lowest ground near where you
+// stay). Pure helpers here; fetching and caching take a fetch
 // function so they can be tested. Data: Open-Meteo.com (CC BY 4.0).
 
 import { addDays, hotelForNight, datePart, hasCoords } from './logic.js';
+import { townOf } from './plan.js';
 
 export const FORECAST_DAYS = 16;
 export const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast';
+export const ELEVATION_URL = 'https://api.open-meteo.com/v1/elevation';
+/** How far around the stay to look for the top and the valley (km). */
+export const SLOPES_KM = 5;
 
 /** WMO weather codes → icon and words. */
 export function wmo(code) {
@@ -34,17 +39,19 @@ function mainStay(items) {
 /**
  * Where to get each day's weather: where you sleep that night, else the night
  * before (the last day), else the main stay, else where you first arrive.
- * Returns { [day]: { lat, lon, name } }.
+ * `destination` (the trip's) names the main stay; other places are named by
+ * their town. Returns { [day]: { lat, lon, name } }.
  */
-export function weatherPlaces(items, days) {
+export function weatherPlaces(items, days, destination = '') {
   const main = mainStay(items);
   const arrival = items.filter((i) => i.to && hasCoords(i.to) && i.start).sort((a, b) => a.start.localeCompare(b.start))[0];
   const fallback = main?.place || arrival?.to || null;
+  const nameOf = (p) => (p === main?.place && destination ? destination : townOf(p.name) || p.name || '');
   const out = {};
   for (const d of days) {
     const h = hotelForNight(items, d) || hotelForNight(items, addDays(d, -1));
     const p = h && hasCoords(h.place) ? h.place : fallback;
-    if (p) out[d] = { lat: Math.round(p.lat * 100) / 100, lon: Math.round(p.lon * 100) / 100, name: p.name || '' };
+    if (p) out[d] = { lat: Math.round(p.lat * 100) / 100, lon: Math.round(p.lon * 100) / 100, name: nameOf(p) };
   }
   return out;
 }
@@ -64,9 +71,42 @@ export function forecastRequests(places, today) {
   return [...groups.values()];
 }
 
-export function forecastUrl({ lat, lon, start, end }, ski) {
+/**
+ * A grid of points (10 × 10, up to SLOPES_KM away) around a place, for the
+ * elevation lookup: the highest is taken as the top, the lowest as the valley.
+ */
+export function slopeGrid(lat, lon, km = SLOPES_KM) {
+  const n = 10;
+  const dLat = km / 111;
+  const dLon = km / (111 * Math.cos(lat * Math.PI / 180));
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      pts.push({ lat: +(lat - dLat + (2 * dLat * i) / (n - 1)).toFixed(4), lon: +(lon - dLon + (2 * dLon * j) / (n - 1)).toFixed(4) });
+    }
+  }
+  return pts;
+}
+export const elevationUrl = (pts) => `${ELEVATION_URL}?latitude=${pts.map((p) => p.lat).join(',')}&longitude=${pts.map((p) => p.lon).join(',')}`;
+
+/** Highest and lowest of the grid: { top, valley } ({ lat, lon, elevation }), or null if it isn't hilly (under 300 m apart). */
+export function slopeEnds(pts, elevations) {
+  let top = null;
+  let valley = null;
+  pts.forEach((p, i) => {
+    const e = num(elevations?.[i]);
+    if (e === null) return;
+    if (!top || e > top.elevation) top = { ...p, elevation: Math.round(e) };
+    if (!valley || e < valley.elevation) valley = { ...p, elevation: Math.round(e) };
+  });
+  return top && top.elevation - valley.elevation >= 300 ? { top, valley } : null;
+}
+
+/** Forecast URL for a place; with `ends`, the top and valley are asked for too (one request, three places). */
+export function forecastUrl({ lat, lon, start, end }, ski, ends = null) {
+  const pts = [{ lat, lon }, ...(ends ? [ends.top, ends.valley] : [])];
   const q = new URLSearchParams({
-    latitude: String(lat), longitude: String(lon), timezone: 'auto', start_date: start, end_date: end,
+    latitude: pts.map((p) => p.lat).join(','), longitude: pts.map((p) => p.lon).join(','), timezone: 'auto', start_date: start, end_date: end,
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,snowfall_sum,wind_speed_10m_max',
   });
   if (ski) q.set('hourly', 'snow_depth');
@@ -75,7 +115,7 @@ export function forecastUrl({ lat, lon, start, end }, ski) {
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-/** Open-Meteo JSON → { elevation, days: { [date]: { code, tmax, tmin, rain, snow, depth, wind } } } (°C, %, cm, km/h). */
+/** Open-Meteo JSON (one place) → { elevation, days: { [date]: { code, tmax, tmin, rain, snow, depth, wind } } } (°C, %, cm, km/h). */
 export function parseForecast(json) {
   const d = json?.daily;
   const days = {};
@@ -113,22 +153,31 @@ export const temp = (c, imperial) => (c === null ? '–' : `${Math.round(imperia
 /** Snow in cm, or inches with imperial units; a metre or more as "1.2 m". */
 export function snowAmount(cm, imperial) {
   if (imperial) return `${Math.round(cm / 2.54)} in`;
-  return cm >= 100 ? `${(cm / 100).toFixed(1).replace(/\.0$/, '')} m` : `${Math.round(cm)} cm`;
+  return cm >= 100 ? `${Math.round(cm / 10) / 10} m` : `${Math.round(cm)} cm`;
 }
 
-/** The bits of a day's weather line, e.g. ["🌨️ Snow", "-3° / -9°", "❄️ 12 cm new", "🏔️ 1.1 m deep"]. */
+/** The bits of a day's weather line, e.g. ["🌨️ Snow", "-3° / -9°", "💧 70%"]. */
 export function weatherBits(w, { ski = false, imperial = false } = {}) {
   if (!w) return [];
   const k = wmo(w.code);
   const bits = [`${k.icon} ${k.label}`.trim(), `${temp(w.tmax, imperial)} / ${temp(w.tmin, imperial)}`];
-  if (ski) {
-    if (w.snow !== null && w.snow >= 1) bits.push(`❄️ ${snowAmount(w.snow, imperial)} new`);
-    if (w.depth !== null) bits.push(`🏔️ ${snowAmount(w.depth, imperial)} deep`);
-  } else {
+  if (!ski) {
     if (w.rain !== null && w.rain >= 20) bits.push(`💧 ${Math.round(w.rain)}%`);
     if (w.snow !== null && w.snow >= 1) bits.push(`❄️ ${snowAmount(w.snow, imperial)}`);
   }
   if (w.wind !== null && w.wind >= 40) bits.push(`💨 ${imperial ? `${Math.round(w.wind / 1.609)} mph` : `${Math.round(w.wind)} km/h`}`);
+  return bits;
+}
+
+/** The snow line on ski trips, e.g. ["❄️ 12 cm new snow", "⛰️ Top 2.1 m", "🏘️ Valley 15 cm"]. */
+export function snowBits(w, { imperial = false } = {}) {
+  if (!w) return [];
+  const bits = [];
+  if (w.snow !== null && w.snow >= 1) bits.push(`❄️ ${snowAmount(w.snow, imperial)} new snow`);
+  if (w.top !== undefined && w.top !== null) {
+    bits.push(`⛰️ Top ${snowAmount(w.top, imperial)}`);
+    if (w.valley !== null && w.valley !== undefined) bits.push(`🏘️ Valley ${w.valley >= 1 ? snowAmount(w.valley, imperial) : 'no snow'}`);
+  } else if (w.depth !== null && w.depth !== undefined) bits.push(`🏔️ ${snowAmount(w.depth, imperial)} deep`);
   return bits;
 }
 
@@ -142,20 +191,21 @@ function writeCache(c) {
   try { localStorage.setItem(CACHE, JSON.stringify(Object.fromEntries(keep))); } catch { /* full: skip */ }
 }
 
-/** Saved forecasts for these places: { days: { [date]: w }, elevation, at, name } merged across places. */
+/** Saved forecasts for these places: { days: { [date]: w }, at, elevation, ends, place } (the first place's elevation and top/valley). */
 export function cachedWeather(places) {
   const c = readCache();
   const days = {};
   let at = 0;
-  const elevations = [];
+  let first = null;
   for (const [d, p] of Object.entries(places)) {
     const e = c[`${p.lat},${p.lon}`];
     if (!e) continue;
     if (e.days?.[d]) days[d] = { ...e.days[d], place: p.name };
     at = Math.max(at, e.at || 0);
-    if (e.elevation !== null && e.elevation !== undefined) elevations.push(e.elevation);
+    if (!first) first = { e, name: p.name };
   }
-  return { days, at, elevation: elevations.length ? Math.round(elevations[0]) : null };
+  const el = first?.e.elevation;
+  return { days, at, elevation: el === null || el === undefined ? null : Math.round(el), ends: first?.e.ends || null, place: first?.name || '' };
 }
 
 /**
@@ -168,11 +218,31 @@ export async function refreshWeather(places, { today, ski, now = Date.now(), fet
   for (const r of forecastRequests(places, today)) {
     const e = c[r.key];
     const covered = e && e.days && Object.keys(places).filter((d) => d >= r.start && d <= r.end).every((d) => e.days[d]);
-    if (e && now - (e.at || 0) < STALE_MS && covered && (!ski || e.ski)) continue;
-    const res = await fetchFn(forecastUrl(r, ski));
+    if (e && now - (e.at || 0) < STALE_MS && covered && (!ski || (e.ski && e.ends !== undefined))) continue;
+    // Ski: find the top and the valley once per place (the ground doesn't move).
+    let ends = e?.ends;
+    if (ski && ends === undefined) {
+      const pts = slopeGrid(r.lat, r.lon);
+      const er = await fetchFn(elevationUrl(pts));
+      if (!er.ok) throw new Error(`Elevation lookup unavailable (${er.status})`);
+      ends = slopeEnds(pts, (await er.json())?.elevation);
+      c[r.key] = { ...(e || { at: 0, days: {} }), ends };
+      writeCache(c); // kept even if the forecast doesn't arrive
+    }
+    const res = await fetchFn(forecastUrl(r, ski, ski ? ends : null));
     if (!res.ok) throw new Error(`Weather forecast unavailable (${res.status})`);
-    const parsed = parseForecast(await res.json());
-    c[r.key] = { at: now, ski, elevation: parsed.elevation, days: { ...(e?.days || {}), ...parsed.days } };
+    const json = await res.json();
+    const all = Array.isArray(json) ? json : [json];
+    const parsed = parseForecast(all[0]);
+    if (ski && ends && all.length >= 3) {
+      const top = parseForecast(all[1]).days;
+      const valley = parseForecast(all[2]).days;
+      for (const [d, w] of Object.entries(parsed.days)) {
+        w.top = top[d]?.depth ?? null;
+        w.valley = valley[d]?.depth ?? null;
+      }
+    }
+    c[r.key] = { at: now, ski, elevation: parsed.elevation, ...(ski ? { ends: ends || null } : {}), days: { ...(e?.days || {}), ...parsed.days } };
     changed = true;
   }
   if (changed) writeCache(c);
