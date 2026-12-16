@@ -514,6 +514,20 @@ async function main() {
       await setHeldBy('joint');
     });
 
+    await check('working after retiring adds earnings to the plan', async () => {
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      const group = alex.locator('[data-group=work]');
+      if (!(await group.evaluate((e) => e.open))) await group.locator('summary').click();
+      const legend = alex.locator('.income-card > .legend span', { hasText: 'Work after retiring' });
+      await group.locator('input[type=range]').first().fill('20000');
+      await group.locator('[data-gsum=work]', { hasText: '£20,000 to' }).waitFor({ state: 'attached' });
+      await legend.waitFor();
+      await alex.locator('.income-card #income-chart svg rect.bar.inc-work').first().waitFor();
+      await group.locator('input[type=range]').first().fill('0');
+      await legend.waitFor({ state: 'detached' });
+    });
+
     await check('Reset goes to standard settings, and back to the saved plan', async () => {
       await alex.goto(`${BASE}#/retire/overview`);
       await alex.locator('#chart svg').waitFor();
@@ -624,8 +638,21 @@ async function main() {
     });
 
     await check('simulations: living abroad (Thailand, Israel) and a UK base with travel', async () => {
+      // A second saved plan, to base a scenario on.
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      await alex.locator('input[data-w^="age:"]').first().fill('58');
+      await alex.locator('[data-plan-new]').click();
+      await alex.locator('[data-plan-form] input').fill('Early');
+      await alex.locator('[data-plan-form] button.primary').click();
+      await alex.locator('select[data-plan-pick] option', { hasText: 'Early' }).waitFor({ state: 'attached' });
       await alex.goto(`${BASE}#/sims`);
       await alex.locator('#sim-chart svg').waitFor();
+      await alex.locator('[name=basePlan]').selectOption({ label: 'Early' });
+      await alex.locator('.sim-base small', { hasText: 'Retiring at Alex 58' }).waitFor();
+      await alex.locator('.sim-tax th', { hasText: 'Early (UK)' }).waitFor();
+      await alex.locator('[name=basePlan]').selectOption({ label: 'Our plan' });
+      await alex.locator('.sim-tax th', { hasText: 'Our plan (UK)' }).waitFor();
       await alex.locator('[name=country]').selectOption('th');
       await alex.locator('.card', { hasText: 'Thailand: visas and how long you can stay' }).getByText(/30 days visa-free/).waitFor();
       await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Frozen').waitFor();
@@ -667,6 +694,10 @@ async function main() {
       await alex.locator('[data-sim-open]', { hasText: /Move to Israel/ }).click();
       await alex.locator('[data-sim-del]').click();
       await alex.locator('[data-sim-open]').waitFor({ state: 'detached' });
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('select[data-plan-pick]').selectOption({ label: 'Early' });
+      await alex.locator('[data-plan-del]').click();
+      await alex.locator('select[data-plan-pick]').waitFor({ state: 'detached' });
     });
 
     await check('encrypt with a passphrase: Firebase holds only scrambled figures', async () => {

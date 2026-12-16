@@ -346,7 +346,7 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .money-mode .seg { margin: 0; }
 
 /* Income in retirement by source. */
-:root { --inc-state: #3b82f6; --inc-db: #93c5fd; --inc-pension: #1e3a8a; --inc-savings: #10b981; --inc-rentals: #e2a72e; --inc-loan: #c4b5fd; --inc-dividends: #7c5cd6; --inc-tax: #ef6b5b; }
+:root { --inc-state: #3b82f6; --inc-db: #93c5fd; --inc-pension: #1e3a8a; --inc-savings: #10b981; --inc-rentals: #e2a72e; --inc-loan: #c4b5fd; --inc-dividends: #7c5cd6; --inc-tax: #ef6b5b; --inc-work: #db2777; }
 @media (prefers-color-scheme: dark) { :root { --inc-pension: #6d8ff0; --inc-db: #b5cdfb; } }
 .sw.inc-state, .chart .bar.inc-state { background: var(--inc-state); fill: var(--inc-state); }
 .sw.inc-db, .chart .bar.inc-db { background: var(--inc-db); fill: var(--inc-db); }
@@ -439,3 +439,6 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .sim-tax td:first-child { white-space: normal; min-width: 9rem; }
 .sim-year tr.total td { border-top: 2px solid var(--line); }
 .sim-co { margin-top: .75rem; } .sim-co small { flex-basis: 100%; padding-left: 1.6rem; }
+.sim-base { max-width: 34rem; margin-bottom: .75rem; }
+.sw.inc-work, .chart .bar.inc-work { background: var(--inc-work); fill: var(--inc-work); }
+.work-person { margin-bottom: .5rem; }

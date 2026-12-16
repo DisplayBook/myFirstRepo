@@ -586,6 +586,10 @@ function planSummaries(w) {
     grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
     company: co,
     lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
+    work: (() => {
+      const on = people().filter((p) => Number(w.workIncome?.[p.id]) > 0);
+      return on.length ? on.map((p) => `${p.name} ${money(w.workIncome[p.id])} to ${w.workUntil?.[p.id]}`).join(', ') : 'no';
+    })(),
     home: !w.homeSale || w.homeSale.mode === 'keep' ? 'keep it' : `${w.homeSale.mode === 'rent' ? 'sell and rent' : 'move somewhere cheaper'} in ${w.homeSale.year}`,
   };
 }
@@ -626,6 +630,9 @@ function fillPlan(w, a, ppl) {
   w.lumpPct ||= {};
   w.lumpAge ||= { ...(a.lumpAge || {}) };
   for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
+  w.workIncome = { ...(w.workIncome || {}) };
+  w.workUntil = { ...(w.workUntil || {}) };
+  for (const p of ppl) if (!w.workUntil[p.id]) w.workUntil[p.id] = Math.min(80, (Number(w.retireAges[p.id]) || 67) + 5);
   const homeNow = state.records.filter((r) => r.kind === 'account' && r.type === 'home' && Number(r.balance) > 0).reduce((t, r) => t + Number(r.balance), 0);
   const y0 = new Date().getFullYear();
   const bothRetiredYr = y0 + Math.max(...ppl.map((p) => Math.ceil((w.retireAges[p.id] ?? 67) - (ageOn(p.dob) ?? 40))));
@@ -650,6 +657,7 @@ function planFrom(a, ppl, retireAge = (p) => Number(p.retireAge) || 67) {
     propertyGrowth: a.propertyGrowth ?? 3,
     homeSale: { ...(a.homeSale || { mode: 'keep' }) },
     spendDecline: a.spendDecline ?? 1.5, spendDeclineFrom: a.spendDeclineFrom ?? 70,
+    workIncome: { ...(a.workIncome || {}) }, workUntil: { ...(a.workUntil || {}) },
     careCost: a.careCost ?? 0, careYears: a.careYears ?? 3,
   };
 }
@@ -736,6 +744,11 @@ function viewRetire() {
         ${slider('careYears', 'For the last … years of the plan', 1, 10, 1, w.careYears, (v) => `${v}`)}
         <small class="muted">A care home in England costs about £60,000–£80,000 a year each. It’s added on top of your spending.</small>
         ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Pensions first usually means less inheritance tax (unused pensions are taxed from April 2027).')}`)}
+      ${group('work', 'Working after retiring', `
+        ${ppl.map((p) => `<div class="work-person"><b class="small">${esc(p.name)}</b>
+          ${slider(`work:${p.id}`, 'Earns a year (before tax, today’s money)', 0, 100000, 1000, Number(w.workIncome[p.id]) || 0, (v) => (v ? money(v) : 'nothing'))}
+          ${slider(`workUntil:${p.id}`, `Until age (retires at ${w.retireAges[p.id]})`, Math.min(80, Number(w.retireAges[p.id]) + 1), 80, 1, Math.max(Number(w.workUntil[p.id]) || 0, Math.min(80, Number(w.retireAges[p.id]) + 1)), (v) => `${v}`)}</div>`).join('')}
+        <small class="muted">Part-time, consulting or other paid work after leaving your main job. It’s taxed as earnings (with National Insurance until State Pension age), covers spending before your pensions and savings, and anything left over goes into savings. Counted once you’ve both retired.</small>`)}
       ${homeRecs.length ? group('home', 'Our home', `
         <div class="seg small-seg" role="radiogroup" aria-label="Our home">
           ${[['keep', 'Keep it'], ['downsize', 'Move somewhere cheaper'], ['rent', 'Sell and rent']].map(([v, l]) => `<label><input type="radio" name="home-mode" value="${v}" ${hsale.mode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
@@ -795,6 +808,7 @@ function viewRetire() {
       <li>Each pension grows at the growth rate minus its fees. Contributions are added monthly until that person retires; ones based on % of salary rise ${a.salaryGrowth}% a year with salary.</li>
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
       <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85; with “Gradually less”, a little less each year after inflation from the age you choose, never below half), plus any care costs you set for the last years of the plan. State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
+      <li>Working after retiring: paid work after leaving your main job (a year before tax, in today’s money, rising with inflation) from the age you retire until the age you set, counted once you’ve both retired. It’s taxed as earnings, with National Insurance (8%, 2% above £50,270) until State Pension age, and pays towards spending before pensions and savings; any left over goes into savings. It stops in a Simulation once you move abroad.</li>
       <li>Bucket-list items with a year are paid that year the same way.</li>
       <li>Tax: the spending amount is what you have to spend after tax. Each year once you have both retired, each person’s income tax is worked out on their State Pension, final-salary pensions, the taxable part of pension withdrawals (normally 75%), their share of rental profit (property rates from April 2027), company dividends and the returns on savings outside ISAs and Premium Bonds (after the £1,000 / £500 personal savings allowance). Enough extra is drawn to pay it. Pension withdrawals are shared between you so your taxable incomes stay as level as your pots allow, using both personal allowances and basic-rate bands. Thresholds stay frozen until April ${RULES.thresholdsFrozenUntil}, then are assumed to rise with inflation. Before you retire, tax on savings returns is taken from savings; salaries are taxed before they reach the plan.</li>
       <li>Tax-free cash: the % you choose of each person’s pensions is taken at the age you choose (by default when they retire, or at ${a.accessAge || 57} if later; never before 55, or 57 from April 2028, even if you’re still working), capped at ${money(RULES.lumpSumAllowance)}. It goes into savings, pays off whole debts (highest interest rate first, the rest into savings), or is spent. Later pension withdrawals then carry only what’s left of the 25% tax-free part.</li>
@@ -810,7 +824,7 @@ function viewRetire() {
 function whatIfAssumptions(w = state.whatIf) {
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil };
 }
 
 // The top of the "Take from the company" slider: what "all" takes in the first year
@@ -952,6 +966,7 @@ function renderRetireResults() {
 
 // Where your income comes from each year once you've both retired.
 const INCOME_SOURCES = [
+  ['work', 'Work after retiring', 'inc-work'],
   ['state', 'State Pensions', 'inc-state'],
   ['db', 'Final salary pensions', 'inc-db'],
   ['pension', 'Pension withdrawals', 'inc-pension'],
@@ -1584,6 +1599,8 @@ function bindRetire() {
     }
     else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else if (k.startsWith('lumpAge:')) state.whatIf.lumpAge[k.slice(8)] = v;
+    else if (k.startsWith('work:')) state.whatIf.workIncome[k.slice(5)] = v;
+    else if (k.startsWith('workUntil:')) state.whatIf.workUntil[k.slice(10)] = v;
     else if (k === 'companyDraw') state.whatIf.companyDraw = v;
     else if (k === 'homeYear') {
       state.whatIf.homeSale.year = v;
@@ -1597,7 +1614,7 @@ function bindRetire() {
     main.querySelectorAll('[data-gsum]').forEach((el) => { el.textContent = gs[el.dataset.gsum]; });
     const dn = main.querySelector('[data-decline-note]');
     if (dn && (k === 'spendDecline' || k === 'spendDeclineFrom')) dn.textContent = declineNote(state.whatIf);
-    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k.startsWith('work:') ? (v ? money(v) : 'nothing') : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
@@ -1697,7 +1714,7 @@ async function saveOurPlan(w, msg) {
   {
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil },
     });
     toast(msg || (w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan'));
   }
@@ -2326,7 +2343,17 @@ async function sendQuestion(text) {
 const STYLES = [['modest', 'Modest'], ['comfortable', 'Comfortable'], ['generous', 'Generous']];
 const savedSims = () => (Array.isArray(state.meta.sims) ? state.meta.sims : []);
 // The household's planned retirement year (both retired), for a sensible move year.
-const planRetireYear = () => bothRetiredYear() || new Date().getFullYear() + 1;
+// The saved plan a scenario starts from: one of your named plans, or "our plan" (null).
+const simBase = (sim) => (sim?.basePlan && savedPlans().some((p) => p.id === sim.basePlan) ? sim.basePlan : null);
+const basePlanName = (id) => (id ? savedPlans().find((p) => p.id === id)?.name || 'Our plan' : 'Our plan');
+// The year you've both retired on that plan.
+const planRetireYear = (id = null) => {
+  const ppl = people();
+  if (!ppl.length) return new Date().getFullYear() + 1;
+  const w = planOf(id);
+  const y0 = new Date().getFullYear();
+  return Math.max(...ppl.map((p) => y0 + Math.max(0, Math.ceil((Number(w.retireAges?.[p.id] ?? p.retireAge) || 67) - (ageOn(p.dob) ?? 40)))));
+};
 function newSim(kind = 'abroad', country = 'pt') {
   return kind === 'travel'
     ? { kind, name: '', style: 'comfortable', trips: [{ country: 'es', months: 2 }, { country: 'th', months: 1 }], savePct: 25, until: 80 }
@@ -2336,18 +2363,18 @@ const simDraft = () => state.sim || (state.sim = newSim());
 
 /** The saved plan, changed by a simulation. */
 function simAssumptions(sim) {
-  const a = { ...whatIfAssumptions(planOf(null)) };
+  const a = { ...whatIfAssumptions(planOf(simBase(sim))) };
   if (sim.kind === 'travel') {
     const ukMonthly = num0(a.targetIncome) / 12;
     const oldest = Math.max(...people().map((p) => ageOn(p.dob) ?? 60));
-    const c = travelCost({ trips: sim.trips, style: sim.style, ukMonthly, savePct: num0(sim.savePct), age: oldest + Math.max(0, planRetireYear() - new Date().getFullYear()) });
+    const c = travelCost({ trips: sim.trips, style: sim.style, ukMonthly, savePct: num0(sim.savePct), age: oldest + Math.max(0, planRetireYear(simBase(sim)) - new Date().getFullYear()) });
     a.travel = { amount: c.total, until: num0(sim.until) || 80 };
     return { a, cost: c };
   }
   const c = countryOf(sim.country);
   const monthly = num0(sim.monthly) || c.cost[sim.style] || c.cost.comfortable;
   a.abroad = {
-    country: c, from: num0(sim.from) || planRetireYear(), spend: monthly * 12, regime: sim.regime || 'none',
+    country: c, from: num0(sim.from) || planRetireYear(simBase(sim)), spend: monthly * 12, regime: sim.regime || 'none',
     status: sim.status || {}, remit: Math.min(100, Math.max(0, num0(sim.remit ?? 100))) / 100, fxShift: num0(sim.fxShift) / 100,
     letRent: sim.home === 'let' ? num0(sim.letRent) : 0, coWindow: !!sim.coWindow,
   };
@@ -2384,14 +2411,14 @@ function viewSims() {
   const sim = simDraft();
   const list = savedSims();
   return `<div class="page-head"><h1>Simulations</h1></div>
-  <p class="muted">Try a different retirement on your real figures: living abroad, or keeping a base in the UK and travelling for part of the year. Each one starts from your saved plan (retirement ages, pensions, the company, spending pattern).</p>
+  <p class="muted">Try a different retirement on your real figures: living abroad, or keeping a base in the UK and travelling for part of the year. Each one starts from a saved plan (retirement ages, pensions, the company, spending pattern): our plan, or another you pick under “Based on”. Nothing here changes your plans.</p>
   ${list.length ? `<section class="card"><h2>Saved scenarios</h2><div class="chips">${list.map((x) => `<button class="chip ${state.sim?.id === x.id ? 'on' : ''}" data-sim-open="${esc(x.id)}">${x.kind === 'travel' ? '✈️' : esc(countryOf(x.country)?.flag || '🌍')} ${esc(simTitle(x))}</button>`).join('')}</div>${simCompare()}</section>` : ''}
   <section class="card sim-edit">
     <div class="seg" role="tablist" aria-label="Kind of scenario">
       <button role="tab" data-sim-kind="abroad" aria-selected="${sim.kind === 'abroad'}">🌍 Live abroad</button>
       <button role="tab" data-sim-kind="travel" aria-selected="${sim.kind === 'travel'}">✈️ UK base + travel</button>
     </div>
-    <form id="sim-form" class="form">${sim.kind === 'travel' ? simTravelFields(sim) : simAbroadFields(sim)}</form>
+    <form id="sim-form" class="form">${simBaseField(sim)}${sim.kind === 'travel' ? simTravelFields(sim) : simAbroadFields(sim)}</form>
     <div class="actions">
       <button class="btn primary" data-sim-save>${sim.id ? 'Save changes' : 'Save scenario'}</button>
       ${sim.id ? '<button class="btn" data-sim-copy>Save as new</button><button class="btn danger" data-sim-del>Delete</button>' : ''}
@@ -2402,13 +2429,26 @@ function viewSims() {
   <div id="sim-results"></div>`;
 }
 
+function simBaseField(sim) {
+  const plans = savedPlans();
+  if (!plans.length) return '';
+  const id = simBase(sim) || '';
+  const w = planOf(id || null);
+  const ppl = people();
+  const lost = sim.basePlan && !id;
+  return `<label class="field sim-base"><span>Based on</span><select name="basePlan">
+      <option value="" ${id ? '' : 'selected'}>Our plan</option>
+      ${plans.map((p) => `<option value="${esc(p.id)}" ${p.id === id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+    </select><small>${lost ? 'The plan this scenario used was deleted: it now uses our plan. ' : ''}Retiring at ${ppl.map((p) => `${esc(p.name)} ${w.retireAges?.[p.id] ?? p.retireAge}`).join(', ')} · ${money(w.targetIncome)} a year in the UK. The scenario changes where you live and spend; everything else comes from this plan.</small></label>`;
+}
+
 function simAbroadFields(sim) {
   const c = countryOf(sim.country) || COUNTRIES[0];
   const ppl = people();
   const y0 = new Date().getFullYear();
   return `<div class="grid2">
     <label class="field"><span>Country</span><select name="country">${COUNTRIES.map((x) => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${x.flag} ${esc(x.name)}</option>`).join('')}</select><small>${esc(c.places)}</small></label>
-    <label class="field"><span>Move in</span><input name="from" type="number" min="${y0}" max="${y0 + 40}" value="${esc(sim.from)}"><small>Your plan has you both retired in ${planRetireYear()}.</small></label>
+    <label class="field"><span>Move in</span><input name="from" type="number" min="${y0}" max="${y0 + 40}" value="${esc(sim.from)}"><small>${esc(basePlanName(simBase(sim)))} has you both retired in ${planRetireYear(simBase(sim))}.</small></label>
     <label class="field"><span>How you’d live</span><select name="style">${STYLES.map(([v, t]) => `<option value="${v}" ${sim.style === v ? 'selected' : ''}>${t} · ${money(c.cost[v])}/mo</option>`).join('')}</select><small>For the two of you, today’s money: rent, food, transport, going out. Health insurance and flights home are added separately.</small></label>
     <label class="field"><span>Or your own monthly figure (£)</span><input name="monthly" type="number" step="50" min="0" value="${esc(sim.monthly)}" placeholder="${c.cost[sim.style]}"></label>
     <label class="field"><span>Your UK home</span><select name="home">
@@ -2443,11 +2483,13 @@ function simTravelFields(sim) {
 function simCompare() {
   const list = savedSims();
   if (!list.length) return '';
-  const ukA = whatIfAssumptions(planOf(null));
-  const rows = [{ name: 'Our plan (UK)', f: simFigures(project(people(), state.records, ukA)) }];
+  // A UK row for each plan the scenarios start from (our plan always).
+  const bases = [null, ...new Set(list.map(simBase).filter(Boolean))];
+  const rows = bases.map((id) => ({ name: `${basePlanName(id)} (UK)`, f: simFigures(project(people(), state.records, whatIfAssumptions(planOf(id)))) }));
   for (const x of list) {
     const r = simAssumptions(x);
-    rows.push({ name: `${x.kind === 'travel' ? '✈️' : countryOf(x.country)?.flag || ''} ${simTitle(x)}`, f: simFigures(project(people(), state.records, r.a), r.a.abroad?.from), id: x.id });
+    const on = simBase(x) ? ` · on ${basePlanName(simBase(x))}` : '';
+    rows.push({ name: `${x.kind === 'travel' ? '✈️' : countryOf(x.country)?.flag || ''} ${simTitle(x)}${on}`, f: simFigures(project(people(), state.records, r.a), r.a.abroad?.from), id: x.id });
   }
   return `<div class="tscroll"><table class="tbl compare-tbl sim-compare"><thead><tr><th></th><th>Lasts?</th><th>Spending a year</th><th>Tax a year</th><th>At the end</th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.f.lasts ? '<span class="good">✓</span>' : `<span class="warn">Short from ${r.f.ranOut}</span>`}</td><td>${money(r.f.spendReal)}</td><td>${money(r.f.taxReal)}</td><td>${money(r.f.endReal)}</td></tr>`).join('')}
@@ -2461,7 +2503,8 @@ function renderSimResults() {
   if (!people().length) { host.innerHTML = `<section class="card">${empty('Add the two of you in Settings first.')}</section>`; return; }
   const r = simAssumptions(sim);
   const proj = project(people(), state.records, r.a);
-  const uk = project(people(), state.records, whatIfAssumptions(planOf(null)));
+  const uk = project(people(), state.records, whatIfAssumptions(planOf(simBase(sim))));
+  const ukName = `${basePlanName(simBase(sim))} (UK)`;
   const f = simFigures(proj, r.a.abroad?.from);
   const fu = simFigures(uk, r.a.abroad?.from);
   const s = proj.summary;
@@ -2503,8 +2546,8 @@ function renderSimResults() {
       return pct > 0 && yr >= r.a.abroad.from;
     });
     tiles = `${tile('Will it last?', verdict, f.lasts ? `with ${money(f.endReal)} left at the end (UK: ${money(fu.endReal)})` : `covers about ${Math.round((s.shortfall?.cover || 0) * 100)}% from then`)}
-      ${tile(`Living in ${esc(c.name)}`, `${money(r.monthly)}<small>/month</small>`, `+ health insurance and flights home: ${money(f.spendReal - r.monthly * 12 * (1 + num0(sim.fxShift) / 100) * (proj.years.find((y) => y.year === f.year)?.phase || 1))} a year in ${f.year} · UK plan ${money(fu.spendReal)} a year`)}
-      ${tile(`Income tax (${f.year})`, money(f.taxReal), `UK ${money(f.ukTaxReal)} + ${esc(c.name)} ${money(f.localTaxReal)} · UK plan ${money(fu.taxReal)}`)}
+      ${tile(`Living in ${esc(c.name)}`, `${money(r.monthly)}<small>/month</small>`, `+ health insurance and flights home: ${money(f.spendReal - r.monthly * 12 * (1 + num0(sim.fxShift) / 100) * (proj.years.find((y) => y.year === f.year)?.phase || 1))} a year in ${f.year} · ${esc(ukName)} ${money(fu.spendReal)} a year`)}
+      ${tile(`Income tax (${f.year})`, money(f.taxReal), `UK ${money(f.ukTaxReal)} + ${esc(c.name)} ${money(f.localTaxReal)} · ${esc(ukName)} ${money(fu.taxReal)}`)}
       ${tile('UK State Pension', c.frozen ? '<span class="warn">Frozen</span>' : '<span class="good">Rises each year</span>', c.frozen ? `stays at the amount when you leave: ${money(ab.statePensionLost || 0)} less over the plan` : 'uprated as in the UK')}`;
     const tips = [...c.tips];
     const co = s.company || {};
@@ -2528,7 +2571,7 @@ function renderSimResults() {
         <ul class="sim-visas">${c.visas.map((v) => `<li><b>${esc(v.name)}</b> <span class="muted">(${esc(v.who)})</span><br>${esc(v.need)}<br><span class="muted">Stay: ${esc(v.stay)}</span></li>`).join('')}</ul>
       </section>
       <section class="card"><h2>Tax</h2><p>${esc(c.taxNote)}</p>
-        <div class="tscroll"><table class="tbl sim-tax"><thead><tr><th></th><th>UK plan</th><th>${esc(c.name)}</th></tr></thead><tbody>
+        <div class="tscroll"><table class="tbl sim-tax"><thead><tr><th></th><th>${esc(ukName)}</th><th>${esc(c.name)}</th></tr></thead><tbody>
           <tr><td>Spending a year (${f.year})</td><td>${money(fu.spendReal)}</td><td>${money(f.spendReal)}</td></tr>
           <tr><td>Income tax a year (${f.year})</td><td>${money(fu.taxReal)}</td><td>${money(f.taxReal)}<br><span class="muted small">(UK ${money(f.ukTaxReal)}, ${esc(c.name)} ${money(f.localTaxReal)})</span></td></tr>
           <tr><td>Income tax over the whole plan</td><td>${money(fu.lifetimeTax)}</td><td>${money(f.lifetimeTax)}</td></tr>
@@ -2537,7 +2580,7 @@ function renderSimResults() {
         </tbody></table></div>
         <p class="muted small">Today’s money. Tax rules from ${esc(CHECKED)}, assumed to rise with inflation; the app applies the general rule of the UK’s tax treaty with ${esc(c.name)}.</p>
       </section>
-      ${companyCard(sim, r, proj, uk, c)}
+      ${companyCard(sim, r, proj, uk, c, ukName)}
       <section class="card"><h2>Ways to pay less tax, and things to know</h2><ul class="sim-tips">${tips.map((t) => `<li>${t}</li>`).join('')}</ul>
         ${c.risks?.length ? `<p class="muted small">Also: ${c.risks.map(esc).join(' ')}</p>` : ''}</section>`;
   }
@@ -2562,13 +2605,13 @@ function renderSimResults() {
 
 // Money from the company: the UK plan, this scenario and, where dividends are taxed at
 // 10% or less for some years, the same scenario taking more out in those years.
-function companyCard(sim, r, proj, uk, c) {
+function companyCard(sim, r, proj, uk, c, ukName) {
   if (!hasCompany()) return '';
   const ab = proj.summary.abroad || {};
   const other = ab.lowTaxYears > 0 ? project(people(), state.records, { ...r.a, abroad: { ...r.a.abroad, coWindow: !sim.coWindow } }) : null;
   const [plain, win] = sim.coWindow ? [other, proj] : [proj, other];
   const end = (p) => { const y = p.years[p.years.length - 1]; return y.total / y.deflate; };
-  const cols = [['UK plan', uk], [c.name, plain], ...(win ? [['Taking more in the low-tax years', win]] : [])].filter((x) => x[1]);
+  const cols = [[ukName, uk], [c.name, plain], ...(win ? [['Taking more in the low-tax years', win]] : [])].filter((x) => x[1]);
   const row = (label, f) => `<tr><td>${label}</td>${cols.map(([, p]) => `<td>${money(f(p))}</td>`).join('')}</tr>`;
   // Cash left in the company is only yours after the tax to take it out: the new
   // country's dividend tax at the end of the plan (a rough rate on £100,000).
@@ -2591,7 +2634,7 @@ function companyCard(sim, r, proj, uk, c) {
       ${row('Income tax over the whole plan', (p) => p.summary.lifetimeTax)}
     </tbody></table></div>
     ${win ? `<p>${gain > 500 ? `Taking the cash out in ${ab.lowTaxFrom}–${ab.lowTaxFrom + ab.lowTaxYears - 1} leaves you about <b>${money(gain)} better off</b> at the end: more in your own savings, less left in the company${rate > 0.005 ? `, which ${esc(c.name)} would tax at about ${Math.round(rate * 100)}% to take out` : ''}.` : gain < -500 ? `Taking more out in the low-tax years leaves you about ${money(-gain)} worse off at the end: it doesn’t pay for you.` : 'Taking more out in the low-tax years makes little difference for you.'} ${sim.coWindow ? 'This scenario does it.' : 'Tick “Take the company’s cash out during the low-tax years” above to use it.'}</p>` : ''}
-    <p class="muted small">Today’s money. Tax on the dividends is the extra tax they add each year (UK in the UK plan, ${esc(c.name)} once you’ve moved). Money left in the company counts towards your estate.</p>
+    <p class="muted small">Today’s money. Tax on the dividends is the extra tax they add each year (UK in ${esc(ukName)}, ${esc(c.name)} once you’ve moved). Money left in the company counts towards your estate.</p>
   </section>`;
 }
 
@@ -2604,15 +2647,18 @@ function bindSims() {
     const el = e.target;
     if (!el.name) return;
     const v = el.value;
+    const before = simBase(sim);
     const m = el.name.match(/^trip-(country|months)-(\d+)$/);
     if (m) sim.trips[Number(m[2])][m[1]] = m[1] === 'months' ? Number(v) : v;
     else if (el.name.startsWith('status-')) sim.status = { ...(sim.status || {}), [el.name.slice(7)]: v };
     else if (el.type === 'checkbox') sim[el.name] = el.checked;
     else sim[el.name] = ['from', 'fxShift', 'remit', 'savePct', 'until', 'letRent'].includes(el.name) ? Number(v) : v;
+    // A plan with other retirement ages: the move follows it if it was set to retirement.
+    if (el.name === 'basePlan' && before !== simBase(sim) && sim.kind === 'abroad' && num0(sim.from) === planRetireYear(before)) sim.from = planRetireYear(simBase(sim));
     const out = form.querySelector(`[data-out="${el.name}"]`);
     if (out) out.textContent = el.name === 'fxShift' ? (sim.fxShift > 0 ? `${sim.fxShift}% weaker` : sim.fxShift < 0 ? `${-sim.fxShift}% stronger` : 'as now') : `${v}%`;
     // A new country or home choice changes the fields shown.
-    if (['country', 'home', 'regime', 'style'].includes(el.name) && e.type === 'change') {
+    if (['country', 'home', 'regime', 'style', 'basePlan'].includes(el.name) && e.type === 'change') {
       if (el.name === 'country') { sim.regime = 'none'; sim.monthly = ''; }
       redraw();
       return;
@@ -2625,7 +2671,9 @@ function bindSims() {
   form.addEventListener('submit', (e) => e.preventDefault());
   main.querySelectorAll('[data-sim-kind]').forEach((b) => b.addEventListener('click', () => {
     if (sim.kind === b.dataset.simKind) return;
-    state.sim = newSim(b.dataset.simKind);
+    const basePlan = simBase(sim) || '';
+    state.sim = { ...newSim(b.dataset.simKind), basePlan };
+    if (state.sim.from) state.sim.from = planRetireYear(basePlan || null);
     redraw();
   }));
   $('[data-trip-add]', main)?.addEventListener('click', () => { sim.trips.push({ country: 'pt', months: 1 }); redraw(); });
@@ -2659,7 +2707,8 @@ function bindSims() {
     const what = sim.kind === 'travel'
       ? `We're thinking of keeping our UK home and travelling: ${sim.trips.map((x) => `${countryOf(x.country)?.name} for ${x.months} months`).join(', ')} each year (${sim.style}), until the older of us is ${sim.until}. The app estimates this costs ${money(r.cost.total)} a year extra and the money ${f.lasts ? 'lasts' : `runs short from ${f.ranOut}`}.`
       : `We're thinking of moving to ${r.country.name} in ${r.a.abroad.from} (${sim.style}, about ${money(r.monthly)} a month; UK home: ${sim.home}${r.country.statuses ? `; status: ${people().map((p) => `${p.name} ${sim.status?.[p.id] || 'none'}`).join(', ')}` : ''}${sim.regime && sim.regime !== 'none' ? `; regime: ${sim.regime}` : ''}). The app estimates income tax of ${money(f.taxReal)} a year there (UK ${money(f.ukTaxReal)}, ${r.country.name} ${money(f.localTaxReal)}) and the money ${f.lasts ? 'lasts' : `runs short from ${f.ranOut}`}.`;
-    chat.draft = `${what} Is this a good idea for us, how should we arrange our pensions, company and savings to pay the least tax, and what should we check first (visas, healthcare, the latest tax rules)?`;
+    const on = simBase(sim) ? ` This starts from our saved plan "${basePlanName(simBase(sim))}".` : '';
+    chat.draft = `${what}${on} Is this a good idea for us, how should we arrange our pensions, company and savings to pay the least tax, and what should we check first (visas, healthcare, the latest tax rules)?`;
     location.hash = '#/ask';
   });
   renderSimResults();
