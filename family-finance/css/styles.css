@@ -438,3 +438,4 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .sim-compare td:first-child { white-space: normal; min-width: 10rem; }
 .sim-tax td:first-child { white-space: normal; min-width: 9rem; }
 .sim-year tr.total td { border-top: 2px solid var(--line); }
+.sim-co { margin-top: .75rem; } .sim-co small { flex-basis: 100%; padding-left: 1.6rem; }

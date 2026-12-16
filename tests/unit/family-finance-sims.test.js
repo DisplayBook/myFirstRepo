@@ -104,3 +104,30 @@ test('UK base and travel: the extra cost, and the residence and Schengen checks'
   near(year(p, 2030).travel, 20000 * 1.025 ** 4, 1);
   assert.equal(year(p, 2047).travel, 0);
 });
+
+test('the company abroad: dividends, their tax, and emptying it in the tax-free years', async () => {
+  const { businessFlows } = await import('../../family-finance/js/advice.js');
+  const recsCo = [...recs, { kind: 'property', id: 'c', value: 600000, rent: 3000, heldBy: 'company' }];
+  const business = businessFlows(people, recsCo);
+  const b = { ...base, business, companyMode: 'needed' };
+  const uk = project(people, recsCo, b, NOW);
+  assert.ok(uk.summary.company.dividendsReal > 0, 'the UK plan takes dividends');
+  assert.ok(uk.summary.company.dividendTaxReal > 0, 'and pays UK dividend tax');
+  // Israel, both returning after 10+ years: dividends are tax-free there for 10 years.
+  const il = { country: countryOf('il'), from: 2028, spend: 30000, status: { a: 'veteran', b: 'veteran' } };
+  const plain = project(people, recsCo, { ...b, abroad: il }, NOW);
+  assert.equal(plain.summary.abroad.lowTaxFrom, 2028);
+  const win = project(people, recsCo, { ...b, abroad: { ...il, coWindow: true } }, NOW);
+  assert.equal(win.summary.abroad.windowYears, 10);
+  // More comes out of the company, with no more tax on it, and less is left in it.
+  assert.ok(win.summary.company.dividendsReal > plain.summary.company.dividendsReal + 50000);
+  assert.ok(win.summary.company.dividendTaxReal <= plain.summary.company.dividendTaxReal + 1);
+  assert.ok(win.summary.company.keptAtEndReal < plain.summary.company.keptAtEndReal);
+  assert.equal(year(plain, 2030).tax, 0, 'no Israeli tax on foreign income, no UK tax on dividends');
+  // By the end of the tax-free years the company's cash has all come out.
+  near(year(win, 2037).companyKept, 0, 1);
+  // A country with no low-tax years (Portugal): the option changes nothing.
+  const pt = project(people, recsCo, { ...b, abroad: { country: countryOf('pt'), from: 2028, spend: 30000, coWindow: true } }, NOW);
+  assert.equal(pt.summary.abroad.lowTaxFrom, null);
+  assert.equal(pt.summary.abroad.windowYears, 0);
+});

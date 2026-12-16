@@ -2349,7 +2349,7 @@ function simAssumptions(sim) {
   a.abroad = {
     country: c, from: num0(sim.from) || planRetireYear(), spend: monthly * 12, regime: sim.regime || 'none',
     status: sim.status || {}, remit: Math.min(100, Math.max(0, num0(sim.remit ?? 100))) / 100, fxShift: num0(sim.fxShift) / 100,
-    letRent: sim.home === 'let' ? num0(sim.letRent) : 0,
+    letRent: sim.home === 'let' ? num0(sim.letRent) : 0, coWindow: !!sim.coWindow,
   };
   if (sim.home === 'sell') a.homeSale = { mode: 'rent', year: a.abroad.from, rent: 0 };
   else if (a.homeSale && num0(a.homeSale.year) >= a.abroad.from) a.homeSale = null;
@@ -2422,8 +2422,10 @@ function simAbroadFields(sim) {
     ${c.id === 'th' && sim.regime !== 'ltr' ? `<label class="field"><span>Income you bring into Thailand: <b data-out="remit">${num0(sim.remit ?? 100)}%</b></span><input name="remit" type="range" min="0" max="100" step="10" value="${esc(sim.remit ?? 100)}"><small>Thailand taxes only what you bring in. Living on savings made before you moved isn’t taxed.</small></label>` : ''}
   </div>
   ${c.statuses ? `<fieldset class="sim-status"><legend>Your status in Israel</legend>${ppl.map((p) => `<label class="field"><span>${esc(p.name)}</span><select name="status-${esc(p.id)}">${c.statuses.map((st) => `<option value="${st.id}" ${(sim.status?.[p.id] || 'none') === st.id ? 'selected' : ''}>${esc(st.label)}</option>`).join('')}</select></label>`).join('')}
-    <small>Returning citizens: count the years you lived outside Israel without being an Israeli tax resident.</small></fieldset>` : ''}`;
+    <small>Returning citizens: count the years you lived outside Israel without being an Israeli tax resident.</small></fieldset>` : ''}
+  ${hasCompany() ? `<label class="check sim-co"><input type="checkbox" name="coWindow" ${sim.coWindow ? 'checked' : ''}> Take the company’s cash out during the low-tax years in ${esc(c.name)}<small class="muted">Spread over those years (what you don’t spend goes into savings); after them, back to your plan’s choice. Only where dividends are taxed at 10% or less there.</small></label>` : ''}`;
 }
+const hasCompany = () => state.records.some((r) => r.kind === 'property' && r.heldBy === 'company');
 
 function simTravelFields(sim) {
   return `<div class="trips">${sim.trips.map((t, i) => `<div class="trip">
@@ -2505,6 +2507,17 @@ function renderSimResults() {
       ${tile(`Income tax (${f.year})`, money(f.taxReal), `UK ${money(f.ukTaxReal)} + ${esc(c.name)} ${money(f.localTaxReal)} · UK plan ${money(fu.taxReal)}`)}
       ${tile('UK State Pension', c.frozen ? '<span class="warn">Frozen</span>' : '<span class="good">Rises each year</span>', c.frozen ? `stays at the amount when you leave: ${money(ab.statePensionLost || 0)} less over the plan` : 'uprated as in the UK')}`;
     const tips = [...c.tips];
+    const co = s.company || {};
+    if (hasCompany()) {
+      if (ab.lowTaxYears > 0) {
+        tips.unshift(sim.coWindow
+          ? `You’re taking the company’s cash out in ${ab.lowTaxYears} low-tax year${ab.lowTaxYears === 1 ? '' : 's'} (${ab.lowTaxFrom}–${ab.lowTaxFrom + ab.lowTaxYears - 1}). Stay non-UK resident for more than 5 full tax years: if you come back sooner, the UK taxes dividends paid from profits made before you left.`
+          : `Dividends from your company are taxed at 10% or less in ${esc(c.name)} for ${ab.lowTaxYears} year${ab.lowTaxYears === 1 ? '' : 's'} (${ab.lowTaxFrom}–${ab.lowTaxFrom + ab.lowTaxYears - 1}). Taking more out then, and keeping what you don’t spend in savings, can avoid tax later: see <b>Money from the company</b> below.`);
+      } else if (co.dividendsReal > 0) {
+        tips.push(`Dividends from your company are taxed in ${esc(c.name)} (the UK doesn’t tax them once you’re non-resident). Take a large dividend in the tax year before you leave only if it’s cheaper under UK rates.`);
+      }
+      tips.push('Your company stays a UK company paying UK corporation tax only if it’s run from the UK: if its decisions are made abroad, that country can treat it as resident there. A UK-based director or manager helps.');
+    }
     if (lumpLater) tips.unshift(`Your plan takes tax-free cash <b>after</b> you move: ${esc(c.name)} would tax it. Take it before you go (Retirement › plan › Tax-free cash).`);
     if (sim.home === 'keep') tips.push('An empty UK home still costs council tax, insurance and upkeep; letting it out or selling would add to your money.');
     tips.push('Tell HMRC you’re leaving (form P85) and claim treaty relief so UK tax stops on pensions the new country taxes (form DT-Individual, for an NT tax code).');
@@ -2524,6 +2537,7 @@ function renderSimResults() {
         </tbody></table></div>
         <p class="muted small">Today’s money. Tax rules from ${esc(CHECKED)}, assumed to rise with inflation; the app applies the general rule of the UK’s tax treaty with ${esc(c.name)}.</p>
       </section>
+      ${companyCard(sim, r, proj, uk, c)}
       <section class="card"><h2>Ways to pay less tax, and things to know</h2><ul class="sim-tips">${tips.map((t) => `<li>${t}</li>`).join('')}</ul>
         ${c.risks?.length ? `<p class="muted small">Also: ${c.risks.map(esc).join(' ')}</p>` : ''}</section>`;
   }
@@ -2533,6 +2547,8 @@ function renderSimResults() {
     ...ppl.map((p, i) => ({ key: p.id, label: `${esc(p.name)}’s pensions`, cls: `s${i + 1}`, values: proj.years.map((y) => y.byPerson[p.id] / y.deflate) })),
     { key: 'savings', label: 'Savings', cls: 's3', values: proj.years.map((y) => y.savings / y.deflate) },
   ];
+  const coVals = proj.years.map((y) => (y.companyKept || 0) / y.deflate);
+  if (coVals.some((v) => v > 1)) series.push({ key: 'company', label: 'Cash kept in the company', cls: 's4', values: coVals });
   const markers = [];
   if (r.a.abroad) markers.push({ x: r.a.abroad.from, label: `Move to ${r.country.name}`, kind: 'retire', row: 0 });
   if (s.ranOut) markers.push({ x: s.ranOut, label: `Short of money from ${s.ranOut}`, kind: 'out', row: 1 });
@@ -2542,6 +2558,41 @@ function renderSimResults() {
       <div class="chart-wrap" id="sim-chart"></div></section>
     <p class="muted small">Estimates to compare options (rules checked ${esc(CHECKED)}; several sources disagree), not tax or immigration advice. Before you move, check with the country’s tax office and embassy, and a cross-border financial adviser.${sim.kind !== 'travel' ? ` Sources: ${r.country.sources.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">${i + 1}</a>`).join(' · ')}` : ''}</p>`;
   stackedArea($('#sim-chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, title: 'Pensions and savings by year, today’s money' });
+}
+
+// Money from the company: the UK plan, this scenario and, where dividends are taxed at
+// 10% or less for some years, the same scenario taking more out in those years.
+function companyCard(sim, r, proj, uk, c) {
+  if (!hasCompany()) return '';
+  const ab = proj.summary.abroad || {};
+  const other = ab.lowTaxYears > 0 ? project(people(), state.records, { ...r.a, abroad: { ...r.a.abroad, coWindow: !sim.coWindow } }) : null;
+  const [plain, win] = sim.coWindow ? [other, proj] : [proj, other];
+  const end = (p) => { const y = p.years[p.years.length - 1]; return y.total / y.deflate; };
+  const cols = [['UK plan', uk], [c.name, plain], ...(win ? [['Taking more in the low-tax years', win]] : [])].filter((x) => x[1]);
+  const row = (label, f) => `<tr><td>${label}</td>${cols.map(([, p]) => `<td>${money(f(p))}</td>`).join('')}</tr>`;
+  // Cash left in the company is only yours after the tax to take it out: the new
+  // country's dividend tax at the end of the plan (a rough rate on £100,000).
+  const endYear = proj.years[proj.years.length - 1].year;
+  const ppl = people();
+  const rate = Math.max(...ppl.map((p) => c.local({ pension: 0, lump: 0, rent: 0, divs: 100000, interest: 0 }, {
+    age: (ageOn(p.dob) ?? 60) + endYear - new Date().getFullYear(), years: endYear - r.a.abroad.from, year: endYear,
+    regime: r.a.abroad.regime, status: r.a.abroad.status?.[p.id], remit: r.a.abroad.remit, fx: c.fx,
+  }) / 100000));
+  const worth = (p) => end(p) + p.summary.company.keptAtEndReal * (1 - rate);
+  const gain = win ? worth(win) - worth(plain) : 0;
+  return `<section class="card"><h2>Money from the company</h2>
+    <p>The company stays in the UK and pays UK corporation tax. What you take out first repays your director’s loan (tax-free); the rest is dividends, which the UK doesn’t tax once you’re non-resident: ${esc(c.name)} taxes them instead.</p>
+    <div class="tscroll"><table class="tbl sim-tax"><thead><tr><th>Over the whole plan</th>${cols.map(([t]) => `<th>${esc(t)}</th>`).join('')}</tr></thead><tbody>
+      ${row('Dividends taken', (p) => p.summary.company.dividendsReal)}
+      ${cols.some(([, p]) => p.summary.company.loanReal > 0.5) ? row('Director’s loan repaid (tax-free)', (p) => p.summary.company.loanReal) : ''}
+      ${row('Tax on the dividends', (p) => p.summary.company.dividendTaxReal)}
+      ${row('Left in the company at the end', (p) => p.summary.company.keptAtEndReal)}
+      ${row('Pensions & savings at the end', end)}
+      ${row('Income tax over the whole plan', (p) => p.summary.lifetimeTax)}
+    </tbody></table></div>
+    ${win ? `<p>${gain > 500 ? `Taking the cash out in ${ab.lowTaxFrom}–${ab.lowTaxFrom + ab.lowTaxYears - 1} leaves you about <b>${money(gain)} better off</b> at the end: more in your own savings, less left in the company${rate > 0.005 ? `, which ${esc(c.name)} would tax at about ${Math.round(rate * 100)}% to take out` : ''}.` : gain < -500 ? `Taking more out in the low-tax years leaves you about ${money(-gain)} worse off at the end: it doesn’t pay for you.` : 'Taking more out in the low-tax years makes little difference for you.'} ${sim.coWindow ? 'This scenario does it.' : 'Tick “Take the company’s cash out during the low-tax years” above to use it.'}</p>` : ''}
+    <p class="muted small">Today’s money. Tax on the dividends is the extra tax they add each year (UK in the UK plan, ${esc(c.name)} once you’ve moved). Money left in the company counts towards your estate.</p>
+  </section>`;
 }
 
 function bindSims() {
@@ -2556,6 +2607,7 @@ function bindSims() {
     const m = el.name.match(/^trip-(country|months)-(\d+)$/);
     if (m) sim.trips[Number(m[2])][m[1]] = m[1] === 'months' ? Number(v) : v;
     else if (el.name.startsWith('status-')) sim.status = { ...(sim.status || {}), [el.name.slice(7)]: v };
+    else if (el.type === 'checkbox') sim[el.name] = el.checked;
     else sim[el.name] = ['from', 'fxShift', 'remit', 'savePct', 'until', 'letRent'].includes(el.name) ? Number(v) : v;
     const out = form.querySelector(`[data-out="${el.name}"]`);
     if (out) out.textContent = el.name === 'fxShift' ? (sim.fxShift > 0 ? `${sim.fxShift}% weaker` : sim.fxShift < 0 ? `${-sim.fxShift}% stronger` : 'as now') : `${v}%`;

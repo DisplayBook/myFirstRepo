@@ -552,6 +552,21 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   // fxShift (0.1 = the pound 10% weaker), letRent (UK home let out, £ a month) }.
   const abroadPlan = a.abroad && a.abroad.country ? { fxShift: 0, remit: 1, ...a.abroad, from: num(a.abroad.from) } : null;
   let ukTaxAbroad = 0, localTaxAbroad = 0, statePensionLost = 0, abroadExtras = 0;
+  // Money from the company over the plan (today's money): dividends, director's loans
+  // repaid, and the tax the dividends add (UK at home, the new country's abroad).
+  let coDivReal = 0, coLoanReal = 0, coDivTaxReal = 0, coWindowYears = 0;
+  // Abroad, the years company dividends are tax-free or taxed at 10% or less there
+  // (e.g. Israel's exemption years, Malaysia to 2036, the UAE, Italy's 7% regime).
+  const divLow = (y) => {
+    if (!abroadPlan || y < abroadPlan.from || y > endYear) return false;
+    const c = abroadPlan.country;
+    const live = ppl.filter((p) => !dead(p, y));
+    return live.length > 0 && live.every((p) => {
+      const ctx = { age: ageIn(p, y), years: y - abroadPlan.from, year: y, regime: abroadPlan.regime, status: abroadPlan.status?.[p.id], remit: abroadPlan.remit, fx: c.fx / (1 + num(abroadPlan.fxShift)) };
+      return c.local({ pension: 0, lump: 0, rent: 0, divs: 20000, interest: 0 }, ctx) <= 2000;
+    });
+  };
+  const windowLeft = (y) => { let k = 0; while (divLow(y + k)) k += 1; return k; };
   const atRetire = {};
 
   const snapshot = (y, extraInfo = {}) => {
@@ -641,7 +656,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     //   by the end of the plan without one big, highly taxed year;
     // - 'fixed': `a.companyDraw` a year in today's money.
     // The first money out repays your director's loans (tax-free), the rest is dividends.
-    let coTaken = 0, coDraw = null, coAvail = 0;
+    let coTaken = 0, coDraw = null, coAvail = 0, coForced = false;
     companyKept *= 1 + companyRate;
     const applyCo = (W) => {
       coTaken = W;
@@ -655,7 +670,9 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     if (bizNow) {
       const made = Math.max(0, num(bizNow.companyCash));
       coAvail = made + companyKept;
-      if (companyMode === 'all') applyCo(Math.min(coAvail, made + companyKept / Math.max(1, endYear - yEnd + 1)));
+      // Option: empty the company over the low-tax years abroad (`a.abroad.coWindow`).
+      const win = abroadPlan?.coWindow && ab ? windowLeft(yEnd) : 0;
+      if (win > 0) { coForced = true; coWindowYears += 1; applyCo(Math.min(coAvail, made + companyKept / win)); } else if (companyMode === 'all') applyCo(Math.min(coAvail, made + companyKept / Math.max(1, endYear - yEnd + 1)));
       else if (companyMode === 'fixed') applyCo(Math.min(coAvail, Math.max(0, num(a.companyDraw)) * deflate));
       else companyKept = coAvail; // 'needed': decided once this year's spending is known
     } else if (propList.some((x) => x.company)) {
@@ -820,7 +837,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const spend = allRetired ? living * phase * alone * deflate + careCost + extras + travel : 0;
     // 'As needed': take from the company what this year's spending (and its tax) needs
     // after your other income, as far as the company's cash goes.
-    if (bizNow && companyMode === 'needed') {
+    if (bizNow && companyMode === 'needed' && !coForced) {
       const ids = ppl.map((p) => p.id);
       const taxWith = (W) => {
         const d = companyDraw(W, { ...dlaLeft }, ids);
@@ -892,6 +909,22 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // Tax this year. Before you've both retired only tax on savings returns is counted
     // here (paid from savings); salaries are taxed before they reach the plan.
     const t = afterTax ? taxFor(pensionDrawn) : { total: 0, byPerson: {} };
+    // What the dividends added to tax: tax with them less tax without them.
+    let divTax = 0;
+    if (coDraw && coTaken - coDraw.repaidTotal > 0.5) {
+      coDivReal += (coTaken - coDraw.repaidTotal) / deflate;
+      if (afterTax) {
+        for (const p of ppl) {
+          const b = base[p.id];
+          if (!b || !b.dividends) continue;
+          const w = pensionDrawn[p.id] || 0;
+          const taxable = w * (1 - lumpTaxFree(p.id));
+          divTax += taxOf(p.id, b, taxable, w - taxable).tax - taxOf(p.id, { ...b, dividends: 0 }, taxable, w - taxable).tax;
+        }
+        coDivTaxReal += divTax / deflate;
+      }
+    }
+    if (coDraw) coLoanReal += coDraw.repaidTotal / deflate;
     let tax = 0;
     let taxBy = null;
     if (taxOn) {
@@ -959,7 +992,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       return { year: y.year, gross: y.gross, tax: y.tax, net: y.net, grossReal: y.gross / y.deflate, taxReal: y.tax / y.deflate, netReal: y.net / y.deflate, income, effective: income > 0 ? y.tax / income : 0, byPerson: y.taxBy };
     })(),
     lifetimeTax,
-    abroad: abroadPlan ? { ukTax: ukTaxAbroad, localTax: localTaxAbroad, statePensionLost, extras: abroadExtras } : null,
+    abroad: abroadPlan ? { ukTax: ukTaxAbroad, localTax: localTaxAbroad, statePensionLost, extras: abroadExtras, windowYears: coWindowYears, ...(() => { for (let y = abroadPlan.from; y <= endYear; y += 1) if (divLow(y)) return { lowTaxFrom: y, lowTaxYears: windowLeft(y) }; return { lowTaxFrom: null, lowTaxYears: 0 }; })() } : null,
+    company: { dividendsReal: coDivReal, loanReal: coLoanReal, dividendTaxReal: coDivTaxReal, keptAtEndReal: companyKept / ((1 + infl) ** (endYear - year0)) },
     lifetimeTaxNominal,
     companyKeptAtEnd: companyKept,
     // Director's loans repaid tax-free from the company's cash in retirement.

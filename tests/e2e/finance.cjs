@@ -462,15 +462,15 @@ async function main() {
       await shot(alex, 'home');
     });
 
+    // Put one property in the limited company, or back in your names.
+    const setHeldBy = async (v) => {
+      await alex.goto(`${BASE}#/business`);
+      await alex.locator('.prop', { hasText: 'Flat 3, Quay House' }).click();
+      await sheet(alex).locator('[name=heldBy]').selectOption(v);
+      await sheet(alex).locator('button[type=submit]').click();
+      await alex.locator('#sheet').waitFor({ state: 'hidden' });
+    };
     await check('income by source, and how much to take from the company', async () => {
-      // Put one property in the limited company.
-      const setHeldBy = async (v) => {
-        await alex.goto(`${BASE}#/business`);
-        await alex.locator('.prop', { hasText: 'Flat 3, Quay House' }).click();
-        await sheet(alex).locator('[name=heldBy]').selectOption(v);
-        await sheet(alex).locator('button[type=submit]').click();
-        await alex.locator('#sheet').waitFor({ state: 'hidden' });
-      };
       await setHeldBy('company');
       await alex.goto(`${BASE}#/retire/overview`);
       const card = alex.locator('.income-card');
@@ -631,10 +631,23 @@ async function main() {
       await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Frozen').waitFor();
       await alex.locator('.tile', { hasText: 'Will it last?' }).waitFor();
       await alex.locator('[name=country]').selectOption('il');
-      await alex.locator('select[name^="status-"]').first().selectOption('veteran');
+      for (const st of await alex.locator('select[name^="status-"]').all()) await st.selectOption('veteran');
       await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Rises each year').waitFor();
       await alex.getByText(/Toshav Chozer/).first().waitFor();
       await shot(alex, 'sims-israel');
+      // With a company: what comes out of it, and taking more in Israel's tax-free years.
+      await setHeldBy('company');
+      await alex.goto(`${BASE}#/sims`);
+      const co = alex.locator('.card', { hasText: 'Money from the company' });
+      await co.locator('th', { hasText: 'Taking more in the low-tax years' }).waitFor();
+      await co.locator('tr', { hasText: 'Tax on the dividends' }).waitFor();
+      await alex.locator('[name=coWindow]').check();
+      await co.getByText('This scenario does it.').waitFor();
+      await alex.locator('.legend span', { hasText: 'Cash kept in the company' }).first().waitFor({ state: 'attached' });
+      await shot(alex, 'sims-company');
+      await setHeldBy('joint');
+      await alex.goto(`${BASE}#/sims`);
+      await alex.locator('.card', { hasText: 'Money from the company' }).waitFor({ state: 'detached' });
       await alex.locator('[data-sim-save]').click(); // the name prompt is accepted with its suggestion
       await alex.locator('[data-sim-open]', { hasText: /Move to Israel in \d{4}/ }).waitFor();
       // Shared: the phone sees the saved scenario.
