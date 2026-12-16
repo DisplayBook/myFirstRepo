@@ -417,3 +417,23 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .lock-banner[hidden] { display: none; }
 .lock-banner p { margin: 0; flex: 1; }
 .lock-banner .iconbtn { min-width: 36px; min-height: 36px; font-size: 1rem; }
+
+/* Simulations */
+.seg button { font: inherit; font-size: .9rem; border: 0; background: none; color: var(--text); padding: .4rem .9rem; border-radius: 999px; cursor: pointer; }
+.seg button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .2rem 1rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .6rem; }
+.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.trips { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .8rem; align-items: flex-start; }
+.trip { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.trip select, .trip input { font: inherit; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); }
+.trip input { width: 5.5rem; }
+.inline { display: inline-flex; align-items: center; gap: .35rem; }
+.sim-status { border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; margin: .4rem 0 .8rem; }
+.sim-status legend { font-weight: 600; padding: 0 .3rem; }
+.sim-visas, .sim-tips, .sim-checks { padding-left: 1.1rem; margin: .4rem 0; }
+.sim-visas li, .sim-tips li, .sim-checks li { margin-bottom: .6rem; }
+.sim-checks { list-style: none; padding-left: 0; }
+.sim-checks li.bad { color: var(--warn); }
+.sim-compare td:first-child { white-space: normal; min-width: 10rem; }
+.sim-tax td:first-child { white-space: normal; min-width: 9rem; }

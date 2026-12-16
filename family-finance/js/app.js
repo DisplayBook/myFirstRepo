@@ -9,6 +9,7 @@ import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId, idToken, lastBackup, markBackup, forgetDevice, carryOver } from './store.js';
 import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
 import { aiProxyUrl } from './config.js';
+import { COUNTRIES, countryOf, travelCost, travelChecks, taxesLump, CHECKED } from './countries.js';
 import { lockSettings, saveLockSettings, biometricsAvailable, biometricName, createLock, verifyUser, cancelVerify } from './applock.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -2226,7 +2227,7 @@ function viewAsk() {
     <ul class="chat-log" id="chat-log" aria-live="polite">${log.map(bubble).join('')}</ul>
     ${log.length ? '' : `<div class="chat-starters">${starters().map((q) => `<button class="chip" data-ask="${esc(q)}" ${can ? '' : 'disabled'}>${esc(q)}</button>`).join('')}</div>`}
     <form id="chat-form" class="chat-input">
-      <textarea name="q" rows="2" placeholder="e.g. Should Sam pay more into the pension this year?" aria-label="Your question" ${can ? '' : 'disabled'}></textarea>
+      <textarea name="q" rows="2" placeholder="e.g. Should Sam pay more into the pension this year?" aria-label="Your question" ${can ? '' : 'disabled'}>${esc(chat.draft || '')}</textarea>
       <button class="btn primary" id="chat-send" ${can ? '' : 'disabled'}>${chat.busy ? 'Stop' : 'Ask'}</button>
     </form>
   </section>`;
@@ -2234,6 +2235,7 @@ function viewAsk() {
 
 function bindAsk() {
   const form = $('#chat-form');
+  if (chat.draft) { chat.draft = ''; form.q.focus(); }
   const q = form.q;
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -2319,9 +2321,286 @@ async function sendQuestion(text) {
   }
 }
 
+// ---------- simulations: living abroad, or a UK base and travel ----------
+
+const STYLES = [['modest', 'Modest'], ['comfortable', 'Comfortable'], ['generous', 'Generous']];
+const savedSims = () => (Array.isArray(state.meta.sims) ? state.meta.sims : []);
+// The household's planned retirement year (both retired), for a sensible move year.
+const planRetireYear = () => bothRetiredYear() || new Date().getFullYear() + 1;
+function newSim(kind = 'abroad', country = 'pt') {
+  return kind === 'travel'
+    ? { kind, name: '', style: 'comfortable', trips: [{ country: 'es', months: 2 }, { country: 'th', months: 1 }], savePct: 25, until: 80 }
+    : { kind, name: '', country, from: planRetireYear(), style: 'comfortable', monthly: '', home: 'keep', letRent: 1500, fxShift: 0, regime: 'none', status: {}, remit: 100 };
+}
+const simDraft = () => state.sim || (state.sim = newSim());
+
+/** The saved plan, changed by a simulation. */
+function simAssumptions(sim) {
+  const a = { ...whatIfAssumptions(planOf(null)) };
+  if (sim.kind === 'travel') {
+    const ukMonthly = num0(a.targetIncome) / 12;
+    const oldest = Math.max(...people().map((p) => ageOn(p.dob) ?? 60));
+    const c = travelCost({ trips: sim.trips, style: sim.style, ukMonthly, savePct: num0(sim.savePct), age: oldest + Math.max(0, planRetireYear() - new Date().getFullYear()) });
+    a.travel = { amount: c.total, until: num0(sim.until) || 80 };
+    return { a, cost: c };
+  }
+  const c = countryOf(sim.country);
+  const monthly = num0(sim.monthly) || c.cost[sim.style] || c.cost.comfortable;
+  a.abroad = {
+    country: c, from: num0(sim.from) || planRetireYear(), spend: monthly * 12, regime: sim.regime || 'none',
+    status: sim.status || {}, remit: Math.min(100, Math.max(0, num0(sim.remit ?? 100))) / 100, fxShift: num0(sim.fxShift) / 100,
+    letRent: sim.home === 'let' ? num0(sim.letRent) : 0,
+  };
+  if (sim.home === 'sell') a.homeSale = { mode: 'rent', year: a.abroad.from, rent: 0 };
+  else if (a.homeSale && num0(a.homeSale.year) >= a.abroad.from) a.homeSale = null;
+  return { a, country: c, monthly };
+}
+const num0 = (v) => Number(v) || 0;
+
+function simTitle(sim) {
+  if (sim.name) return sim.name;
+  if (sim.kind === 'travel') return `UK base + ${sim.trips.filter((t) => countryOf(t.country)).map((t) => `${countryOf(t.country).name.split(' ')[0]} ${t.months}m`).join(', ')}`;
+  const c = countryOf(sim.country);
+  return `Move to ${c ? c.name : '?'} in ${sim.from}`;
+}
+
+// The figures the page and the comparison table show for one projection.
+function simFigures(proj, from) {
+  const s = proj.summary;
+  const endY = proj.years[proj.years.length - 1];
+  const firstAbroad = proj.years.find((y) => y.year >= (from || s.retireYear) && y.year >= s.retireYear && y.tax !== undefined) || proj.years.find((y) => y.year === s.retireYear);
+  const ty = firstAbroad || endY;
+  return {
+    lasts: !s.ranOut, ranOut: s.ranOut, shortfall: s.shortfall,
+    year: ty.year, spendReal: ty.spend / ty.deflate, taxReal: (ty.tax || 0) / ty.deflate,
+    ukTaxReal: ty.taxBy ? Object.values(ty.taxBy).reduce((t, r) => t + (r.uk ?? r.tax ?? 0), 0) / ty.deflate : (ty.tax || 0) / ty.deflate,
+    localTaxReal: ty.taxBy ? Object.values(ty.taxBy).reduce((t, r) => t + (r.local || 0), 0) / ty.deflate : 0,
+    atRetireReal: s.totalAtRetireReal, endReal: endY.total / endY.deflate, endYear: endY.year,
+    lifetimeTax: s.lifetimeTax, abroad: s.abroad,
+  };
+}
+
+function viewSims() {
+  const sim = simDraft();
+  const list = savedSims();
+  return `<div class="page-head"><h1>Simulations</h1></div>
+  <p class="muted">Try a different retirement on your real figures: living abroad, or keeping a base in the UK and travelling for part of the year. Each one starts from your saved plan (retirement ages, pensions, the company, spending pattern).</p>
+  ${list.length ? `<section class="card"><h2>Saved scenarios</h2><div class="chips">${list.map((x) => `<button class="chip ${state.sim?.id === x.id ? 'on' : ''}" data-sim-open="${esc(x.id)}">${x.kind === 'travel' ? '✈️' : esc(countryOf(x.country)?.flag || '🌍')} ${esc(simTitle(x))}</button>`).join('')}</div>${simCompare()}</section>` : ''}
+  <section class="card sim-edit">
+    <div class="seg" role="tablist" aria-label="Kind of scenario">
+      <button role="tab" data-sim-kind="abroad" aria-selected="${sim.kind === 'abroad'}">🌍 Live abroad</button>
+      <button role="tab" data-sim-kind="travel" aria-selected="${sim.kind === 'travel'}">✈️ UK base + travel</button>
+    </div>
+    <form id="sim-form" class="form">${sim.kind === 'travel' ? simTravelFields(sim) : simAbroadFields(sim)}</form>
+    <div class="actions">
+      <button class="btn primary" data-sim-save>${sim.id ? 'Save changes' : 'Save scenario'}</button>
+      ${sim.id ? '<button class="btn" data-sim-copy>Save as new</button><button class="btn danger" data-sim-del>Delete</button>' : ''}
+      <span class="grow"></span>
+      <button class="btn" data-sim-ask ${aiOff() ? 'hidden' : ''}>💬 Ask the adviser about this</button>
+    </div>
+  </section>
+  <div id="sim-results"></div>`;
+}
+
+function simAbroadFields(sim) {
+  const c = countryOf(sim.country) || COUNTRIES[0];
+  const ppl = people();
+  const y0 = new Date().getFullYear();
+  return `<div class="grid2">
+    <label class="field"><span>Country</span><select name="country">${COUNTRIES.map((x) => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${x.flag} ${esc(x.name)}</option>`).join('')}</select><small>${esc(c.places)}</small></label>
+    <label class="field"><span>Move in</span><input name="from" type="number" min="${y0}" max="${y0 + 40}" value="${esc(sim.from)}"><small>Your plan has you both retired in ${planRetireYear()}.</small></label>
+    <label class="field"><span>How you’d live</span><select name="style">${STYLES.map(([v, t]) => `<option value="${v}" ${sim.style === v ? 'selected' : ''}>${t} · ${money(c.cost[v])}/mo</option>`).join('')}</select><small>For the two of you, today’s money: rent, food, transport, going out. Health insurance and flights home are added separately.</small></label>
+    <label class="field"><span>Or your own monthly figure (£)</span><input name="monthly" type="number" step="50" min="0" value="${esc(sim.monthly)}" placeholder="${c.cost[sim.style]}"></label>
+    <label class="field"><span>Your UK home</span><select name="home">
+      <option value="keep" ${sim.home === 'keep' ? 'selected' : ''}>Keep it (empty, for visits)</option>
+      <option value="let" ${sim.home === 'let' ? 'selected' : ''}>Let it out</option>
+      <option value="sell" ${sim.home === 'sell' ? 'selected' : ''}>Sell it when we move (cash to savings)</option>
+    </select></label>
+    ${sim.home === 'let' ? `<label class="field"><span>Rent after costs (£ a month, today’s money)</span><input name="letRent" type="number" step="50" min="0" value="${esc(sim.letRent)}"><small>Taxed in the UK (non-resident landlord scheme).</small></label>` : '<span></span>'}
+    <label class="field"><span>The pound against the ${esc(c.currency)}: <b data-out="fxShift">${num0(sim.fxShift) > 0 ? `${sim.fxShift}% weaker` : num0(sim.fxShift) < 0 ? `${-sim.fxShift}% stronger` : 'as now'}</b></span><input name="fxShift" type="range" min="-20" max="40" step="5" value="${esc(sim.fxShift)}"><small>A weaker pound makes living there dearer. About ${c.fx} ${esc(c.currency)} to £1 now.</small></label>
+    ${c.regimes.length > 1 ? `<label class="field"><span>Tax regime</span><select name="regime">${c.regimes.map((r) => `<option value="${r.id}" ${sim.regime === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select></label>` : ''}
+    ${c.id === 'th' && sim.regime !== 'ltr' ? `<label class="field"><span>Income you bring into Thailand: <b data-out="remit">${num0(sim.remit ?? 100)}%</b></span><input name="remit" type="range" min="0" max="100" step="10" value="${esc(sim.remit ?? 100)}"><small>Thailand taxes only what you bring in. Living on savings made before you moved isn’t taxed.</small></label>` : ''}
+  </div>
+  ${c.statuses ? `<fieldset class="sim-status"><legend>Your status in Israel</legend>${ppl.map((p) => `<label class="field"><span>${esc(p.name)}</span><select name="status-${esc(p.id)}">${c.statuses.map((st) => `<option value="${st.id}" ${(sim.status?.[p.id] || 'none') === st.id ? 'selected' : ''}>${esc(st.label)}</option>`).join('')}</select></label>`).join('')}
+    <small>Returning citizens: count the years you lived outside Israel without being an Israeli tax resident.</small></fieldset>` : ''}`;
+}
+
+function simTravelFields(sim) {
+  return `<div class="trips">${sim.trips.map((t, i) => `<div class="trip">
+      <select name="trip-country-${i}" aria-label="Destination">${COUNTRIES.map((x) => `<option value="${x.id}" ${x.id === t.country ? 'selected' : ''}>${x.flag} ${esc(x.name)}</option>`).join('')}</select>
+      <label class="inline"><input name="trip-months-${i}" type="number" min="0" max="12" step="0.5" value="${esc(t.months)}" aria-label="Months"> months</label>
+      <button type="button" class="iconbtn" data-trip-del="${i}" aria-label="Remove">✕</button></div>`).join('')}
+    <button type="button" class="btn small" data-trip-add>＋ Add a destination</button></div>
+  <div class="grid2">
+    <label class="field"><span>How you’d travel</span><select name="style">${STYLES.map(([v, t]) => `<option value="${v}" ${sim.style === v ? 'selected' : ''}>${t}</option>`).join('')}</select><small>Short lets cost about 20% more than living there; flights for each trip and travel insurance are added.</small></label>
+    <label class="field"><span>Saved on UK costs while away: <b data-out="savePct">${num0(sim.savePct)}%</b></span><input name="savePct" type="range" min="0" max="60" step="5" value="${esc(sim.savePct)}"><small>Food, petrol, heating and going out you don’t spend at home. Bills and the house keep going.</small></label>
+    <label class="field"><span>Travel until the older of you is</span><input name="until" type="number" min="60" max="95" value="${esc(sim.until)}"></label>
+  </div>`;
+}
+
+function simCompare() {
+  const list = savedSims();
+  if (!list.length) return '';
+  const ukA = whatIfAssumptions(planOf(null));
+  const rows = [{ name: 'Our plan (UK)', f: simFigures(project(people(), state.records, ukA)) }];
+  for (const x of list) {
+    const r = simAssumptions(x);
+    rows.push({ name: `${x.kind === 'travel' ? '✈️' : countryOf(x.country)?.flag || ''} ${simTitle(x)}`, f: simFigures(project(people(), state.records, r.a), r.a.abroad?.from), id: x.id });
+  }
+  return `<div class="tscroll"><table class="tbl compare-tbl sim-compare"><thead><tr><th></th><th>Lasts?</th><th>Spending a year</th><th>Tax a year</th><th>At the end</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.f.lasts ? '<span class="good">✓</span>' : `<span class="warn">Short from ${r.f.ranOut}</span>`}</td><td>${money(r.f.spendReal)}</td><td>${money(r.f.taxReal)}</td><td>${money(r.f.endReal)}</td></tr>`).join('')}
+  </tbody></table></div><p class="muted small">Today’s money. Spending and tax are for the first year you’ve both retired (and moved). "At the end" is pensions and savings left at the end of the plan.</p>`;
+}
+
+function renderSimResults() {
+  const host = $('#sim-results');
+  if (!host) return;
+  const sim = simDraft();
+  if (!people().length) { host.innerHTML = `<section class="card">${empty('Add the two of you in Settings first.')}</section>`; return; }
+  const r = simAssumptions(sim);
+  const proj = project(people(), state.records, r.a);
+  const uk = project(people(), state.records, whatIfAssumptions(planOf(null)));
+  const f = simFigures(proj, r.a.abroad?.from);
+  const fu = simFigures(uk, r.a.abroad?.from);
+  const s = proj.summary;
+  const verdict = f.lasts ? `<span class="good">✓ Lasts to age ${r.a.endAge || 95}</span>` : `<span class="warn">⚠ Short from ${f.ranOut}</span>`;
+  const diff = (x, y, more = 'more', less = 'less') => (Math.abs(x - y) < 50 ? 'the same as in the UK' : `${money(Math.abs(x - y))} ${x > y ? more : less} than in the UK`);
+  let tiles, body;
+  if (sim.kind === 'travel') {
+    const c = r.cost;
+    const chk = travelChecks(sim.trips);
+    tiles = `${tile('Will it last?', verdict, f.lasts ? `with ${money(f.endReal)} left at the end` : `covers about ${Math.round((s.shortfall?.cover || 0) * 100)}% from then`)}
+      ${tile('Travel costs a year', money(c.total), `${c.months} months away · ${money(c.away)} there + ${money(c.flights)} flights + ${money(c.insurance)} insurance − ${money(c.saved)} saved at home`)}
+      ${tile('Days in the UK', `${chk.ukDays}`, chk.ukDays > 90 ? 'you stay UK tax resident' : 'check your tax residence')}
+      ${tile('At the end of the plan', money(f.endReal), diff(f.endReal, fu.endReal), f.endReal < fu.endReal ? '' : '')}`;
+    body = `<section class="card"><h2>Checks</h2><ul class="sim-checks">${chk.notes.map((n) => `<li class="${n.ok ? 'ok' : 'bad'}">${n.ok ? '✓' : '⚠'} ${esc(n.text)}</li>`).join('')}</ul>
+      <p class="muted small">You keep living in the UK: income tax, the NHS and your State Pension stay as they are. Travel stops when the older of you reaches ${num0(sim.until) || 80}.</p></section>
+      <section class="card"><h2>Staying in each place</h2><ul class="sim-visas">${[...new Set(sim.trips.map((t) => t.country))].map((id) => countryOf(id)).filter(Boolean).map((c) => `<li><b>${c.flag} ${esc(c.name)}</b> · ${esc(c.tourist)} <span class="muted">Living there costs about ${money(c.cost[sim.style])} a month for two (${esc(c.places)}).</span></li>`).join('')}</ul></section>`;
+  } else {
+    const c = r.country;
+    const ab = s.abroad || {};
+    const lumpLater = taxesLump(c, sim.regime) && people().some((p) => {
+      const pct = num0(r.a.lumpPct?.[p.id]);
+      const age = num0(r.a.lumpAge?.[p.id]) || Math.max(num0(r.a.retireAges?.[p.id] || p.retireAge), num0(r.a.accessAge));
+      const yr = new Date().getFullYear() + Math.ceil(age - (ageOn(p.dob) ?? 60));
+      return pct > 0 && yr >= r.a.abroad.from;
+    });
+    tiles = `${tile('Will it last?', verdict, f.lasts ? `with ${money(f.endReal)} left at the end (UK: ${money(fu.endReal)})` : `covers about ${Math.round((s.shortfall?.cover || 0) * 100)}% from then`)}
+      ${tile(`Living in ${esc(c.name)}`, `${money(r.monthly)}<small>/month</small>`, `+ health insurance and flights home: ${money(f.spendReal - r.monthly * 12 * (1 + num0(sim.fxShift) / 100) * (proj.years.find((y) => y.year === f.year)?.phase || 1))} a year in ${f.year} · UK plan ${money(fu.spendReal)} a year`)}
+      ${tile(`Income tax (${f.year})`, money(f.taxReal), `UK ${money(f.ukTaxReal)} + ${esc(c.name)} ${money(f.localTaxReal)} · UK plan ${money(fu.taxReal)}`)}
+      ${tile('UK State Pension', c.frozen ? '<span class="warn">Frozen</span>' : '<span class="good">Rises each year</span>', c.frozen ? `stays at the amount when you leave: ${money(ab.statePensionLost || 0)} less over the plan` : 'uprated as in the UK')}`;
+    const tips = [...c.tips];
+    if (lumpLater) tips.unshift(`Your plan takes tax-free cash <b>after</b> you move: ${esc(c.name)} would tax it. Take it before you go (Retirement › plan › Tax-free cash).`);
+    if (sim.home === 'keep') tips.push('An empty UK home still costs council tax, insurance and upkeep; letting it out or selling would add to your money.');
+    tips.push('Tell HMRC you’re leaving (form P85) and claim treaty relief so UK tax stops on pensions the new country taxes (form DT-Individual, for an NT tax code).');
+    tips.push('UK inheritance tax: after 10+ years in the UK you stay liable on worldwide assets for up to 10 more years after leaving (rules from April 2025).');
+    body = `<section class="card country-card">
+        <h2>${c.flag} ${esc(c.name)}: visas and how long you can stay</h2>
+        <p><b>As a visitor:</b> ${esc(c.tourist)}</p>
+        <ul class="sim-visas">${c.visas.map((v) => `<li><b>${esc(v.name)}</b> <span class="muted">(${esc(v.who)})</span><br>${esc(v.need)}<br><span class="muted">Stay: ${esc(v.stay)}</span></li>`).join('')}</ul>
+      </section>
+      <section class="card"><h2>Tax</h2><p>${esc(c.taxNote)}</p>
+        <div class="tscroll"><table class="tbl sim-tax"><thead><tr><th></th><th>UK plan</th><th>${esc(c.name)}</th></tr></thead><tbody>
+          <tr><td>Spending a year (${f.year})</td><td>${money(fu.spendReal)}</td><td>${money(f.spendReal)}</td></tr>
+          <tr><td>Income tax a year (${f.year})</td><td>${money(fu.taxReal)}</td><td>${money(f.taxReal)}<br><span class="muted small">(UK ${money(f.ukTaxReal)}, ${esc(c.name)} ${money(f.localTaxReal)})</span></td></tr>
+          <tr><td>Income tax over the whole plan</td><td>${money(fu.lifetimeTax)}</td><td>${money(f.lifetimeTax)}</td></tr>
+          <tr><td>Pensions & savings at the end (${f.endYear})</td><td>${money(fu.endReal)}</td><td>${money(f.endReal)}</td></tr>
+          ${c.frozen ? `<tr><td>State Pension lost to freezing</td><td>—</td><td>${money(ab.statePensionLost || 0)}</td></tr>` : ''}
+        </tbody></table></div>
+        <p class="muted small">Today’s money. Tax rules from ${esc(CHECKED)}, assumed to rise with inflation; the app applies the general rule of the UK’s tax treaty with ${esc(c.name)}.</p>
+      </section>
+      <section class="card"><h2>Ways to pay less tax, and things to know</h2><ul class="sim-tips">${tips.map((t) => `<li>${t}</li>`).join('')}</ul>
+        ${c.risks?.length ? `<p class="muted small">Also: ${c.risks.map(esc).join(' ')}</p>` : ''}</section>`;
+  }
+  const ppl = proj.people;
+  const pts = proj.years.map((y) => ({ x: y.year, label: `${y.year} · ${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')}` }));
+  const series = [
+    ...ppl.map((p, i) => ({ key: p.id, label: `${esc(p.name)}’s pensions`, cls: `s${i + 1}`, values: proj.years.map((y) => y.byPerson[p.id] / y.deflate) })),
+    { key: 'savings', label: 'Savings', cls: 's3', values: proj.years.map((y) => y.savings / y.deflate) },
+  ];
+  const markers = [];
+  if (r.a.abroad) markers.push({ x: r.a.abroad.from, label: `Move to ${r.country.name}`, kind: 'retire', row: 0 });
+  if (s.ranOut) markers.push({ x: s.ranOut, label: `Short of money from ${s.ranOut}`, kind: 'out', row: 1 });
+  host.innerHTML = `<div class="tiles">${tiles}</div>${body}
+    <section class="card"><h2>Pots over time (today’s money)</h2>
+      <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}</div>
+      <div class="chart-wrap" id="sim-chart"></div></section>
+    <p class="muted small">Estimates to compare options (rules checked ${esc(CHECKED)}; several sources disagree), not tax or immigration advice. Before you move, check with the country’s tax office and embassy, and a cross-border financial adviser.${sim.kind !== 'travel' ? ` Sources: ${r.country.sources.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">${i + 1}</a>`).join(' · ')}` : ''}</p>`;
+  stackedArea($('#sim-chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, title: 'Pensions and savings by year, today’s money' });
+}
+
+function bindSims() {
+  const form = $('#sim-form');
+  const sim = simDraft();
+  const redraw = () => { route.last = null; route(); };
+  let t = null;
+  const read = (e) => {
+    const el = e.target;
+    if (!el.name) return;
+    const v = el.value;
+    const m = el.name.match(/^trip-(country|months)-(\d+)$/);
+    if (m) sim.trips[Number(m[2])][m[1]] = m[1] === 'months' ? Number(v) : v;
+    else if (el.name.startsWith('status-')) sim.status = { ...(sim.status || {}), [el.name.slice(7)]: v };
+    else sim[el.name] = ['from', 'fxShift', 'remit', 'savePct', 'until', 'letRent'].includes(el.name) ? Number(v) : v;
+    const out = form.querySelector(`[data-out="${el.name}"]`);
+    if (out) out.textContent = el.name === 'fxShift' ? (sim.fxShift > 0 ? `${sim.fxShift}% weaker` : sim.fxShift < 0 ? `${-sim.fxShift}% stronger` : 'as now') : `${v}%`;
+    // A new country or home choice changes the fields shown.
+    if (['country', 'home', 'regime', 'style'].includes(el.name) && e.type === 'change') {
+      if (el.name === 'country') { sim.regime = 'none'; sim.monthly = ''; }
+      redraw();
+      return;
+    }
+    clearTimeout(t);
+    t = setTimeout(renderSimResults, el.type === 'range' ? 60 : 250);
+  };
+  form.addEventListener('input', read);
+  form.addEventListener('change', read);
+  form.addEventListener('submit', (e) => e.preventDefault());
+  main.querySelectorAll('[data-sim-kind]').forEach((b) => b.addEventListener('click', () => {
+    if (sim.kind === b.dataset.simKind) return;
+    state.sim = newSim(b.dataset.simKind);
+    redraw();
+  }));
+  $('[data-trip-add]', main)?.addEventListener('click', () => { sim.trips.push({ country: 'pt', months: 1 }); redraw(); });
+  main.querySelectorAll('[data-trip-del]').forEach((b) => b.addEventListener('click', () => { sim.trips.splice(Number(b.dataset.tripDel), 1); redraw(); }));
+  main.querySelectorAll('[data-sim-open]').forEach((b) => b.addEventListener('click', () => {
+    const x = savedSims().find((y) => y.id === b.dataset.simOpen);
+    if (x) { state.sim = JSON.parse(JSON.stringify(x)); redraw(); }
+  }));
+  const store = (asNew) => {
+    const suggested = simTitle({ ...sim, name: asNew ? '' : sim.name });
+    const typed = prompt('Name this scenario', suggested);
+    if (typed === null) return; // cancelled
+    const name = typed.trim() || suggested;
+    const x = { ...JSON.parse(JSON.stringify(sim)), name, id: asNew || !sim.id ? newId(10) : sim.id };
+    saveMeta({ sims: [...savedSims().filter((y) => y.id !== x.id), x] });
+    state.sim = JSON.parse(JSON.stringify(x));
+    toast('Scenario saved');
+  };
+  $('[data-sim-save]', main).addEventListener('click', () => store(false));
+  $('[data-sim-copy]', main)?.addEventListener('click', () => store(true));
+  $('[data-sim-del]', main)?.addEventListener('click', () => {
+    if (!confirm(`Delete "${simTitle(sim)}"?`)) return;
+    saveMeta({ sims: savedSims().filter((y) => y.id !== sim.id) });
+    state.sim = newSim(sim.kind);
+    toast('Deleted');
+  });
+  $('[data-sim-ask]', main)?.addEventListener('click', () => {
+    const r = simAssumptions(sim);
+    const proj = project(people(), state.records, r.a);
+    const f = simFigures(proj, r.a.abroad?.from);
+    const what = sim.kind === 'travel'
+      ? `We're thinking of keeping our UK home and travelling: ${sim.trips.map((x) => `${countryOf(x.country)?.name} for ${x.months} months`).join(', ')} each year (${sim.style}), until the older of us is ${sim.until}. The app estimates this costs ${money(r.cost.total)} a year extra and the money ${f.lasts ? 'lasts' : `runs short from ${f.ranOut}`}.`
+      : `We're thinking of moving to ${r.country.name} in ${r.a.abroad.from} (${sim.style}, about ${money(r.monthly)} a month; UK home: ${sim.home}${r.country.statuses ? `; status: ${people().map((p) => `${p.name} ${sim.status?.[p.id] || 'none'}`).join(', ')}` : ''}${sim.regime && sim.regime !== 'none' ? `; regime: ${sim.regime}` : ''}). The app estimates income tax of ${money(f.taxReal)} a year there (UK ${money(f.ukTaxReal)}, ${r.country.name} ${money(f.localTaxReal)}) and the money ${f.lasts ? 'lasts' : `runs short from ${f.ranOut}`}.`;
+    chat.draft = `${what} Is this a good idea for us, how should we arrange our pensions, company and savings to pay the least tax, and what should we check first (visas, healthcare, the latest tax rules)?`;
+    location.hash = '#/ask';
+  });
+  renderSimResults();
+}
+
 // ---------- routing ----------
 
-const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, ask: viewAsk, settings: viewSettings };
+const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, sims: viewSims, ask: viewAsk, settings: viewSettings };
 
 function route() {
   showLockBanner();
@@ -2367,7 +2646,7 @@ function route() {
   // The chat keeps what is being typed and the answer streaming in: synced changes
   // don't redraw it (each question is sent with the latest figures anyway).
   if (view === 'ask' && route.last === 'ask') return;
-  main.classList.toggle('wide', view === 'retire');
+  main.classList.toggle('wide', view === 'retire' || view === 'sims');
   main.classList.toggle('dash', ['home', 'personal', 'business', 'settings'].includes(view));
   main.innerHTML = VIEWS[view]();
   route.last = view;
@@ -2375,6 +2654,7 @@ function route() {
   bindCommon();
   if (view === 'retire') bindRetire();
   if (view === 'settings') bindSettings();
+  if (view === 'sims') bindSims();
   if (view === 'ask' && !aiOff()) bindAsk(); else window.scrollTo(0, y);
 }
 
