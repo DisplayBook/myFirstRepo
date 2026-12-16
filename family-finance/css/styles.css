@@ -399,3 +399,17 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 .nag p { margin-top: 0; }
 .card.locked { max-width: 560px; margin: 2rem auto; }
 #storage .actions + p { margin-top: 1rem; }
+
+/* Face ID lock */
+#applock { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1.5rem;
+  padding-top: calc(1.5rem + env(safe-area-inset-top)); background: var(--bg); }
+#applock[hidden] { display: none; }
+.applock-box { max-width: 380px; width: 100%; text-align: center; }
+.applock-box .brand { flex: 0; font-size: 1.2rem; }
+.applock-icon { font-size: 2.6rem; margin: 0; }
+.applock-box h2 { margin: .4rem 0 1.2rem; }
+.applock-box .btn { width: 100%; justify-content: center; }
+.applock-box details { margin-top: 1.4rem; text-align: left; }
+.lock-now { font-size: 1rem; min-width: 36px; min-height: 36px; }
+body.app-covered { overflow: hidden; }
+body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }

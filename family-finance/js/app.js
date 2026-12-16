@@ -9,6 +9,7 @@ import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId, idToken, lastBackup, markBackup, forgetDevice, carryOver } from './store.js';
 import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
 import { aiProxyUrl } from './config.js';
+import { lockSettings, saveLockSettings, biometricsAvailable, biometricName, createLock, verifyUser, cancelVerify } from './applock.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const main = $('#main');
@@ -1710,6 +1711,7 @@ function viewSettings() {
   return `<h1>Settings</h1>
   <section class="card"><h2>On this device</h2>
     <label class="field"><span>Your name (shows who changed what)</span><input id="my-name" value="${esc(s.name)}"></label>
+    <div id="applock-setting"></div>
   </section>
   <section class="card"><div class="sec-head"><h2>People</h2><button class="btn small" data-person="">＋ Add person</button></div>
     ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)} · State Pension at ${esc(ageLabel(Number(p.spa) || statePensionAge(p.dob)?.age || 67))}${statePensionAge(p.dob) && Number(p.spa) && Math.abs(Number(p.spa) - statePensionAge(p.dob).age) >= 0.05 ? ` <span class="warn">(law says ${esc(statePensionAge(p.dob).label)})</span>` : ''}${p.salary ? ` · salary ${money(p.salary)}` : ''}${p.bonus ? ` · bonus ${money(p.bonus)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
@@ -1865,8 +1867,44 @@ function backupNag() {
     <div class="actions"><button class="btn primary" data-backup>⬇ Download backup</button></div></section>`;
 }
 
+// The Face ID lock: a setting for this device only.
+async function lockSettingHtml() {
+  const on = lockSettings();
+  const name = biometricName();
+  if (!on && !(await biometricsAvailable())) return '';
+  const opts = [[0, 'straight away'], [1, 'after 1 minute'], [5, 'after 5 minutes'], [15, 'after 15 minutes']];
+  return `<label class="check"><input type="checkbox" id="applock-on" ${on ? 'checked' : ''}> Lock the app with ${esc(name)}<small>Asks for ${esc(name)} (or your device passcode) when the app opens and when you come back to it, and hides your figures in the app switcher. This device only; your partner can turn it on for theirs.</small></label>
+    ${on ? `<label class="field"><span>Lock again when I leave the app</span><select id="applock-after">${opts.map(([v, t]) => `<option value="${v}" ${Number(on.after ?? 1) === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>` : ''}`;
+}
+async function bindLockSetting() {
+  const box = $('#applock-setting');
+  if (!box) return;
+  box.innerHTML = await lockSettingHtml();
+  const name = biometricName();
+  $('#applock-on')?.addEventListener('change', async (e) => {
+    const want = e.target.checked;
+    e.target.disabled = true;
+    try {
+      if (want) {
+        saveLockSettings(await createLock(getSettings().name));
+        toast(`Locked with ${name} from now on`);
+      } else {
+        await verifyUser();
+        saveLockSettings(null);
+        toast(`${name[0].toUpperCase()}${name.slice(1)} lock turned off`);
+      }
+    } catch (err) {
+      toast(want ? `Could not turn on ${name}${err?.name === 'NotAllowedError' ? ' (cancelled)' : `: ${err.message}`}` : `${name[0].toUpperCase()}${name.slice(1)} didn’t confirm it’s you, so the lock stays on`);
+    }
+    showLockButton();
+    bindLockSetting();
+  });
+  $('#applock-after')?.addEventListener('change', (e) => { saveLockSettings({ ...lockSettings(), after: Number(e.target.value) }); toast('Saved'); });
+}
+
 async function bindSettings() {
   const s = getSettings();
+  bindLockSetting();
   $('#my-name').addEventListener('change', (e) => { setSettings({ name: e.target.value.trim() }); toast('Saved'); });
   main.querySelectorAll('[data-person]').forEach((b) => b.addEventListener('click', () => editPerson(b.dataset.person)));
   $('#assume').addEventListener('submit', (e) => {
@@ -2374,6 +2412,77 @@ function start() {
   route();
   showStatus();
 }
+
+// ---------- Face ID lock (this device) ----------
+
+const lockEl = document.createElement('div');
+lockEl.id = 'applock';
+lockEl.hidden = true;
+document.body.append(lockEl);
+const appLock = { locked: false, hiddenAt: 0, verifying: false };
+
+function showLockButton() { $('#lock-now').hidden = !lockSettings(); }
+
+// Cover the screen (in the app switcher too); with ask, also ask to unlock.
+function coverApp(ask) {
+  lockEl.hidden = false;
+  document.body.classList.add('app-covered');
+  for (const el of [main, $('.tabbar'), $('.topbar')]) el.inert = true;
+  if (!ask) { lockEl.innerHTML = '<div class="applock-box"><p class="brand">Family Finance</p></div>'; return; }
+  appLock.locked = true;
+  if (sheet.open) closeSheet();
+  const name = biometricName();
+  lockEl.innerHTML = `<div class="applock-box" role="dialog" aria-modal="true" aria-labelledby="applock-h">
+    <p class="applock-icon" aria-hidden="true">🔒</p>
+    <h2 id="applock-h">Family Finance is locked</h2>
+    <button class="btn primary" id="applock-go">Unlock with ${esc(name)}</button>
+    <p class="warn small" id="applock-msg" hidden></p>
+    <details class="small muted"><summary>Can’t unlock?</summary><p>If ${esc(name)} fails, your phone offers its passcode. If the app’s passkey was deleted (in Settings › Passwords), clearing this website’s data in your browser’s settings removes the lock. A shared household comes back when you open an invite link from your partner; a household kept on this device only needs a backup to load.</p></details>
+  </div>`;
+  $('#applock-go', lockEl).addEventListener('click', () => unlockApp(true));
+}
+function uncover() {
+  lockEl.hidden = true;
+  lockEl.innerHTML = '';
+  document.body.classList.remove('app-covered');
+  for (const el of [main, $('.tabbar'), $('.topbar')]) el.inert = false;
+}
+async function unlockApp(tapped) {
+  if (appLock.verifying && !tapped) return;
+  appLock.verifying = true;
+  const btn = $('#applock-go', lockEl);
+  const msg = $('#applock-msg', lockEl);
+  if (btn) btn.disabled = true;
+  try {
+    await verifyUser();
+    appLock.locked = false;
+    uncover();
+  } catch (err) {
+    // A try on opening may be refused until you tap: only say so after a tap.
+    if (tapped && msg && err?.name !== 'AbortError') { const n = biometricName(); msg.textContent = `${n[0].toUpperCase()}${n.slice(1)} didn’t confirm it’s you. Try again.`; msg.hidden = false; }
+  } finally {
+    appLock.verifying = false;
+    if (btn) btn.disabled = false;
+  }
+}
+function lockApp() {
+  if (!lockSettings()) return;
+  coverApp(true);
+  unlockApp(false);
+}
+document.addEventListener('visibilitychange', () => {
+  const s = lockSettings();
+  if (!s || appLock.verifying) return;
+  if (document.visibilityState === 'hidden') {
+    appLock.hiddenAt = Date.now();
+    if (!appLock.locked) coverApp(false);
+  } else if (!appLock.locked) {
+    if (Date.now() - appLock.hiddenAt >= (Number(s.after ?? 1) * 60000)) lockApp(); else uncover();
+  }
+});
+$('#lock-now').addEventListener('click', () => { cancelVerify(); coverApp(true); });
+showLockButton();
+if (lockSettings()) lockApp();
 
 window.addEventListener('hashchange', route);
 sheet.addEventListener('close', () => { if (state.ready) route(); });

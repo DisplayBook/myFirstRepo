@@ -682,6 +682,45 @@ async function main() {
       await sam.locator('#storage').getByText('Not encrypted').waitFor({ timeout: 15000 });
     });
 
+    await check('Face ID lock on this device', async () => {
+      // A stand-in for Face ID: a virtual authenticator built into the "device".
+      const cdp = await alex.context().newCDPSession(alex);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      await alex.goto(`${BASE}#/settings`);
+      await alex.reload();
+      await alex.locator('#applock-on').check();
+      await alex.locator('#applock-after').waitFor({ timeout: 10000 });
+      assert.equal((await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length, 1);
+      await alex.locator('#lock-now').waitFor();
+      // Opening the app asks first; a face that doesn't match keeps it locked.
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
+      await alex.reload();
+      await alex.getByText('Family Finance is locked').waitFor();
+      assert.ok(await alex.locator('main').evaluate((m) => m.inert));
+      await alex.locator('#applock-go').click();
+      await alex.getByText('didn’t confirm it’s you').waitFor({ timeout: 15000 });
+      await shot(alex, 'applock');
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: true });
+      await alex.locator('#applock-go').click();
+      await alex.locator('#applock').waitFor({ state: 'hidden', timeout: 15000 });
+      await alex.getByRole('heading', { name: 'Settings' }).waitFor();
+      // Lock now, then unlock.
+      await alex.locator('#lock-now').click();
+      await alex.getByText('Family Finance is locked').waitFor();
+      await alex.locator('#applock-go').click();
+      await alex.locator('#applock').waitFor({ state: 'hidden', timeout: 15000 });
+      // Turning it off needs Face ID too; the phone was never asked.
+      await alex.locator('#applock-on').uncheck();
+      await alex.locator('#applock-after').waitFor({ state: 'detached', timeout: 10000 });
+      await alex.locator('#lock-now').waitFor({ state: 'hidden' });
+      assert.equal(await sam.locator('#applock').isVisible(), false);
+      await alex.reload();
+      await alex.getByRole('heading', { name: 'Settings' }).waitFor();
+      assert.equal(await alex.locator('#applock').isVisible(), false);
+      await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+    });
+
     await check('a big computer screen uses the whole window', async () => {
       await alex.setViewportSize({ width: 1920, height: 1080 });
       await alex.goto(`${BASE}#/home`);
