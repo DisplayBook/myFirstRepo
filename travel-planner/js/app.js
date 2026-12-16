@@ -20,6 +20,7 @@ import { tripDestination, travellers, stayCoverage, travelCoverage, isSkiTrip, b
 import { buildTripContext, CHAT_SYSTEM, PLAN_SYSTEM, renderMarkdown, sourcesFrom, answerText, placesFrom, todosFrom, repliesFrom, isSavedIdea } from './chat.js';
 import { sortTodos, todoProgress, dueInfo, hasTodo } from './todos.js';
 import * as voice from './voice.js';
+import * as lock from './lock.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1995,6 +1996,7 @@ function renderTripSettings() {
         </div>
       </form>
     </section>
+    <section class="card" id="lock-card"><h2>🔒 App lock</h2><p class="muted small">Checking this device…</p></section>
     <section class="card">
       <h2>Documents</h2>
       ${S.files.length ? `<div id="all-docs"></div>` : '<p class="muted">Tickets, booking confirmations and photos you attach to bookings appear here.</p>'}
@@ -2035,6 +2037,7 @@ function renderTripSettings() {
     </section>
     <p class="muted small center">Maps © OpenStreetMap contributors · Routes by OSRM · Place search by Nominatim</p>`;
 
+  drawLockCard();
   const all = $('#all-docs');
   if (all) {
     const byItem = new Map();
@@ -3415,9 +3418,128 @@ function mountDocs(el, { itemId, pending, photoName = '', photoFirst = false, hi
   return { draw };
 }
 
+// ---------- app lock (Face ID) ----------
+// A lock screen in front of everything (a modal dialog sits above any open form),
+// opened with Face ID / Touch ID via a passkey on this device. See lock.js.
+
+const lockDlg = document.createElement('dialog');
+lockDlg.id = 'lock';
+lockDlg.className = 'lockscreen';
+lockDlg.addEventListener('cancel', (e) => e.preventDefault()); // Esc doesn't unlock
+document.body.append(lockDlg);
+let hiddenAt = 0;
+let unlocking = false;
+
+function showLock() {
+  if (!lock.lockSettings()) return;
+  document.body.classList.add('locked');
+  if (lockDlg.open) return;
+  const bio = lock.bioName();
+  lockDlg.innerHTML = `<div class="lock-inner">
+    <div class="lock-icon" aria-hidden="true">🔒</div>
+    <h1>Trip Planner is locked</h1>
+    <button type="button" class="btn" id="lock-open">Unlock with ${esc(bio)}</button>
+    <p class="error small" id="lock-msg" role="alert" hidden></p>
+    <details class="small lock-help"><summary>Can't unlock?</summary>
+      <p>If ${esc(bio)} doesn't work, your phone offers its passcode instead.</p>
+      <p>If that doesn't work either (for example, the passkey for this app was deleted in the Passwords app), you can remove the lock. That also removes your trips from this phone: shared trips can be opened again from their link, but trips saved only on this phone are deleted.</p>
+      <button type="button" class="btn ghost danger small" id="lock-reset">Remove lock and trips from this phone</button>
+    </details>
+  </div>`;
+  $('#lock-open', lockDlg).onclick = () => tryUnlock(true);
+  $('#lock-reset', lockDlg).onclick = resetLockedDevice;
+  lockDlg.showModal();
+}
+
+async function tryUnlock(byTap) {
+  if (unlocking || !lockDlg.open) return;
+  unlocking = true;
+  const msg = $('#lock-msg', lockDlg);
+  try {
+    await lock.verify();
+    lockDlg.close();
+    document.body.classList.remove('locked');
+    hiddenAt = 0;
+  } catch (err) {
+    // Asking without a tap can be refused by the browser: just wait for the button.
+    if (byTap && msg) { msg.hidden = false; msg.textContent = err.name === 'NotAllowedError' ? 'Not unlocked. Tap to try again.' : `Couldn't unlock: ${err.message}`; }
+  } finally {
+    unlocking = false;
+  }
+}
+
+async function resetLockedDevice() {
+  if (!confirm('Remove the lock and every trip from this phone? Trips saved only on this phone will be deleted for good.')) return;
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('tp:')) localStorage.removeItem(k);
+    const dbs = (await indexedDB.databases?.()) || [];
+    await Promise.all(dbs.map((d) => new Promise((r) => { const q = indexedDB.deleteDatabase(d.name); q.onsuccess = q.onerror = q.onblocked = r; })));
+  } catch { /* best effort */ }
+  location.replace(location.pathname);
+}
+
+// Lock again after being away (straight away hides the app before the app switcher snapshot).
+document.addEventListener('visibilitychange', () => {
+  const ls = lock.lockSettings();
+  if (!ls) return;
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    if (ls.after === 0) showLock();
+  } else if (lockDlg.open || lock.shouldRelock(hiddenAt, Date.now(), ls.after)) {
+    showLock();
+    tryUnlock(false);
+  }
+});
+
+async function drawLockCard() {
+  const card = $('#lock-card', main);
+  if (!card) return;
+  const supported = await lock.lockSupported();
+  if (!card.isConnected) return;
+  const ls = lock.lockSettings();
+  const bio = lock.bioName();
+  if (!supported && !ls) {
+    card.innerHTML = `<h2>🔒 App lock</h2><p class="muted small">This browser can't use Face ID, Touch ID or a fingerprint. On iPhone, open the app from its Home Screen icon.</p>`;
+    return;
+  }
+  const afterSel = `<label>Lock<select id="lock-after">${lock.LOCK_AFTER.map(([v, l]) => `<option value="${v}" ${(ls?.after ?? 60) === v ? 'selected' : ''}>${esc(l)} when I leave the app</option>`).join('')}</select></label>`;
+  card.innerHTML = ls
+    ? `<h2>🔒 App lock</h2>
+      <p>✅ On for this phone. Opening the app needs ${esc(bio)} (or the phone's passcode).</p>
+      <div class="form">${afterSel}</div>
+      <div class="row"><button type="button" class="btn ghost small" id="lock-now">Lock now</button><button type="button" class="btn ghost danger small" id="lock-off">Turn off</button></div>`
+    : `<h2>🔒 App lock</h2>
+      <p class="muted small">Ask for ${esc(bio)} to open the app on this phone, so your trips and documents stay private if someone else picks it up. Only this phone is affected.</p>
+      <div class="form">${afterSel}</div>
+      <button type="button" class="btn" id="lock-on">Turn on ${esc(bio)} lock</button>`;
+  const sel = $('#lock-after', card);
+  if (ls) {
+    sel.onchange = () => { lock.setLockAfter(Number(sel.value)); toast('Saved'); };
+    $('#lock-now', card).onclick = () => showLock();
+    $('#lock-off', card).onclick = async () => {
+      try { await lock.verify(); } catch { toast(`${bio} is needed to turn the lock off`); return; }
+      lock.clearLock();
+      toast('App lock is off');
+      drawLockCard();
+    };
+  } else {
+    $('#lock-on', card).onclick = async () => {
+      try {
+        await lock.enableLock({ after: Number(sel.value) });
+        toast(`App lock is on: ${bio} will be needed to open the app`);
+      } catch (err) {
+        toast(err.name === 'NotAllowedError' ? `${bio} was cancelled` : `Couldn't turn on the lock: ${err.message}`);
+      }
+      drawLockCard();
+    };
+  }
+}
+
 // ---------- start ----------
 
 function start() {
+  // Locked: cover the app before anything is drawn, and ask for Face ID.
+  if (lock.lockSettings()) { showLock(); tryUnlock(false); }
   const r = parseRoute();
   if (r.name === 'join' && isTripId(r.arg)) { render(); return; }
   const trips = store.myTrips();
