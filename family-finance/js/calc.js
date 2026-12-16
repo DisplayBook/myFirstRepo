@@ -1,6 +1,7 @@
 // Pure calculations for the Family Finance planner: no DOM, no storage.
 // Everything here is unit-tested (tests/unit/family-finance.test.js).
 
+import { healthCost, taxesLump } from './countries.js';
 import { RULES, personIncomeTax, rulesForYear, corporationTax, statePensionAge, stampDuty } from './rules.js';
 
 export const ACCOUNT_TYPES = {
@@ -546,6 +547,11 @@ export function project(people, records, assumptions = {}, now = new Date()) {
   const propAt = (t) => (propList.length ? propertyYear(propList, t, { growth: num(a.propertyGrowth ?? 3), rentGrowth: num(a.rentGrowth ?? a.inflation), infl: num(a.inflation) }) : null);
   let lifetimeTax = 0;
   let lifetimeTaxNominal = 0;
+  // Living abroad (Simulations tab): `a.abroad` = { country (from countries.js), from
+  // (year you move), spend (a year there, today's £), regime, status {id: ...}, remit,
+  // fxShift (0.1 = the pound 10% weaker), letRent (UK home let out, £ a month) }.
+  const abroadPlan = a.abroad && a.abroad.country ? { fxShift: 0, remit: 1, ...a.abroad, from: num(a.abroad.from) } : null;
+  let ukTaxAbroad = 0, localTaxAbroad = 0, statePensionLost = 0, abroadExtras = 0;
   const atRetire = {};
 
   const snapshot = (y, extraInfo = {}) => {
@@ -614,6 +620,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const allRetired = ppl.every((p) => dead(p, yEnd) || ageIn(p, yEnd) >= p.retireAge);
     const alive = ppl.filter((p) => !dead(p, yEnd));
     const n = alive.length;
+    const ab = abroadPlan && yEnd >= abroadPlan.from ? abroadPlan : null;
+    const lumpBy = {};
     // Each person's income before tax this year (nominal): State Pension, DB pensions,
     // and once you've both retired the rental business; plus returns on taxed savings.
     const base = {};
@@ -658,6 +666,14 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     for (const p of ppl) {
       if (dead(p, yEnd)) { base[p.id] = { earned: 0, property: 0, interest: 0, dividends: 0, savings: 0 }; continue; }
       let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
+      // A State Pension paid in a "frozen" country stays at the rate when you left (or
+      // first claimed there) and never rises again.
+      if (earned && ab && ab.country.frozen) {
+        const fy = Math.max(ab.from, year0 + Math.ceil(p.spa - p.age0));
+        const frozen = p.statePension * (1 + infl) ** (Math.min(fy, yEnd) - year0);
+        statePensionLost += (earned - frozen) / deflate;
+        earned = frozen;
+      }
       stateIn += earned;
       for (const d of dbs) if ((d.owner || ppl[0].id) === p.id && ageIn(p, yEnd) >= d.from) { earned += d.income * deflate; dbIn += d.income * deflate; }
       const bp = { profit: 0, interest: 0, ...(bizNow?.byPerson?.[p.id] || {}) };
@@ -668,6 +684,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
         const ob = bizNow?.byPerson?.[death.id] || {};
         bp.profit += num(ob.profit); bp.interest += num(ob.interest);
       }
+      // Your UK home let out while you live abroad: its rent, shared between you.
+      if (ab && num(ab.letRent) > 0) bp.profit += (num(ab.letRent) * 12 * deflate) / n;
       base[p.id] = {
         earned, property: num(bp.profit), interest: num(bp.interest),
         dividends: coDraw ? coDraw.dividends[p.id] || 0 : 0,
@@ -681,6 +699,27 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     }
     const rules = rulesForYear(yEnd, infl);
     const date = new Date(`${yEnd}-06-01T00:00:00`);
+    // One person's income tax: UK rules, or once you've moved abroad the UK tax that's
+    // still due (on UK rents; Thailand: pensions too) plus the new country's tax, less
+    // credit for the UK tax on income both countries tax.
+    const taxOf = (pid, b, taxable = 0, free = 0) => {
+      if (!ab) return personIncomeTax({ ...b, earned: b.earned + taxable, date }, rules);
+      const c = ab.country;
+      const p = ppl.find((x) => x.id === pid);
+      const ukPension = c.ukTaxes.includes('pension');
+      const uk = personIncomeTax({ earned: ukPension ? b.earned + taxable : 0, property: b.property, date }, rules);
+      const inc = {
+        pension: (b.earned + taxable) / deflate,
+        lump: taxesLump(c, ab.regime) ? (free + (lumpBy[pid] || 0)) / deflate : 0,
+        rent: b.property / deflate, divs: b.dividends / deflate, interest: b.savings / deflate,
+      };
+      const ctx = { age: ageIn(p, yEnd), years: yEnd - ab.from, year: yEnd, regime: ab.regime, status: ab.status?.[pid], remit: ab.remit, fx: c.fx / (1 + num(ab.fxShift)) };
+      const all = c.local(inc, ctx) * deflate;
+      const notUk = c.local({ ...inc, rent: 0, pension: ukPension ? 0 : inc.pension }, ctx) * deflate;
+      const local = Math.max(notUk, all - uk.tax);
+      const income = b.earned + taxable + free + b.property + b.dividends + b.savings;
+      return { ...uk, tax: uk.tax + local, uk: uk.tax, local, income };
+    };
     // Tax for everyone given pension withdrawals { id: gross }.
     const taxFor = (draws = {}) => {
       const byPerson = {};
@@ -689,8 +728,8 @@ export function project(people, records, assumptions = {}, now = new Date()) {
         const b = base[p.id];
         const w = draws[p.id] || 0;
         const taxable = w * (1 - lumpTaxFree(p.id));
-        const r = personIncomeTax({ ...b, earned: b.earned + taxable, date }, rules);
-        byPerson[p.id] = { ...r, income: r.income + (w - taxable), pension: w };
+        const r = taxOf(p.id, b, taxable, w - taxable);
+        byPerson[p.id] = { ...r, income: ab ? r.income : r.income + (w - taxable), pension: w };
         total += r.tax;
       }
       return { total, byPerson };
@@ -716,6 +755,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       // What is left of the 25% tax-free entitlement for later withdrawals.
       lumps[p.id] = { year: yEnd, amount, real: amount / deflate, taxFreeLeft: Math.max(0, 0.25 - amount / total) / (1 - amount / total || 1) };
       lumpThisYear += amount;
+      lumpBy[p.id] = amount;
     }
     let lumpToDebts = 0;
     if (lumpThisYear > 0) {
@@ -766,14 +806,25 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const taxOn = afterTax && allRetired;
     let tax0 = afterTax ? taxFor().total : 0;
     const alone = death && yEnd >= death.year ? pct(death.spendPct) : 1; // a survivor spends less than a couple
-    const spend = allRetired ? num(a.targetIncome) * phase * alone * deflate + careCost : 0;
+    // Abroad: the cost of living there instead (a weaker pound makes it dearer), plus
+    // health insurance for each of you and flights home. Travelling from a UK base:
+    // the extra cost of the trips each year, until the older of you reaches `until`.
+    let extras = 0;
+    if (allRetired && ab) {
+      const fxF = 1 + num(ab.fxShift);
+      extras = (alive.reduce((s, p) => s + healthCost(ab.country, ageIn(p, yEnd)), 0) + num(ab.country.flights)) * fxF * deflate;
+      abroadExtras += extras / deflate;
+    }
+    const travel = allRetired && a.travel && oldest < num(a.travel.until || 200) ? num(a.travel.amount) * deflate : 0;
+    const living = ab && ab.spend !== undefined ? num(ab.spend) * (1 + num(ab.fxShift)) : num(a.targetIncome);
+    const spend = allRetired ? living * phase * alone * deflate + careCost + extras + travel : 0;
     // 'As needed': take from the company what this year's spending (and its tax) needs
     // after your other income, as far as the company's cash goes.
     if (bizNow && companyMode === 'needed') {
       const ids = ppl.map((p) => p.id);
       const taxWith = (W) => {
         const d = companyDraw(W, { ...dlaLeft }, ids);
-        return ppl.reduce((t, p) => t + personIncomeTax({ ...base[p.id], dividends: d.dividends[p.id], date }, rules).tax, 0);
+        return ppl.reduce((t, p) => t + taxOf(p.id, { ...base[p.id], dividends: d.dividends[p.id] }).tax, 0);
       };
       const target = spend + bucketCost + debtCost;
       let W = 0;
@@ -848,6 +899,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       taxBy = t.byPerson;
       lifetimeTax += tax / deflate;
       lifetimeTaxNominal += tax;
+      if (ab) for (const r of Object.values(taxBy)) { ukTaxAbroad += (r.uk || 0) / deflate; localTaxAbroad += (r.local || 0) / deflate; }
     } else if (afterTax) {
       for (const p of ppl) {
         const working = ageIn(p, yEnd) < p.retireAge;
@@ -877,7 +929,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
       business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
     } : null;
-    snapshot(yEnd, { rentCost, insuranceCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { abroad: !!ab, abroadCost: extras, travel, rentCost, insuranceCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
@@ -907,6 +959,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       return { year: y.year, gross: y.gross, tax: y.tax, net: y.net, grossReal: y.gross / y.deflate, taxReal: y.tax / y.deflate, netReal: y.net / y.deflate, income, effective: income > 0 ? y.tax / income : 0, byPerson: y.taxBy };
     })(),
     lifetimeTax,
+    abroad: abroadPlan ? { ukTax: ukTaxAbroad, localTax: localTaxAbroad, statePensionLost, extras: abroadExtras } : null,
     lifetimeTaxNominal,
     companyKeptAtEnd: companyKept,
     // Director's loans repaid tax-free from the company's cash in retirement.

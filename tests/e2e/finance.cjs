@@ -623,6 +623,37 @@ async function main() {
       await alex.locator('.estate-card').getByText('In trust: Aviva').waitFor();
     });
 
+    await check('simulations: living abroad (Thailand, Israel) and a UK base with travel', async () => {
+      await alex.goto(`${BASE}#/sims`);
+      await alex.locator('#sim-chart svg').waitFor();
+      await alex.locator('[name=country]').selectOption('th');
+      await alex.locator('.card', { hasText: 'Thailand: visas and how long you can stay' }).getByText(/30 days visa-free/).waitFor();
+      await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Frozen').waitFor();
+      await alex.locator('.tile', { hasText: 'Will it last?' }).waitFor();
+      await alex.locator('[name=country]').selectOption('il');
+      await alex.locator('select[name^="status-"]').first().selectOption('veteran');
+      await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Rises each year').waitFor();
+      await alex.getByText(/Toshav Chozer/).first().waitFor();
+      await shot(alex, 'sims-israel');
+      await alex.locator('[data-sim-save]').click(); // the name prompt is accepted with its suggestion
+      await alex.locator('[data-sim-open]', { hasText: /Move to Israel in \d{4}/ }).waitFor();
+      // Shared: the phone sees the saved scenario.
+      await sam.goto(`${BASE}#/sims`);
+      await sam.locator('[data-sim-open]', { hasText: /Move to Israel/ }).click();
+      await sam.locator('select[name^="status-"]').first().evaluate((e) => { if (e.value !== 'veteran') throw new Error(`status ${e.value}`); });
+      await shot(sam, 'sims-phone');
+      // UK base + travel.
+      await alex.locator('[data-sim-kind=travel]').click();
+      await alex.locator('.tile', { hasText: 'Days in the UK' }).waitFor();
+      await alex.getByText(/you stay UK tax resident/).first().waitFor();
+      await alex.locator('.tile', { hasText: 'Travel costs a year' }).waitFor();
+      await shot(alex, 'sims-travel');
+      // Tidy up.
+      await alex.locator('[data-sim-open]', { hasText: /Move to Israel/ }).click();
+      await alex.locator('[data-sim-del]').click();
+      await alex.locator('[data-sim-open]').waitFor({ state: 'detached' });
+    });
+
     await check('encrypt with a passphrase: Firebase holds only scrambled figures', async () => {
       assert.match(await rawDb(`households/${hid()}/records`), /Aviva/);
       await alex.goto(`${BASE}#/settings`);
