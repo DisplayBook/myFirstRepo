@@ -414,6 +414,7 @@ function viewHome() {
   const done = bucket.filter((b) => b.done).length;
   const hello = getSettings().name ? `Hi ${esc(getSettings().name)}` : 'Overview';
   return `<h1>${hello}</h1>
+  ${lockNag()}
   ${backupNag()}
   <div class="tiles">
     ${tile('Personal net worth', money(ps.netWorth), `Savings ${moneyShort(ps.cash)} · Pensions ${moneyShort(ps.pensions)}`)}
@@ -1857,13 +1858,37 @@ function exportBackup() {
 }
 
 // On this device only and no recent backup: a reminder on the Home page.
+// No Face ID lock on a device that has it: recommend it on the Home page.
+const LOCK_SNOOZE = 'ff:applock-snooze';
+function lockNag() {
+  if (lockSettings() || !appLock.canBio) return '';
+  const snooze = Number(localStorage.getItem(LOCK_SNOOZE) || 0);
+  if (Date.now() < snooze) return '';
+  const name = biometricName();
+  return `<section class="card nag lock-nag"><p><b>🔒 Protect your figures with ${esc(name)}.</b> This app holds sensitive details: your pensions, savings, salaries, debts and insurance. Anyone who picks up this ${appLock.phone ? 'phone' : 'device'} while it’s unlocked can open it. Turn on ${esc(name)} so the app asks it’s you first.</p>
+    <div class="actions"><button class="btn primary" data-lock-on>Turn on ${esc(name)}</button><button class="btn" data-lock-later>Not now</button></div></section>`;
+}
+
+async function turnOnLock() {
+  const name = biometricName();
+  try {
+    saveLockSettings(await createLock(getSettings().name));
+    toast(`Locked with ${name} from now on`);
+  } catch (err) {
+    toast(`Could not turn on ${name}${err?.name === 'NotAllowedError' ? ' (cancelled)' : `: ${err.message}`}`);
+  }
+  showLockButton();
+  route.last = null;
+  route();
+}
+
 function backupNag() {
   const s = getSettings();
   if (s.kind === 'cloud' || !state.records.length) return '';
   const last = lastBackup(s.household);
   const days = last ? Math.floor((Date.now() - Date.parse(last)) / 864e5) : null;
   if (days !== null && days < 30) return '';
-  return `<section class="card nag"><p><b>Your figures are only on this device.</b> ${days === null ? 'You haven’t downloaded a backup yet.' : `Your last backup was ${days} days ago.`} If this device is lost or its browser data is cleared, they’re gone.</p>
+  return `<section class="card nag backup-nag"><p><b>Your figures are only on this device.</b> ${days === null ? 'You haven’t downloaded a backup yet.' : `Your last backup was ${days} days ago.`} If this device is lost or its browser data is cleared, they’re gone.</p>
     <div class="actions"><button class="btn primary" data-backup>⬇ Download backup</button></div></section>`;
 }
 
@@ -2367,6 +2392,12 @@ function bindLocked() {
 }
 
 function bindCommon() {
+  $('[data-lock-on]', main)?.addEventListener('click', turnOnLock);
+  $('[data-lock-later]', main)?.addEventListener('click', () => {
+    localStorage.setItem(LOCK_SNOOZE, String(Date.now() + 7 * 864e5));
+    route.last = null; route();
+    toast('We’ll remind you in a week. It’s also in Settings › On this device.');
+  });
   $('[data-backup]', main)?.addEventListener('click', () => { exportBackup(); route.last = null; route(); toast('Backup downloaded'); });
   main.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => editRecord(b.dataset.add, null, JSON.parse(b.dataset.preset || '{}'))));
   main.querySelectorAll('[data-edit]').forEach((row) => row.addEventListener('click', (e) => {
@@ -2419,7 +2450,11 @@ const lockEl = document.createElement('div');
 lockEl.id = 'applock';
 lockEl.hidden = true;
 document.body.append(lockEl);
-const appLock = { locked: false, hiddenAt: 0, verifying: false };
+const appLock = { locked: false, hiddenAt: 0, verifying: false, canBio: false, phone: /iPhone|Android.+Mobile/.test(navigator.userAgent) };
+biometricsAvailable().then((ok) => {
+  appLock.canBio = ok;
+  if (ok && !lockSettings() && state.ready && route.last === 'home' && !sheet.open) { route.last = null; route(); }
+});
 
 function showLockButton() { $('#lock-now').hidden = !lockSettings(); }
 
