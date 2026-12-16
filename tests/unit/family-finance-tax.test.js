@@ -412,3 +412,29 @@ test("company 'as needed' (default): pays only what spending needs; its cash ear
   // The director's loan lasts longer than with 'all'.
   assert.ok((plan.summary.dla.clearedYear || 9999) > (all.summary.dla.clearedYear || 9999) || !plan.summary.dla.clearedYear);
 });
+
+test('working after retiring: earnings counted and taxed, with National Insurance before State Pension age', async () => {
+  const { employeeNI } = await import('../../family-finance/js/rules.js');
+  near(employeeNI(20000), (20000 - 12570) * 0.08, 0.01);
+  near(employeeNI(60000), (50270 - 12570) * 0.08 + (60000 - 50270) * 0.02, 0.01);
+  const people = [{ id: 'a', name: 'A', dob: '1966-01-01', retireAge: 61, statePension: 12000 }, { id: 'b', name: 'B', dob: '1966-01-01', retireAge: 61, statePension: 12000 }];
+  const recs = [{ kind: 'pension', owner: 'a', type: 'sipp', value: 600000 }, { kind: 'pension', owner: 'b', type: 'sipp', value: 300000 }];
+  const base = { targetIncome: 40000, inflation: 2.5, growth: 4 };
+  const plain = project(people, recs, base, NOW);
+  const work = project(people, recs, { ...base, workIncome: { a: 20000 }, workUntil: { a: 65 } }, NOW);
+  const y = (p, yr) => p.years.find((x) => x.year === yr);
+  // A is 61 in 2027 and works until 65 (2031 is the last year at 64 + ...); B doesn't.
+  const w28 = y(work, 2028);
+  near(w28.income.work, 20000 * w28.deflate, 1);
+  assert.ok(w28.taxBy.a.ni > 0, 'NI before State Pension age');
+  assert.ok(!w28.taxBy.b.ni);
+  assert.ok(w28.income.pension < y(plain, 2028).income.pension, 'less taken from pensions');
+  assert.equal(y(work, 2032).income.work, 0, 'stops at 65');
+  const end = (p) => p.years.at(-1).total / p.years.at(-1).deflate;
+  assert.ok(end(work) > end(plain) + 50000, 'more left at the end');
+  // Abroad, work stops once you've moved.
+  const { countryOf } = await import('../../family-finance/js/countries.js');
+  const ab = project(people, recs, { ...base, workIncome: { a: 20000 }, workUntil: { a: 65 }, abroad: { country: countryOf('pt'), from: 2029, spend: 30000 } }, NOW);
+  assert.ok(y(ab, 2028).income.work > 0);
+  assert.equal(y(ab, 2029).income.work, 0);
+});

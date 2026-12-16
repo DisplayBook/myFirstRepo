@@ -586,6 +586,10 @@ function planSummaries(w) {
     grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
     company: co,
     lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
+    work: (() => {
+      const on = people().filter((p) => Number(w.workIncome?.[p.id]) > 0);
+      return on.length ? on.map((p) => `${p.name} ${money(w.workIncome[p.id])} to ${w.workUntil?.[p.id]}`).join(', ') : 'no';
+    })(),
     home: !w.homeSale || w.homeSale.mode === 'keep' ? 'keep it' : `${w.homeSale.mode === 'rent' ? 'sell and rent' : 'move somewhere cheaper'} in ${w.homeSale.year}`,
   };
 }
@@ -626,6 +630,9 @@ function fillPlan(w, a, ppl) {
   w.lumpPct ||= {};
   w.lumpAge ||= { ...(a.lumpAge || {}) };
   for (const p of ppl) if (w.retireAges[p.id] === undefined) w.retireAges[p.id] = Number(p.retireAge) || 67;
+  w.workIncome = { ...(w.workIncome || {}) };
+  w.workUntil = { ...(w.workUntil || {}) };
+  for (const p of ppl) if (!w.workUntil[p.id]) w.workUntil[p.id] = Math.min(80, (Number(w.retireAges[p.id]) || 67) + 5);
   const homeNow = state.records.filter((r) => r.kind === 'account' && r.type === 'home' && Number(r.balance) > 0).reduce((t, r) => t + Number(r.balance), 0);
   const y0 = new Date().getFullYear();
   const bothRetiredYr = y0 + Math.max(...ppl.map((p) => Math.ceil((w.retireAges[p.id] ?? 67) - (ageOn(p.dob) ?? 40))));
@@ -650,6 +657,7 @@ function planFrom(a, ppl, retireAge = (p) => Number(p.retireAge) || 67) {
     propertyGrowth: a.propertyGrowth ?? 3,
     homeSale: { ...(a.homeSale || { mode: 'keep' }) },
     spendDecline: a.spendDecline ?? 1.5, spendDeclineFrom: a.spendDeclineFrom ?? 70,
+    workIncome: { ...(a.workIncome || {}) }, workUntil: { ...(a.workUntil || {}) },
     careCost: a.careCost ?? 0, careYears: a.careYears ?? 3,
   };
 }
@@ -736,6 +744,11 @@ function viewRetire() {
         ${slider('careYears', 'For the last … years of the plan', 1, 10, 1, w.careYears, (v) => `${v}`)}
         <small class="muted">A care home in England costs about £60,000–£80,000 a year each. It’s added on top of your spending.</small>
         ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Pensions first usually means less inheritance tax (unused pensions are taxed from April 2027).')}`)}
+      ${group('work', 'Working after retiring', `
+        ${ppl.map((p) => `<div class="work-person"><b class="small">${esc(p.name)}</b>
+          ${slider(`work:${p.id}`, 'Earns a year (before tax, today’s money)', 0, 100000, 1000, Number(w.workIncome[p.id]) || 0, (v) => (v ? money(v) : 'nothing'))}
+          ${slider(`workUntil:${p.id}`, `Until age (retires at ${w.retireAges[p.id]})`, Math.min(80, Number(w.retireAges[p.id]) + 1), 80, 1, Math.max(Number(w.workUntil[p.id]) || 0, Math.min(80, Number(w.retireAges[p.id]) + 1)), (v) => `${v}`)}</div>`).join('')}
+        <small class="muted">Part-time, consulting or other paid work after leaving your main job. It’s taxed as earnings (with National Insurance until State Pension age), covers spending before your pensions and savings, and anything left over goes into savings. Counted once you’ve both retired.</small>`)}
       ${homeRecs.length ? group('home', 'Our home', `
         <div class="seg small-seg" role="radiogroup" aria-label="Our home">
           ${[['keep', 'Keep it'], ['downsize', 'Move somewhere cheaper'], ['rent', 'Sell and rent']].map(([v, l]) => `<label><input type="radio" name="home-mode" value="${v}" ${hsale.mode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
@@ -795,6 +808,7 @@ function viewRetire() {
       <li>Each pension grows at the growth rate minus its fees. Contributions are added monthly until that person retires; ones based on % of salary rise ${a.salaryGrowth}% a year with salary.</li>
       <li>Savings marked “count towards retirement” grow at their own rate and keep their monthly saving until you have both retired.</li>
       <li>Once you have both retired, the household spends the amount above (rising with inflation; with “More in the active years”, 85% from when the older of you is 75 and 70% from 85; with “Gradually less”, a little less each year after inflation from the age you choose, never below half), plus any care costs you set for the last years of the plan. State pensions (from Settings → People) and final-salary pensions pay first; the rest comes from pension pots (once that person is ${a.accessAge}+) and savings, in the order you choose.</li>
+      <li>Working after retiring: paid work after leaving your main job (a year before tax, in today’s money, rising with inflation) from the age you retire until the age you set, counted once you’ve both retired. It’s taxed as earnings, with National Insurance (8%, 2% above £50,270) until State Pension age, and pays towards spending before pensions and savings; any left over goes into savings. It stops in a Simulation once you move abroad.</li>
       <li>Bucket-list items with a year are paid that year the same way.</li>
       <li>Tax: the spending amount is what you have to spend after tax. Each year once you have both retired, each person’s income tax is worked out on their State Pension, final-salary pensions, the taxable part of pension withdrawals (normally 75%), their share of rental profit (property rates from April 2027), company dividends and the returns on savings outside ISAs and Premium Bonds (after the £1,000 / £500 personal savings allowance). Enough extra is drawn to pay it. Pension withdrawals are shared between you so your taxable incomes stay as level as your pots allow, using both personal allowances and basic-rate bands. Thresholds stay frozen until April ${RULES.thresholdsFrozenUntil}, then are assumed to rise with inflation. Before you retire, tax on savings returns is taken from savings; salaries are taxed before they reach the plan.</li>
       <li>Tax-free cash: the % you choose of each person’s pensions is taken at the age you choose (by default when they retire, or at ${a.accessAge || 57} if later; never before 55, or 57 from April 2028, even if you’re still working), capped at ${money(RULES.lumpSumAllowance)}. It goes into savings, pays off whole debts (highest interest rate first, the rest into savings), or is spent. Later pension withdrawals then carry only what’s left of the 25% tax-free part.</li>
@@ -810,7 +824,7 @@ function viewRetire() {
 function whatIfAssumptions(w = state.whatIf) {
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil };
 }
 
 // The top of the "Take from the company" slider: what "all" takes in the first year
@@ -952,6 +966,7 @@ function renderRetireResults() {
 
 // Where your income comes from each year once you've both retired.
 const INCOME_SOURCES = [
+  ['work', 'Work after retiring', 'inc-work'],
   ['state', 'State Pensions', 'inc-state'],
   ['db', 'Final salary pensions', 'inc-db'],
   ['pension', 'Pension withdrawals', 'inc-pension'],
@@ -1584,6 +1599,8 @@ function bindRetire() {
     }
     else if (k.startsWith('lump:')) state.whatIf.lumpPct[k.slice(5)] = v;
     else if (k.startsWith('lumpAge:')) state.whatIf.lumpAge[k.slice(8)] = v;
+    else if (k.startsWith('work:')) state.whatIf.workIncome[k.slice(5)] = v;
+    else if (k.startsWith('workUntil:')) state.whatIf.workUntil[k.slice(10)] = v;
     else if (k === 'companyDraw') state.whatIf.companyDraw = v;
     else if (k === 'homeYear') {
       state.whatIf.homeSale.year = v;
@@ -1597,7 +1614,7 @@ function bindRetire() {
     main.querySelectorAll('[data-gsum]').forEach((el) => { el.textContent = gs[el.dataset.gsum]; });
     const dn = main.querySelector('[data-decline-note]');
     if (dn && (k === 'spendDecline' || k === 'spendDeclineFrom')) dn.textContent = declineNote(state.whatIf);
-    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k.startsWith('work:') ? (v ? money(v) : 'nothing') : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   }));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
@@ -1697,7 +1714,7 @@ async function saveOurPlan(w, msg) {
   {
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil },
     });
     toast(msg || (w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan'));
   }

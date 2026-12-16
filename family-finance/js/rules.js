@@ -185,6 +185,18 @@ export function savingsTax(interest, otherIncome = 0, r = RULES) {
 }
 
 /**
+ * Employee National Insurance on earnings (Class 1, 2026/27: 8% between the primary
+ * threshold and the upper earnings limit, 2% above). Not due from State Pension age.
+ * The thresholds match the personal allowance and the top of the basic-rate band.
+ */
+export function employeeNI(earnings, r = RULES) {
+  const e = Math.max(0, num(earnings));
+  const pt = r.personalAllowance;
+  const uel = r.personalAllowance + r.basicBand;
+  return Math.max(0, Math.min(e, uel) - pt) * 0.08 + Math.max(0, e - uel) * 0.02;
+}
+
+/**
  * One person's income tax for a year in retirement, in pounds of that year:
  * `earned` = State Pension, DB pensions and the taxable part of pension withdrawals;
  * `property` = rental profit before mortgage interest (`interest`, relieved as a credit);

@@ -2,7 +2,7 @@
 // Everything here is unit-tested (tests/unit/family-finance.test.js).
 
 import { healthCost, taxesLump } from './countries.js';
-import { RULES, personIncomeTax, rulesForYear, corporationTax, statePensionAge, stampDuty } from './rules.js';
+import { RULES, personIncomeTax, employeeNI, rulesForYear, corporationTax, statePensionAge, stampDuty } from './rules.js';
 
 export const ACCOUNT_TYPES = {
   current: 'Current account', savings: 'Savings account', cash_isa: 'Cash ISA', ss_isa: 'Stocks & Shares ISA',
@@ -679,9 +679,14 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       const t = yEnd - year0;
       companyKept += Math.max(0, businessYear({ props: propList }, t, { rentF: (1 + rentGrowth) ** t, costF: deflate }).companyCash);
     }
-    let stateIn = 0, dbIn = 0;
+    let stateIn = 0, dbIn = 0, workIn = 0;
     for (const p of ppl) {
-      if (dead(p, yEnd)) { base[p.id] = { earned: 0, property: 0, interest: 0, dividends: 0, savings: 0 }; continue; }
+      if (dead(p, yEnd)) { base[p.id] = { earned: 0, work: 0, property: 0, interest: 0, dividends: 0, savings: 0 }; continue; }
+      // Working after retiring (`a.workIncome` a year before tax, today's money, from the
+      // retirement age until `a.workUntil`), counted once you've both retired. It stops
+      // if you move abroad: retirement visas usually don't allow work.
+      const work = allRetired && !ab && ageIn(p, yEnd) >= p.retireAge && ageIn(p, yEnd) < num(a.workUntil?.[p.id]) ? Math.max(0, num(a.workIncome?.[p.id])) * deflate : 0;
+      workIn += work;
       let earned = ageIn(p, yEnd) >= p.spa ? p.statePension * deflate : 0;
       // A State Pension paid in a "frozen" country stays at the rate when you left (or
       // first claimed there) and never rises again.
@@ -704,11 +709,11 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       // Your UK home let out while you live abroad: its rent, shared between you.
       if (ab && num(ab.letRent) > 0) bp.profit += (num(ab.letRent) * 12 * deflate) / n;
       base[p.id] = {
-        earned, property: num(bp.profit), interest: num(bp.interest),
+        earned, work, property: num(bp.profit), interest: num(bp.interest),
         dividends: coDraw ? coDraw.dividends[p.id] || 0 : 0,
         savings: afterTax ? (savedReturn * taxedShare) / n : 0,
       };
-      fixedIncome += earned;
+      fixedIncome += earned + work;
     }
     if (allRetired) {
       if (bizNow) fixedIncome += bizNow.cash - Math.max(0, num(bizNow.companyCash)) + coTaken;
@@ -720,9 +725,15 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // still due (on UK rents; Thailand: pensions too) plus the new country's tax, less
     // credit for the UK tax on income both countries tax.
     const taxOf = (pid, b, taxable = 0, free = 0) => {
-      if (!ab) return personIncomeTax({ ...b, earned: b.earned + taxable, date }, rules);
-      const c = ab.country;
       const p = ppl.find((x) => x.id === pid);
+      const wk = num(b.work);
+      if (!ab) {
+        // Earnings are taxed like other income, plus National Insurance before State Pension age.
+        const r = personIncomeTax({ ...b, earned: b.earned + wk + taxable, date }, rules);
+        const ni = wk > 0 && ageIn(p, yEnd) < p.spa ? employeeNI(wk, rules) : 0;
+        return ni ? { ...r, tax: r.tax + ni, ni, income: r.income } : r;
+      }
+      const c = ab.country;
       const ukPension = c.ukTaxes.includes('pension');
       const uk = personIncomeTax({ earned: ukPension ? b.earned + taxable : 0, property: b.property, date }, rules);
       const inc = {
@@ -958,7 +969,7 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     // Where the year's income came from (nominal, before tax), once you've both retired.
     const rentals = bizNow ? Math.max(0, bizNow.cash - Math.max(0, num(bizNow.companyCash))) : 0;
     const income = allRetired ? {
-      state: stateIn, db: dbIn, pension: pensionGross, savings: fromSavings, rentals,
+      work: workIn, state: stateIn, db: dbIn, pension: pensionGross, savings: fromSavings, rentals,
       loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
       business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
     } : null;

@@ -514,6 +514,20 @@ async function main() {
       await setHeldBy('joint');
     });
 
+    await check('working after retiring adds earnings to the plan', async () => {
+      await alex.goto(`${BASE}#/retire/overview`);
+      await alex.locator('#chart svg').waitFor();
+      const group = alex.locator('[data-group=work]');
+      if (!(await group.evaluate((e) => e.open))) await group.locator('summary').click();
+      const legend = alex.locator('.income-card > .legend span', { hasText: 'Work after retiring' });
+      await group.locator('input[type=range]').first().fill('20000');
+      await group.locator('[data-gsum=work]', { hasText: '£20,000 to' }).waitFor({ state: 'attached' });
+      await legend.waitFor();
+      await alex.locator('.income-card #income-chart svg rect.bar.inc-work').first().waitFor();
+      await group.locator('input[type=range]').first().fill('0');
+      await legend.waitFor({ state: 'detached' });
+    });
+
     await check('Reset goes to standard settings, and back to the saved plan', async () => {
       await alex.goto(`${BASE}#/retire/overview`);
       await alex.locator('#chart svg').waitFor();
