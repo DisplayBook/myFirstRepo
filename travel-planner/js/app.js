@@ -7,6 +7,7 @@ import {
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
+import { weatherPlaces, cachedWeather, refreshWeather, weatherBits } from './weather.js';
 import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, currentPosition, routeRoads } from './geo.js';
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage, safeName } from './files.js';
@@ -493,7 +494,7 @@ function nowPanel(nn, now, today, ag) {
 const dayLabel = (d, days, today) => `${d === today ? 'Today · ' : ''}${fmtDate(d)}${days.includes(d) ? ` · Day ${days.indexOf(d) + 1} of ${days.length}` : ''}`;
 
 /** One day of the trip: its plans, and for today the Now panel and Now line. */
-function daySection(d, { today, now, nn, days }) {
+function daySection(d, { today, now, nn, days, wx, ski }) {
   const ag = dayAgenda(S.items, d, bufferPct());
   const isToday = d === today;
   const nowKeys = new Set((isToday ? nn?.current || [] : []).map((c) => evKey(c.ev)));
@@ -508,6 +509,7 @@ function daySection(d, { today, now, nn, days }) {
   if (!lineDone && ag.events.length) rows += nowLine;
   return `<section class="day ${isToday ? 'is-today' : ''} ${d < today ? 'is-past' : ''}" id="day-${d}" data-day="${d}">
     <h2 class="day-h"><span>${isToday ? '<span class="day-today">Today</span> ' : ''}${esc(fmtDate(d))}</span>${days.includes(d) ? `<span class="muted small">Day ${days.indexOf(d) + 1}</span>` : ''}</h2>
+    ${wxLine(wx?.days[d], ski)}
     ${isToday ? nowPanel(nn, now, today, ag) : ''}
     ${isToday ? todosDueHtml(today) : ''}
     ${isToday ? sosLine() : ''}
@@ -559,6 +561,9 @@ function renderToday(arg) {
   S.viewDay = focus;
   const now = localDateTime();
   const nn = shown.includes(today) ? nowAndNext(S.items, now, bufferPct()) : null;
+  const ski = isSkiTrip(S.meta, S.items, S.packing);
+  const wxPlaces = weatherPlaces(S.items, shown);
+  const wx = cachedWeather(wxPlaces);
 
   let banner = '';
   const cd = span.start && today <= span.start ? countdownTarget(S.meta, S.items) : null;
@@ -582,10 +587,39 @@ function renderToday(arg) {
     </div>
     ${banner}
     ${S.items.length ? tilesToggle({ refresh: true }) : ''}
-    ${shown.length ? shown.map((d) => daySection(d, { today, now, nn, days })).join('')
+    ${shown.length ? shown.map((d) => daySection(d, { today, now, nn, days, wx, ski })).join('')
       : `<div class="empty"><p>Nothing planned yet.</p>${canEdit() ? '<button type="button" class="btn" data-add>Add something</button>' : ''}</div>`}
+    ${wxNote(wx, ski)}
     <div class="days-end" aria-hidden="true"></div>`;
   wireDayScroll(days, today);
+  loadWeather(wxPlaces, ski, today);
+}
+
+// ---------- weather (Open-Meteo) ----------
+
+const imperial = () => S.settings.unit === 'mi';
+function wxLine(w, ski) {
+  const bits = weatherBits(w, { ski, imperial: imperial() });
+  return bits.length ? `<p class="wx small" ${w.place ? `title="Forecast for ${esc(w.place)}"` : ''}>${bits.map((b) => `<span>${esc(b)}</span>`).join('')}</p>` : '';
+}
+function wxNote(wx, ski) {
+  if (!wx || !Object.keys(wx.days).length) return '';
+  return `<p class="wx-note muted small">Weather from <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>${ski ? ` · snow depth is a model estimate${wx.elevation ? ` at ${wx.elevation.toLocaleString()} m` : ''}, not the resort's snow report` : ''} · updated ${esc(ago(wx.at))}</p>`;
+}
+let wxBusy = false;
+const wxTried = new Map(); // places → last attempt
+/** Fetch missing or stale forecasts in the background; redraw Today when new ones arrive. */
+async function loadWeather(places, ski, today) {
+  const key = JSON.stringify(places);
+  if (wxBusy || !navigator.onLine || !Object.keys(places).length || Date.now() - (wxTried.get(key) || 0) < 5 * 60 * 1000) return;
+  wxBusy = true;
+  wxTried.set(key, Date.now());
+  try {
+    const changed = await refreshWeather(places, { today, ski });
+    if (changed && S.trip && (parseRoute().name || 'today') === 'today' && !sheet.open) render({ fromData: true });
+  } catch { /* no forecast right now: try again later */ } finally {
+    wxBusy = false;
+  }
 }
 
 let daySpy = null;

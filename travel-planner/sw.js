@@ -1,7 +1,7 @@
 // Trip Planner service worker: offline cache for the app shell. Bump VERSION after changing files.
 // Trip data is not handled here: shared trips are cached by Firestore itself,
 // device-only trips live in localStorage.
-const VERSION = 'trips-v1.57.0';
+const VERSION = 'trips-v1.58.0';
 const SHELL = [
   './',
   './index.html',
@@ -21,6 +21,7 @@ const SHELL = [
   './js/plan.js',
   './js/essentials.js',
   './js/lock.js',
+  './js/weather.js',
   './js/reminders.js',
   './js/notify.js',
   './js/voice.js',
