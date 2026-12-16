@@ -326,17 +326,29 @@ export const taxesLump = (c, regime) => !['cy', 'my', 'ae'].includes(c.id) && !(
  */
 export function travelCost({ trips = [], style = 'comfortable', ukMonthly = 0, savePct = 25, age = 65 }) {
   let away = 0, flights = 0, months = 0;
+  const lines = [];
   for (const t of trips) {
     const c = countryOf(t.country);
     const m = Math.max(0, Number(t.months) || 0);
     if (!c || !m) continue;
-    away += m * (c.cost[style] || c.cost.comfortable) * 1.2;
+    const monthly = (c.cost[style] || c.cost.comfortable) * 1.2;
+    lines.push({ country: c, months: m, monthly, cost: m * monthly, flights: c.flights });
+    away += m * monthly;
     flights += c.flights;
     months += m;
   }
   const insurance = months ? (age >= 75 ? 2400 : age >= 70 ? 1500 : 700) : 0;
   const saved = months * ukMonthly * (savePct / 100);
-  return { away, flights, insurance, saved, months, total: Math.max(0, away + flights + insurance - saved) };
+  const total = Math.max(0, away + flights + insurance - saved);
+  // The whole year: months at home, UK bills that keep going while away, and the trips.
+  const homeMonths = Math.max(0, 12 - months);
+  const year = {
+    homeMonths, home: homeMonths * ukMonthly,
+    bills: Math.min(months, 12) * ukMonthly * (1 - savePct / 100),
+    ukOnly: 12 * ukMonthly,
+  };
+  year.total = year.ukOnly + total;
+  return { away, flights, insurance, saved, months, total, lines, year };
 }
 
 /*

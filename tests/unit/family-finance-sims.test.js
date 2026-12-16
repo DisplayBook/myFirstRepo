@@ -90,6 +90,11 @@ test('UK base and travel: the extra cost, and the residence and Schengen checks'
   near(c.away, 2 * 1.2 * (1900 + 2600 + 2600), 0.01);
   near(c.saved, 6 * 3000 * 0.25, 0.01);
   near(c.total, c.away + c.flights + c.insurance - c.saved, 0.01);
+  // The whole year: 6 months at home, UK bills while away (75%), the trips, flights, insurance.
+  assert.equal(c.year.homeMonths, 6);
+  assert.equal(c.lines.length, 3);
+  near(c.year.home + c.year.bills + c.away + c.flights + c.insurance, c.year.total, 0.01);
+  near(c.year.total, 36000 + c.total, 0.01);
   const chk = travelChecks(trips);
   assert.equal(chk.ukDays, 183);
   assert.ok(chk.notes.some((n) => !n.ok && /Schengen/.test(n.text)), 'four months in Schengen');
