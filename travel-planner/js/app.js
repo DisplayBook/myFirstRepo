@@ -4,6 +4,7 @@ import {
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, countdownTarget, splitDuration, driveMinutes, itemEnd, validateItem,
   cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule, bendLine, placesOffMap,
+  flightCheckDue, LIVE_FLIGHT_DAYS,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -444,7 +445,7 @@ function eventRow(ev, { live = false, state = '' } = {}) {
     <button type="button" class="ev-btn" data-edit="${esc(ev.item.id)}" aria-label="${esc(`${t12(time)} ${ev.label}. Edit`)}">
       <span class="ev-time">${esc(t12(time))}<small>${esc(endT)}</small></span>
       <span class="ev-icon" aria-hidden="true">${evIcon(ev)}</span>
-      <span class="ev-body">${state === 'now' ? '<span class="now-badge">Now</span>' : ''}<strong>${esc(ev.label)}</strong>
+      <span class="ev-body"><strong>${esc(ev.label)}</strong>
         ${(open ? meta : meta.slice(0, 1)).map((b) => `<span class="ev-meta">${esc(b)}</span>`).join('')}
         ${!open ? liveChip(ev) : ''}
         ${open && docCount(ev.item.id) && isMain ? `<span class="ev-docs">📎 ${docCount(ev.item.id)} document${docCount(ev.item.id) === 1 ? '' : 's'}</span>` : ''}
@@ -493,20 +494,16 @@ function nowPanel(nn, now, today, ag) {
 
 const dayLabel = (d, days, today) => `${d === today ? 'Today · ' : ''}${fmtDate(d)}${days.includes(d) ? ` · Day ${days.indexOf(d) + 1} of ${days.length}` : ''}`;
 
-/** One day of the trip: its plans, and for today the Now panel and Now line. */
+/** One day of the trip: its plans, and for today the Now panel (the plan on now is outlined, finished ones faded). */
 function daySection(d, { today, now, nn, days, wx, ski }) {
   const ag = dayAgenda(S.items, d, bufferPct());
   const isToday = d === today;
   const nowKeys = new Set((isToday ? nn?.current || [] : []).map((c) => evKey(c.ev)));
-  const nowLine = `<li class="now-line" aria-label="Now ${esc(t12(timePart(now)))}"><span>Now · ${esc(t12(timePart(now)))}</span></li>`;
-  let lineDone = !isToday;
   let rows = '';
   for (const ev of ag.events) {
     const state = d < today ? 'past' : !isToday ? '' : nowKeys.has(evKey(ev)) ? 'now' : eventSpan(ev)[1] <= now ? 'past' : '';
-    if (!lineDone && ev.at > now) { rows += nowLine; lineDone = true; }
     rows += eventRow(ev, { live: true, state });
   }
-  if (!lineDone && ag.events.length) rows += nowLine;
   return `<section class="day ${isToday ? 'is-today' : ''} ${d < today ? 'is-past' : ''}" id="day-${d}" data-day="${d}">
     <h2 class="day-h"><span>${isToday ? '<span class="day-today">Today</span> ' : ''}${esc(fmtDate(d))}</span>${days.includes(d) ? `<span class="muted small">Day ${days.indexOf(d) + 1}</span>` : ''}</h2>
     ${wxLine(wx?.days[d], ski)}
@@ -593,6 +590,7 @@ function renderToday(arg) {
     <div class="days-end" aria-hidden="true"></div>`;
   wireDayScroll(days, today);
   loadWeather(wxPlaces, ski, today);
+  autoCheckFlights();
 }
 
 // ---------- weather (Open-Meteo) ----------
@@ -755,8 +753,8 @@ function liveHtml(ev) {
   const err = liveErr.get(k);
   const cached = liveGet(k);
   const btn = (label) => `<button type="button" class="link small" data-live-check="${kind}" data-item="${esc(it.id)}">${label}</button>`;
-  if (kind === 'flight' && daysAway > 2 && !cached) {
-    return wrap(`<span class="muted small">Live status is available from ${esc(fmtDate(addDays(date, -1)))}.</span>`);
+  if (kind === 'flight' && daysAway > LIVE_FLIGHT_DAYS && !cached) {
+    return wrap(`<span class="muted small">Live status is checked automatically from ${esc(fmtDate(addDays(date, -LIVE_FLIGHT_DAYS)))}.</span>`);
   }
   if (!cached) {
     return wrap(`${err ? `<span class="error small">${esc(err)}</span>` : ''}${btn(kind === 'flight' ? '✈️ Check flight status' : '🚧 Check for delays on the route')}`);
@@ -867,6 +865,37 @@ window.addEventListener('touchend', () => {
   pull = null;
   if (go) refreshToday(); else ptr.className = 'ptr';
 });
+
+/**
+ * Check live flight status automatically while the app is open: from
+ * LIVE_FLIGHT_DAYS before departure until the flight lands, more often as
+ * departure nears (see flightCheckDue). One at a time; after a failure,
+ * waits 30 minutes before trying that flight again.
+ */
+const autoFailed = new Map();
+let autoBusy = false;
+async function autoCheckFlights() {
+  if (autoBusy || !aiOn() || !navigator.onLine || document.visibilityState !== 'visible') return;
+  const now = localDateTime();
+  const due = S.items.filter((it) => {
+    if (it.type !== 'flight' || !it.number || !it.start) return false;
+    const k = liveKey('flight', it);
+    if (liveBusy.has(k) || Date.now() - (autoFailed.get(k) || 0) < 30 * 60 * 1000) return false;
+    const c = liveGet(k);
+    return flightCheckDue(it.start, now, c && { at: c.at, status: c.data?.status });
+  });
+  if (!due.length) return;
+  autoBusy = true;
+  try {
+    for (const it of due) {
+      const k = liveKey('flight', it);
+      await checkLive('flight', it.id);
+      if (liveErr.has(k)) autoFailed.set(k, Date.now());
+    }
+  } finally {
+    autoBusy = false;
+  }
+}
 
 async function checkLive(kind, itemId) {
   const it = S.items.find((i) => i.id === itemId);

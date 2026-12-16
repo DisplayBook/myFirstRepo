@@ -566,10 +566,6 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 .now-go { justify-self: start; margin-top: 2px; }
 .timeline .ev.past { opacity: .55; }
 .timeline .ev.now { box-shadow: 0 0 0 2px var(--accent); border-radius: 12px; }
-.now-badge { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: .7rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; vertical-align: 2px; }
-.now-line { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--bad); font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; list-style: none; }
-.now-line::before, .now-line::after { content: ''; flex: 1; height: 2px; background: var(--bad); }
-.now-line::before { flex: 0 0 14px; }
 @media (prefers-reduced-motion: reduce) { .now-dot { animation: none; } }
 .place-results button { display: grid; gap: 2px; text-align: left; }
 .place-results button small { font-weight: 400; }

@@ -747,3 +747,24 @@ test('countdown: counts to the first timed booking, else the first day', () => {
   assert.deepEqual(splitDuration(((6 * 24 + 22) * 3600 + 20 * 60 + 5) * 1000 + 999), { d: 6, h: 22, m: 20, s: 5 });
   assert.deepEqual(splitDuration(-5), { d: 0, h: 0, m: 0, s: 0 });
 });
+
+test('live flight status: checked automatically from 2 days before, more often as departure nears', async () => {
+  const { flightCheckDue } = await import('../../travel-planner/js/logic.js');
+  const dep = '2026-12-19T07:20';
+  const H = 3600 * 1000;
+  const T = 1e12; // "now" in ms for the last-check comparisons
+  assert.equal(flightCheckDue(dep, '2026-12-16T23:59', null, T), false, '3 days before: not yet');
+  assert.equal(flightCheckDue(dep, '2026-12-17T00:00', null, T), true, '2 days before: first check');
+  assert.equal(flightCheckDue(dep, '2026-12-17T10:00', { at: T - 11 * H, status: 'scheduled' }, T), false, 'over a day out: every 12 h');
+  assert.equal(flightCheckDue(dep, '2026-12-17T10:00', { at: T - 12 * H, status: 'scheduled' }, T), true);
+  assert.equal(flightCheckDue(dep, '2026-12-18T20:00', { at: T - 2 * H, status: 'on_time' }, T), false, 'within a day: every 3 h');
+  assert.equal(flightCheckDue(dep, '2026-12-18T20:00', { at: T - 3 * H, status: 'on_time' }, T), true);
+  assert.equal(flightCheckDue(dep, '2026-12-19T05:00', { at: T - 29 * 60000, status: 'delayed' }, T), false, 'last 3 h: every 30 min');
+  assert.equal(flightCheckDue(dep, '2026-12-19T05:00', { at: T - 30 * 60000, status: 'delayed' }, T), true);
+  assert.equal(flightCheckDue(dep, '2026-12-19T08:30', { at: T - 45 * 60000, status: 'in_air' }, T), false, 'in the air: hourly');
+  assert.equal(flightCheckDue(dep, '2026-12-19T08:30', { at: T - H, status: 'in_air' }, T), true);
+  assert.equal(flightCheckDue(dep, '2026-12-19T09:30', { at: T - 5 * H, status: 'landed' }, T), false, 'landed: done');
+  assert.equal(flightCheckDue(dep, '2026-12-19T06:00', { at: T - 5 * H, status: 'cancelled' }, T), false, 'cancelled: done');
+  assert.equal(flightCheckDue(dep, '2026-12-20T02:00', { at: T - 5 * H, status: 'in_air' }, T), false, '18 h after departure: stop');
+  assert.equal(flightCheckDue('', '2026-12-19T06:00', null, T), false);
+});

@@ -217,8 +217,8 @@ async function main() {
       await nowcard.locator('.now-next', { hasText: 'MoMA' }).waitFor();
       assert.equal(await nowcard.locator('.now-leave').count(), 0);
       assert.equal(await nowcard.locator('.now-go').getAttribute('href'), 'https://www.google.com/maps/dir/?api=1&destination=40.7614%2C-73.9776');
-      // The Now line sits before the first plan still to come.
-      assert.equal(await page.locator('#day-2026-12-02 .timeline > li').first().getAttribute('class'), 'now-line');
+      // "Now" is said once, in the panel: no Now line or badges in the timeline.
+      assert.equal(await page.locator('.now-line, .now-badge').count(), 0);
       await shot(page, '03-today');
     });
 
@@ -230,7 +230,8 @@ async function main() {
       const cur = nowcard.locator('.now-item', { hasText: 'MoMA' });
       await cur.getByText('until 12:30 · 1 h 30 min left').waitFor();
       assert.equal(await cur.locator('[role=progressbar]').getAttribute('aria-valuenow'), '40');
-      await page.locator('.ev.now', { hasText: 'MoMA' }).locator('.now-badge').waitFor();
+      await page.locator('.ev.now', { hasText: 'MoMA' }).waitFor(); // outlined, no extra badge
+      assert.equal(await page.locator('.now-badge').count(), 0);
       await shot(page, '25-now');
       // Later in the day: MoMA is done (faded); the line moves on; no reload needed.
       await page.clock.setFixedTime(new Date(2026, 11, 2, 13, 0, 0));
@@ -643,6 +644,24 @@ async function main() {
       await page.reload();
       await page.goto(`${BASE}#/today/2026-12-01`);
       await page.getByText('🟠 Delayed 45 min · departs 09:10').waitFor();
+      // A flight more than 2 days away says when it will be checked, with no button.
+      const ret = page.locator('#day-2026-12-05 .ev', { hasText: 'Fly JFK Airport' });
+      await page.goto(`${BASE}#/today/2026-12-05`);
+      await ret.getByText('Live status is checked automatically from Thu 3 Dec.').waitFor();
+      assert.equal(await ret.getByRole('button', { name: /Check flight status/ }).count(), 0);
+      // From 2 days before, it's checked by itself (no tap), and not again straight away.
+      const flightCalls = () => calls.filter((c) => c.body.tools?.some((t) => t.name === 'report_flight_status')).length;
+      const n0 = flightCalls();
+      await page.clock.setFixedTime(new Date(2026, 11, 3, 10, 0, 0));
+      await page.reload();
+      await ret.getByText('🟠 Delayed 45 min').waitFor();
+      assert.equal(flightCalls(), n0 + 1, 'checked once, automatically');
+      await page.reload();
+      await ret.getByText('🟠 Delayed 45 min').waitFor();
+      await page.waitForTimeout(500);
+      assert.equal(flightCalls(), n0 + 1, 'not again within 12 hours');
+      await page.clock.setFixedTime(new Date(2026, 11, 2, 9, 0, 0));
+      await page.clock.resume();
     });
 
     await check('trip chat: answers from the trip data, keeps history, shows sources', async () => {

@@ -840,3 +840,25 @@ export function flightFromSchedule(f, typedNumber = '') {
   if (f.aircraft) out.notes = `Aircraft: ${f.aircraft}`;
   return out;
 }
+
+/** Live flight status is checked from this many days before the departure date. */
+export const LIVE_FLIGHT_DAYS = 2;
+
+/**
+ * Is an automatic live flight-status check due? `start` and `now` are local
+ * "YYYY-MM-DDTHH:mm"; `last` is the last result ({ at, status }) or null.
+ * Checks start LIVE_FLIGHT_DAYS days before the departure date and get more
+ * frequent as it nears: every 12 h until a day out, every 3 h until 3 h out,
+ * then every 30 min; hourly once departed, until it lands (or 18 h after
+ * departure). Nothing more once it has landed or been cancelled.
+ */
+export function flightCheckDue(start, now, last = null, nowMs = Date.now()) {
+  if (!start || !now) return false;
+  if (daysBetween(datePart(now), datePart(start)) > LIVE_FLIGHT_DAYS) return false;
+  const toGo = diffMinutes(now, start); // minutes until departure
+  if (toGo < -18 * 60) return false;
+  if (last && ['landed', 'cancelled', 'diverted'].includes(last.status)) return false;
+  if (!last) return true;
+  const every = toGo > 24 * 60 ? 12 * 60 : toGo > 3 * 60 ? 3 * 60 : toGo > 0 ? 30 : 60;
+  return nowMs - last.at >= every * 60 * 1000;
+}
