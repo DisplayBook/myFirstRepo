@@ -1273,6 +1273,59 @@ async function main() {
       assert.deepEqual(who.sort(), ['Alex', 'Ella', 'Sam'], 'names offered as to-do owners');
     });
 
+    await check('app lock: Face ID (passkey) to open the app, re-lock after leaving, turn off', async () => {
+      // A virtual Face ID: a built-in authenticator that verifies the user.
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+        protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      await page.goto(`${BASE}#/trip`);
+      const card = page.locator('#lock-card');
+      await card.getByRole('button', { name: /Turn on .* lock/ }).waitFor();
+      await card.getByLabel('Lock').selectOption('0');
+      await card.getByRole('button', { name: /Turn on .* lock/ }).click();
+      await card.getByText(/✅ On for this phone/).waitFor();
+      const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+      assert.equal(credentials.length, 1, 'a passkey was made on this device');
+      // Opening the app: locked, nothing of the trip visible; Face ID opens it.
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
+      await page.reload();
+      const lockScreen = page.locator('#lock');
+      await lockScreen.getByRole('heading', { name: 'Trip Planner is locked' }).waitFor();
+      assert.equal(await page.locator('main').evaluate((m) => getComputedStyle(m).visibility), 'hidden', 'trip hidden behind the lock');
+      await shot(page, '35-locked');
+      // A failed check keeps it locked.
+      await lockScreen.getByRole('button', { name: /Unlock with/ }).click();
+      await lockScreen.getByText('Not unlocked. Tap to try again.').waitFor();
+      assert.ok(await lockScreen.evaluate((d) => d.open));
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: true });
+      await lockScreen.getByRole('button', { name: /Unlock with/ }).click();
+      await lockScreen.waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('main').evaluate((m) => getComputedStyle(m).visibility), 'visible');
+      // Leaving the app ("straight away") locks it again.
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
+      await page.evaluate(() => {
+        let state = 'hidden';
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+        document.dispatchEvent(new Event('visibilitychange'));
+        state = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await lockScreen.getByRole('heading', { name: 'Trip Planner is locked' }).waitFor();
+      await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: true });
+      await lockScreen.getByRole('button', { name: /Unlock with/ }).click();
+      await lockScreen.waitFor({ state: 'hidden' });
+      await page.evaluate(() => { delete document.visibilityState; });
+      // Turning it off needs Face ID too.
+      await page.goto(`${BASE}#/trip`);
+      await card.getByRole('button', { name: 'Turn off' }).click();
+      await card.getByRole('button', { name: /Turn on .* lock/ }).waitFor();
+      await page.reload();
+      await page.locator('#day-label, h1').first().waitFor();
+      assert.equal(await lockScreen.evaluate((d) => d.open), false, 'no lock once turned off');
+      await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+    });
+
     await check('layout fits a phone screen (no sideways scroll)', async () => {
       for (const h of ['#/today', '#/plan', '#/safety', '#/trip', '#/trips']) {
         await page.goto(BASE + h);
