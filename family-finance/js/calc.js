@@ -1427,3 +1427,16 @@ export function rangesText(ranges) {
   const r = ranges.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`));
   return r.length <= 1 ? (r[0] || '') : `${r.slice(0, -1).join(', ')} and ${r[r.length - 1]}`;
 }
+
+/**
+ * What you spend now, as entered on the Personal tab (`a.currentSpend`, a year), split
+ * the same way as spending in retirement: mortgage and loan payments and life
+ * insurance come out of it, and the rest is for living. Null when not entered.
+ */
+export function spendingNow(records, a = {}, now = new Date()) {
+  const total = num(a.currentSpend);
+  if (!(total > 0)) return null;
+  const payments = records.filter((r) => r.kind === 'liability' && num(r.balance) > 0).reduce((t, d) => t + debtPayment(d, now) * 12, 0);
+  const life = lifePolicies(records).filter((l) => lifeRunning(l, now.getFullYear())).reduce((t, l) => t + l.premium, 0);
+  return { total, payments, life, living: Math.max(0, total - payments - life), per: a.currentSpendPer === 'month' ? 'month' : 'year' };
+}

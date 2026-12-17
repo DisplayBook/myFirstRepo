@@ -601,7 +601,7 @@ async function main() {
       const changed = await snap();
       if (JSON.stringify(changed) === JSON.stringify(before)) throw new Error('nothing changed');
       // Reset: the standard settings.
-      await alex.locator('[data-reset-whatif]').click();
+      await alex.locator('.plan-more > summary').click(); await alex.locator('[data-reset-whatif]').click();
       await openPlanGroups(alex);
       const std = await snap();
       const val = (k) => (std.controls.find((c) => c.startsWith(`${k}=`)) || '').split('=')[1];
@@ -624,7 +624,7 @@ async function main() {
       const age = alex.locator('input[data-w^="age:"]').first();
       const saved = await age.inputValue();
       await age.fill('60');
-      await alex.locator('[data-plan-new]').click();
+      await alex.locator('.plan-more > summary').click(); await alex.locator('[data-plan-new]').click();
       await alex.locator('[data-plan-form] input').fill('Retire at 60');
       await alex.locator('[data-plan-form] button.primary').click();
       await alex.locator('select[data-plan-pick] option', { hasText: 'Retire at 60' }).waitFor({ state: 'attached' });
@@ -648,7 +648,7 @@ async function main() {
       await sam.goto(`${BASE}#/retire/overview`);
       await sam.locator('select[data-plan-pick] option', { hasText: 'Retire at 60' }).waitFor({ state: 'attached' });
       // Delete.
-      await alex.locator('[data-plan-del]').click();
+      await alex.locator('.plan-more > summary').click(); await alex.locator('[data-plan-del]').click();
       await alex.locator('select[data-plan-pick]').waitFor({ state: 'detached' });
       await alex.locator('.compare-card').waitFor({ state: 'detached' });
     });
@@ -692,7 +692,7 @@ async function main() {
       await alex.goto(`${BASE}#/retire/overview`);
       await alex.locator('#chart svg').waitFor();
       await alex.locator('input[data-w^="age:"]').first().fill('58');
-      await alex.locator('[data-plan-new]').click();
+      await alex.locator('.plan-more > summary').click(); await alex.locator('[data-plan-new]').click();
       await alex.locator('[data-plan-form] input').fill('Early');
       await alex.locator('[data-plan-form] button.primary').click();
       await alex.locator('select[data-plan-pick] option', { hasText: 'Early' }).waitFor({ state: 'attached' });
@@ -755,7 +755,7 @@ async function main() {
       await alex.locator('[data-sim-open]').waitFor({ state: 'detached' });
       await alex.goto(`${BASE}#/retire/overview`);
       await alex.locator('select[data-plan-pick]').selectOption({ label: 'Early' });
-      await alex.locator('[data-plan-del]').click();
+      await alex.locator('.plan-more > summary').click(); await alex.locator('[data-plan-del]').click();
       await alex.locator('select[data-plan-pick]').waitFor({ state: 'detached' });
     });
 

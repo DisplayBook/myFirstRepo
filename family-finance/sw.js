@@ -1,6 +1,6 @@
 // Family Finance service worker: offline cache for the app shell. Bump VERSION after changing files.
 // Household data is not handled here: Firestore caches it itself.
-const VERSION = 'finance-v1.49.0';
+const VERSION = 'finance-v1.50.0';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './css/styles.css', './js/app.js', './js/calc.js', './js/countries.js', './js/chart.js', './js/store.js', './js/crypto.js', './js/applock.js', './js/rules.js', './js/advice.js', './js/chat.js', './js/config.js', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 const LIB = 'finance-lib';
 const FIREBASE = 'https://www.gstatic.com/firebasejs/10.14.1/';

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { project, drawdownTax } from '../../family-finance/js/calc.js';
+import { project, drawdownTax, spendingNow } from '../../family-finance/js/calc.js';
 import { RULES, savingsTax, personIncomeTax, rulesForYear } from '../../family-finance/js/rules.js';
 import { businessFlows } from '../../family-finance/js/advice.js';
 
@@ -519,4 +519,17 @@ test('where retirement money comes from: in order with yearly limits, or split b
   // A pension that can't be touched yet: its share comes from savings.
   const early = project([{ ...people[0], dob: '1975-01-01', retireAge: 50 }], recs, { ...base, drawPlan: { mode: 'split', order: ['pensions', 'savings'], split: { pensions: 50, savings: 50 } } }, NOW).years.find((x) => x.year === 2027);
   near(early.fromSavings, 30000);
+});
+
+test('spending now: split into payments and living, like spending in retirement', () => {
+  assert.equal(spendingNow([], {}), null);
+  const recs = [
+    { id: 'm', kind: 'liability', type: 'mortgage', balance: 100000, payment: 1000 },
+    { id: 'l', kind: 'policy', scope: 'personal', type: 'life', premium: 50, frequency: 'monthly', lifeTerm: 'whole' },
+  ];
+  const n = spendingNow(recs, { currentSpend: 48000, currentSpendPer: 'month' }, NOW);
+  assert.equal(n.total, 48000);
+  assert.equal(n.payments, 12000);
+  assert.equal(n.per, 'month');
+  near(n.living, 48000 - 12000 - n.life);
 });
