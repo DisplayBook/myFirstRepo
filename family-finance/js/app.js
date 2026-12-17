@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend, lifePolicies, lifeRunning } from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend, lifePolicies, lifeRunning, setPropertyCostDefaults, PROPERTY_COST_DEFAULTS, propertyCosts } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
@@ -295,13 +295,13 @@ const FORMS = {
       { k: 'rent', label: 'Rent a month', type: 'money' },
       { k: 'otherIncome', label: 'Other income a month', type: 'money', hint: 'e.g. parking, bills you recharge to tenants. Leave blank if none.' },
       { k: 'tenancyEnd', label: 'Tenancy ends', type: 'date' },
-      { k: 'voidPct', label: 'Allow for empty periods (% of the year)', type: 'pct', hint: 'e.g. 4% ≈ 2 weeks a year.' },
+      { k: 'voidPct', label: 'Allow for empty periods (% of the year)', type: 'pct', hint: `e.g. 4% ≈ 2 weeks a year. Leave blank to use the average (${propCostAvg().voidPct}%, set on the Business page).` },
       { section: 'Expenses (estimated)' },
-      { k: 'mgmtPct', label: 'Letting agent fee (% of rent)', type: 'pct' },
+      { k: 'mgmtPct', label: 'Letting agent fee (% of rent)', type: 'pct', hint: 'Leave blank or 0 if you manage it yourselves.' },
       { k: 'insurance', label: 'Insurance a year', type: 'money' },
-      { k: 'maintenance', label: 'Repairs & maintenance a year', type: 'money' },
+      { k: 'maintenance', label: 'Repairs & maintenance a year', type: 'money', hint: `Leave blank to use the average (${propCostAvg().maintPct}% of the rent, including a reserve for big items like a boiler or kitchen).` },
       { k: 'serviceCharge', label: 'Service charge / ground rent a year', type: 'money' },
-      { k: 'otherCosts', label: 'Other costs a year (certificates, accountant…)', type: 'money' },
+      { k: 'otherCosts', label: 'Other costs a year (certificates, accountant…)', type: 'money', hint: `Leave this and insurance blank to use the average running costs (${propCostAvg().runPct}% of the rent).` },
       { k: 'notes', label: 'Notes', type: 'textarea' },
     ],
   },
@@ -324,7 +324,7 @@ const DEFAULTS = {
   pension: () => ({ type: 'workplace', owner: people()[0]?.id, contribMode: 'percent' }),
   liability: () => ({ type: 'mortgage', owner: 'joint', repayType: 'repayment', repayFrom: 'savings' }),
   policy: () => ({ scope: 'personal', type: 'home', frequency: 'annual' }),
-  property: () => ({ heldBy: 'joint', mortgageType: 'interest', voidPct: 4, mgmtPct: 10 }),
+  property: () => ({ heldBy: 'joint', mortgageType: 'interest' }),
   bucket: () => ({ who: 'joint', priority: 'want', year: new Date().getFullYear() + 2 }),
 };
 
@@ -644,6 +644,12 @@ function viewBusiness() {
         <span>Equity</span><b>${money(m.equity)} <small>LTV ${pctFmt(m.ltv, 0)}</small></b>
         <span>Rent</span><b>${money((Number(p.rent) || 0) + (Number(p.otherIncome) || 0))}<small>/mo${p.otherIncome ? ' incl. other' : ''} · gross yield ${pctFmt(m.grossYield)}</small></b>
         <span>Costs</span><b>${money(m.expenses / 12)}<small>/mo + mortgage ${money(mortgagePayment(p))}/mo</small></b>
+        ${(() => {
+          const c = m.costs;
+          const avg = [!c.own.voids && `${c.voidPct}% empty periods`, !c.own.maint && `${c.maintPct}% maintenance`, !c.own.run && `${c.runPct}% running costs`].filter(Boolean);
+          const agent = Number(p.mgmtPct) > 0 ? `agent fee ${p.mgmtPct}%` : '';
+          return avg.length || agent ? `<small class="muted cost-basis">${avg.length ? `Uses the averages: ${avg.join(', ')}` : ''}${avg.length && agent ? ' · ' : ''}${agent ? `includes an ${agent}: set it to 0 if you don’t use an agent` : ''}</small>` : '';
+        })()}
         <span>Cash flow</span><b class="${m.net < 0 ? 'neg' : 'pos'}">${money(m.netMonth)}<small>/mo · ${money(m.net)}/yr</small></b>
       </div>
       ${d ? `<p class="badge ${renewalStatus(d.days)}">Mortgage deal ends ${dateFmt(d.date)} (${whenText(d.days)})</p>` : ''}
@@ -659,6 +665,19 @@ function viewBusiness() {
   <section class="card">${sectionHead('Properties', 'property')}
     ${props.length ? `<div class="props">${props.map(card).join('')}</div>` : empty('Add each rental property with its value, mortgage, rent and costs.')}
   </section>
+  ${props.length ? (() => {
+    const a = propCostAvg();
+    const uses = props.map((p) => propertyCosts(p).own);
+    const n = (k) => uses.filter((u) => !u[k]).length;
+    const f = (k, label, hint) => `<label class="field"><span>${label}</span><span class="pct-in"><input type="number" inputmode="decimal" min="0" max="50" step="0.5" data-propcost="${k}" value="${esc(a[k])}">%</span><small class="muted">${hint}</small></label>`;
+    return `<section class="card prop-costs"><h2>Average costs</h2>
+    <p class="muted small">As a share of the rent, for each property that has no figure of its own. Typical for properties you manage yourselves: 5% empty periods, 8% repairs and maintenance (with a reserve for big items), 3% running costs, about 16% before mortgages.</p>
+    <div class="grid3">
+      ${f('voidPct', 'Empty periods', `${n('voids')} of ${props.length} use this`)}
+      ${f('maintPct', 'Repairs & maintenance', `${n('maint')} of ${props.length} use this`)}
+      ${f('runPct', 'Running costs', `insurance, certificates, accountant · ${n('run')} of ${props.length} use this`)}
+    </div></section>`;
+  })() : ''}
   ${props.length ? `<section class="card span2"><h2>Income from the business</h2>
     <div class="tscroll"><table class="tbl"><thead><tr><th>Property</th><th>Income</th><th>Costs</th><th>Mortgage</th><th>Cash flow</th><th>Est. tax</th><th>After tax</th></tr></thead><tbody>
     ${props.map((p) => {
@@ -672,7 +691,7 @@ function viewBusiness() {
       ${tile('After tax now', `${money(incNow.net / 12)}<small>/mo</small>`, `${money(incNow.net)} a year on top of your salaries`)}
       ${tile('After tax in retirement', `${money(incRet.net / 12)}<small>/mo</small>`, `${money(incRet.net)} a year: used in the <a href="#/retire">retirement plan</a>`)}
     </div>
-    <details class="small-how"><summary class="muted small">How the tax is estimated</summary><p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a limited company pay corporation tax (19% up to £50,000 profit, 25% above £250,000, marginal relief between) while the money stays in the company; in retirement, when you draw it as income, it is also taxed at your personal dividend rates (after your personal and £500 dividend allowances). In retirement your other income is lower, so less tax. Check with your accountant.</p></details></section>` : ''}
+    <details class="small-how"><summary class="muted small">How the tax is estimated</summary><p class="muted small">Income is the rent (and other income) less an allowance for empty periods. Costs are each property’s own figures, or the average costs above where it has none. Tax is an estimate: properties in your names pay income tax at your rates (rental rates rise to 22/42/47% from April 2027; mortgage interest gets a tax credit, not a deduction); properties in a limited company pay corporation tax (19% up to £50,000 profit, 25% above £250,000, marginal relief between) while the money stays in the company; in retirement, when you draw it as income, it is also taxed at your personal dividend rates (after your personal and £500 dividend allowances). In retirement your other income is lower, so less tax. Check with your accountant.</p></details></section>` : ''}
   <section class="card">${sectionHead('Business accounts & assets', 'account', { scope: 'business', type: 'biz_savings', owner: 'company', inRetirement: false })}
     <p class="muted small">Business bank and savings accounts, investments and other assets, plus your director’s loan account (money the business owes you).</p>
     ${listRows(bizAccounts, accRow) || empty('Add the business’s bank and savings accounts. For a director’s loan account, choose that type.')}
@@ -2991,7 +3010,10 @@ function bindSims() {
 
 const VIEWS = { home: viewHome, personal: viewPersonal, retire: viewRetire, business: viewBusiness, sims: viewSims, ask: viewAsk, settings: viewSettings };
 
+// The household's average property costs (blank figures on a property use these).
+const propCostAvg = () => ({ ...PROPERTY_COST_DEFAULTS, ...(state.meta?.assumptions?.propCosts || {}) });
 function route() {
+  setPropertyCostDefaults(propCostAvg());
   showLockBanner();
   const hash = location.hash.replace(/^#\/?/, '');
   const join = hash.match(/^join\/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})$/);
@@ -3071,6 +3093,12 @@ function bindLocked() {
 }
 
 function bindCommon() {
+  main.querySelectorAll('[data-propcost]').forEach((el) => el.addEventListener('change', () => {
+    const v = Math.min(50, Math.max(0, Number(el.value) || 0));
+    const cur = state.meta.assumptions || {};
+    saveMeta({ assumptions: { ...cur, propCosts: { ...propCostAvg(), [el.dataset.propcost]: v } } });
+    toast('Average costs saved');
+  }));
   $('[data-backup]', main)?.addEventListener('click', () => { exportBackup(); route.last = null; route(); toast('Backup downloaded'); });
   main.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => editRecord(b.dataset.add, null, JSON.parse(b.dataset.preset || '{}'))));
   main.querySelectorAll('[data-edit]').forEach((row) => row.addEventListener('click', (e) => {

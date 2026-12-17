@@ -462,3 +462,7 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 @media (prefers-color-scheme: dark) { .mode-chip.actual { color: #f0c36b; } }
 .spend-split { margin: .4rem 0 0; line-height: 1.45; }
 .biz-note { display: block; margin: .3rem 0 0 1.7rem; line-height: 1.45; }
+.prop-costs .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .8rem 1rem; }
+.prop-costs .pct-in { display: flex; align-items: center; gap: .35rem; }
+.prop-costs .pct-in input { width: 6rem; }
+.cost-basis { grid-column: 1 / -1; line-height: 1.4; }
