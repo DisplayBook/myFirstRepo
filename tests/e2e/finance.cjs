@@ -506,7 +506,9 @@ async function main() {
       const coBefore = (await setAmt.boundingBox()).y;
       await setAmt.click();
       await alex.locator('input[name=co-mode][value=fixed]:checked').waitFor({ state: 'attached' });
-      const coAfter = (await alex.locator('.seg label', { hasText: 'Set amount' }).boundingBox()).y;
+      const setAmt2 = alex.locator('.seg label', { hasText: 'Set amount' });
+      await setAmt2.waitFor();
+      const coAfter = (await setAmt2.boundingBox()).y;
       if (Math.abs(coAfter - coBefore) > 2) throw new Error(`"Set amount" moved the page (${coBefore} -> ${coAfter})`);
       const slider = alex.locator('input[data-w=companyDraw]');
       await slider.waitFor();
@@ -889,7 +891,10 @@ async function main() {
       const vb = await alex.locator('#chart svg').getAttribute('viewBox');
       assert.ok(Number(vb.split(' ')[2]) > 1000, `chart drawn at full width: ${vb}`);
       const mainBox = await alex.locator('main').boundingBox();
-      assert.ok(mainBox.width > 1700, `main uses the window: ${mainBox.width}`);
+      // The adviser sits beside the page: the page takes the rest of the window.
+      const dockBox = await alex.locator('#dock .dock-panel').boundingBox();
+      assert.ok(dockBox && dockBox.x + dockBox.width >= 1915, 'adviser docked on the right');
+      assert.ok(mainBox.width > 1400 && mainBox.x + mainBox.width <= dockBox.x + 1, `main uses the rest of the window: ${mainBox.width}`);
       await shot(alex, 'wide-retire');
       await alex.locator('[data-rtab=tax]').click();
       await shot(alex, 'wide-tax');

@@ -2641,19 +2641,98 @@ function viewAsk() {
   return `<div class="page-head"><h1>Ask the adviser</h1>${log.length ? '<button class="btn small" data-chat-clear title="Clear this conversation and start again">＋ New chat</button>' : ''}</div>
   ${setup}
   <section class="card chat">
-    <p class="muted small">Ask anything about your money: pensions, tax, the property business, spending in retirement. Answers use the figures in this app and the UK rules for ${RULES.taxYear}. Your figures are sent to Claude (Anthropic) to answer; the conversation is kept on this device. Guidance, not regulated financial advice.</p>
-    <ul class="chat-log" id="chat-log" aria-live="polite">${log.map(bubble).join('')}</ul>
-    ${log.length ? '' : `<div class="chat-starters">${starters().map((q) => `<button class="chip" data-ask="${esc(q)}" ${can ? '' : 'disabled'}>${esc(q)}</button>`).join('')}</div>`}
-    <form id="chat-form" class="chat-input">
-      <textarea name="q" rows="2" placeholder="e.g. Should Sam pay more into the pension this year?" aria-label="Your question" ${can ? '' : 'disabled'}>${esc(chat.draft || '')}</textarea>
-      <button class="btn primary" id="chat-send" ${can ? '' : 'disabled'}>${chat.busy ? 'Stop' : 'Ask'}</button>
-    </form>
+    <p class="muted small">Ask anything about your money: pensions, tax, the property business, spending in retirement. Answers use the figures in this app and the UK rules for ${RULES.taxYear}. Your figures are sent to Claude (Anthropic) to answer; the conversation is kept on this device. Guidance, not regulated financial advice.${wideScreen() ? ' On a computer the adviser also sits beside every page, so you can ask while you look at the figures.' : ''}</p>
+    ${chatPane(can, starters())}
   </section>`;
 }
+// The conversation, the starter questions and the question box: on the Adviser page
+// and in the panel beside other pages.
+function chatPane(can, list, placeholder = 'e.g. Should Sam pay more into the pension this year?') {
+  const log = chatLog();
+  return `<ul class="chat-log" id="chat-log" aria-live="polite">${log.map(bubble).join('')}</ul>
+    ${log.length ? '' : `<div class="chat-starters">${list.map((q) => `<button class="chip" data-ask="${esc(q)}" ${can ? '' : 'disabled'}>${esc(q)}</button>`).join('')}</div>`}
+    <form id="chat-form" class="chat-input">
+      <textarea name="q" rows="2" placeholder="${esc(placeholder)}" aria-label="Your question" ${can ? '' : 'disabled'}>${esc(chat.draft || '')}</textarea>
+      <button class="btn primary" id="chat-send" ${can ? '' : 'disabled'}>${chat.busy ? 'Stop' : 'Ask'}</button>
+    </form>`;
+}
 
-function bindAsk() {
-  const form = $('#chat-form');
-  if (chat.draft) { chat.draft = ''; form.q.focus(); }
+// ---------- the adviser beside every page (computers) ----------
+const DOCK_KEY = 'ff:dock';
+const dockEl = () => document.getElementById('dock');
+const wideScreen = () => window.matchMedia('(min-width: 1200px)').matches;
+const dockWanted = () => localStorage.getItem(DOCK_KEY) !== 'closed';
+// What the person is looking at, so the adviser can talk about it.
+function viewingText() {
+  const v = route.last;
+  const tabName = { overview: 'Overview', assets: 'Assets', tax: 'Income & tax', adviser: 'Adviser suggestions', bucket: 'Bucket list' }[state.retireTab || 'overview'];
+  return {
+    home: 'the Home page (a summary of everything)',
+    personal: 'the Personal page (savings, pensions, mortgage and debts, insurance, spending now)',
+    retire: `the Retirement planner, ${tabName} tab, with the plan settings as shown on screen`,
+    business: 'the Business page (the rental properties and the property company)',
+    sims: 'the Simulations page (living abroad, or a UK base with travel)',
+  }[v] || '';
+}
+function dockStarters() {
+  const v = route.last;
+  const list = {
+    retire: ['Explain what I’m looking at', 'Will our money last, and what could go wrong?', 'How could we pay less tax in retirement?'],
+    personal: ['Explain what I’m looking at', 'Should we overpay the mortgage or put more into pensions?', 'Is our spending now on track for retirement?'],
+    business: ['Explain what I’m looking at', 'How should we take money out of the company?', 'Which property earns the least for its value?'],
+    sims: ['Explain what I’m looking at', 'What would moving abroad change for our tax?'],
+  }[v];
+  return list || ['Explain what I’m looking at', 'Are we on track to retire when we planned?', 'What should we do first this year?'];
+}
+// Show, hide or redraw the panel after a page change. It is kept as it is while you
+// move between pages, so what you're typing and the answer coming in stay put.
+function syncDock(view, redraw = false) {
+  const dock = dockEl();
+  if (!dock) return;
+  const usable = state.ready && !state.locked && state.member && !aiOff() && wideScreen() && view && !['settings', 'ask'].includes(view);
+  const open = usable && dockWanted();
+  document.body.classList.toggle('has-dock', !!open);
+  document.body.classList.toggle('dock-closed', !!usable && !open);
+  dock.hidden = !usable;
+  if (!usable || !open) {
+    const q = dock.querySelector('textarea');
+    if (q?.value) chat.draft = q.value;
+    dock.innerHTML = usable ? '<button class="dock-tab" data-dock-open title="Ask the adviser while you look at the figures">💬 Adviser</button>' : '';
+    dock.querySelector('[data-dock-open]')?.addEventListener('click', () => { localStorage.setItem(DOCK_KEY, 'open'); syncDock(route.last, true); });
+    return;
+  }
+  if (!redraw && dock.querySelector('.dock-panel')) {
+    // Same conversation: only the starter questions follow the page.
+    const st = dock.querySelector('.chat-starters');
+    if (st) { st.innerHTML = dockStarters().map((q) => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join(''); st.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => sendQuestion(b.dataset.ask))); }
+    return;
+  }
+  const can = sharedAdviser() || ownKey();
+  const q = dock.querySelector('textarea');
+  if (q?.value) chat.draft = q.value;
+  dock.innerHTML = `<section class="dock-panel" aria-label="Adviser">
+    <div class="dock-head"><b>Adviser</b>
+      ${chatLog().length ? '<button class="btn small" data-chat-clear title="Clear this conversation and start again">＋ New</button>' : ''}
+      <a class="btn small" href="#/ask" title="Open the adviser full size">Full page</a>
+      <button class="iconbtn" data-dock-close aria-label="Hide the adviser" title="Hide">✕</button></div>
+    ${can ? '<p class="muted small dock-note">Ask about what’s on screen: answers use your figures, including plan changes you haven’t saved. Guidance, not regulated advice.</p>'
+    : '<p class="small dock-note">To use the adviser, add an API key on the <a href="#/ask">Adviser</a> page.</p>'}
+    ${chatPane(can, dockStarters(), 'Ask about what you’re looking at…')}
+  </section>`;
+  dock.querySelector('[data-dock-close]').addEventListener('click', () => { localStorage.setItem(DOCK_KEY, 'closed'); syncDock(route.last, true); });
+  bindChat(dock);
+}
+// Redraw just the chat, wherever it is.
+window.matchMedia('(min-width: 1200px)').addEventListener('change', () => syncDock(route.last, true));
+function redrawChat() {
+  if (route.last === 'ask') { route.last = null; route(); } else syncDock(route.last, true);
+}
+
+function bindAsk() { bindChat(main); }
+function bindChat(root) {
+  const form = $('#chat-form', root);
+  if (!form) return;
+  if (chat.draft) { chat.draft = ''; form.q.focus(); const n = form.q.value.length; form.q.setSelectionRange(n, n); }
   const q = form.q;
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -2663,16 +2742,15 @@ function bindAsk() {
   q.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   });
-  main.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => sendQuestion(b.dataset.ask)));
-  $('[data-chat-clear]', main)?.addEventListener('click', () => {
+  root.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', () => sendQuestion(b.dataset.ask)));
+  $('[data-chat-clear]', root)?.addEventListener('click', () => {
     if (!confirm('Start a new chat? This conversation will be cleared from this device.')) return;
     if (chat.busy) chat.controller?.abort();
     chat.log = [];
     saveChat();
-    route.last = null;
-    route();
+    redrawChat();
   });
-  $('#key-form', main)?.addEventListener('submit', (e) => {
+  $('#key-form', root)?.addEventListener('submit', (e) => {
     e.preventDefault();
     const key = e.target.key.value.trim();
     if (!/^sk-ant-/.test(key)) { toast('That doesn’t look like an Anthropic key (sk-ant-…)'); return; }
@@ -2685,7 +2763,10 @@ function bindAsk() {
 
 function scrollChat() {
   const log = $('#chat-log');
-  if (log) log.lastElementChild?.scrollIntoView({ block: 'end', behavior: 'instant' });
+  if (!log) return;
+  // In the panel the conversation scrolls on its own; don't move the page.
+  if (log.closest('#dock')) log.scrollTop = log.scrollHeight;
+  else log.lastElementChild?.scrollIntoView({ block: 'end', behavior: 'instant' });
 }
 
 function drawLast() {
@@ -2710,10 +2791,10 @@ async function sendQuestion(text) {
   log.push(reply);
   chat.busy = true;
   chat.controller = new AbortController();
-  route.last = null;
-  route();
+  const viewing = route.last === 'ask' ? '' : viewingText();
+  redrawChat();
   const plan = currentPlan();
-  const context = buildContext({ meta: state.meta, records: state.records, assumptions: plan.a, whatIf: plan.whatIf });
+  const context = buildContext({ meta: state.meta, records: state.records, assumptions: plan.a, whatIf: plan.whatIf, viewing });
   let frame = 0;
   try {
     const content = await ask(auth, {
@@ -2735,7 +2816,7 @@ async function sendQuestion(text) {
     chat.busy = false;
     chat.controller = null;
     saveChat();
-    if (route.last === 'ask') { route.last = null; route(); }
+    redrawChat();
   }
 }
 
@@ -3137,6 +3218,7 @@ function route() {
   const tabbar = $('.tabbar');
   if (!s.household) {
     tabbar.hidden = true;
+    syncDock(null);
     main.innerHTML = viewSetup();
     bindSetup();
     showStatus();
@@ -3148,11 +3230,13 @@ function route() {
   if (state.locked) {
     tabbar.hidden = true;
     route.last = null;
+    syncDock(null);
     main.innerHTML = viewLocked();
     bindLocked();
     return;
   }
   if (!state.member) {
+    syncDock(null);
     main.innerHTML = `<section class="card"><h2>Not in this household</h2><p>This device isn’t (or is no longer) part of the household. Ask your partner for a new invite link and open it here.</p><button class="btn" data-leave-now>Start again</button></section>`;
     $('[data-leave-now]').addEventListener('click', () => { setSettings({ household: '', kind: '' }); start(); });
     return;
@@ -3179,6 +3263,7 @@ function route() {
   if (view === 'settings') bindSettings();
   if (view === 'sims') bindSims();
   if (view === 'ask' && !aiOff()) bindAsk(); else window.scrollTo(0, y);
+  syncDock(view);
 }
 
 function viewLocked() {
