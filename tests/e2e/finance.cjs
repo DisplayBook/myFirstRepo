@@ -504,8 +504,19 @@ async function main() {
       // The story, the year in words, and the "Where it goes" view.
       await card.locator('.income-story li', { hasText: 'mostly' }).first().waitFor();
       await card.locator('#income-year', { hasText: 'comes in before tax' }).waitFor();
-      await card.locator('label', { hasText: 'Where it goes' }).click();
+      // Switching views keeps the page where it is, and an opened table stays open.
+      const goes = card.locator('label', { hasText: 'Where it goes' });
+      await card.locator('summary', { hasText: 'Year by year' }).click();
+      await goes.scrollIntoViewIfNeeded();
+      await alex.mouse.wheel(0, 80);
+      await alex.waitForTimeout(200);
+      const atBefore = (await goes.boundingBox()).y;
+      await goes.click();
       await card.locator(':scope > .legend span', { hasText: 'Income tax' }).waitFor();
+      const atAfter = (await goes.boundingBox()).y;
+      if (Math.abs(atAfter - atBefore) > 2) throw new Error(`the page moved when switching views (${atBefore} -> ${atAfter})`);
+      if (!(await card.locator('details', { hasText: 'Year by year' }).evaluate((d) => d.open))) throw new Error('the year-by-year table closed');
+      await card.locator('summary', { hasText: 'Year by year' }).click();
       await card.locator(':scope > .legend span', { hasText: 'Spent' }).waitFor();
       await card.locator('#income-chart svg rect.bar.inc-spent').first().waitFor();
       await shot(alex, 'retirement-income-uses');
@@ -667,8 +678,16 @@ async function main() {
       await alex.locator('.sim-tax th', { hasText: 'Early (UK)' }).first().waitFor();
       await alex.locator('[name=basePlan]').selectOption({ label: 'Our plan' });
       await alex.locator('.sim-tax th', { hasText: 'Our plan (UK)' }).first().waitFor();
-      await alex.locator('[name=country]').selectOption('th');
+      // A new country redraws the page without going back to the top.
+      const country = alex.locator('[name=country]');
+      await country.scrollIntoViewIfNeeded();
+      await alex.mouse.wheel(0, 120);
+      await alex.waitForTimeout(200);
+      const cBefore = (await country.boundingBox()).y;
+      await country.selectOption('th');
       await alex.locator('.card', { hasText: 'Thailand: visas and how long you can stay' }).getByText(/30 days visa-free/).waitFor();
+      const cAfter = (await alex.locator('[name=country]').boundingBox()).y;
+      if (Math.abs(cAfter - cBefore) > 2) throw new Error(`choosing a country moved the page (${cBefore} -> ${cAfter})`);
       await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Frozen').waitFor();
       await alex.locator('.tile', { hasText: 'Will it last?' }).waitFor();
       await alex.locator('[name=country]').selectOption('il');
