@@ -474,8 +474,8 @@ function moneyNote() {
   const yr = people().length ? Math.max(y0 + 10, Math.min(y0 + 40, bothRetiredYear() || y0 + 10)) : y0 + 20;
   const later = spend * (1 + infl / 100) ** (yr - y0);
   return state.realMoney
-    ? `<b>Today’s money:</b> every amount is what it would buy now, like your ${money(spend)} spending, so you can compare years directly. In actual prices (${infl}% a year inflation) that’s about ${money(later)} in ${yr}.`
-    : `<b>Actual prices:</b> the pounds you’ll actually see in each year, with ${infl}% a year inflation built in, so later years look bigger. Your ${money(spend)} spending (today’s money) is about ${money(later)} in ${yr}.`;
+    ? `Every amount is what it would buy now. Your ${money(spend)} a year is about ${money(later)} in ${yr} in actual prices.`
+    : `The pounds you’ll see in each year, with ${infl}% a year inflation built in: your ${money(spend)} a year (today’s money) is about ${money(later)} in ${yr}.`;
 }
 // A small label on charts saying which kind of money they show.
 const modeChip = () => `<span class="mode-chip ${state.realMoney ? 'today' : 'actual'}">${state.realMoney ? 'Today’s money' : 'Actual prices'}</span>`;
@@ -772,13 +772,16 @@ function planSummaries(w) {
   return {
     spend: `${money(w.targetIncome)} a year${w.spendPattern === 'flat' ? '' : ', less later'}${w.careCost ? ' + care' : ''}`,
     grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
-    company: co,
+    company: !w.includeBusiness ? 'not counted' : ofKind('property').some((x) => x.heldBy === 'company') ? `counted · ${co}` : 'counted',
     draw: (() => {
       const coIn = ofKind('property').some((x) => x.heldBy === 'company') && w.includeBusiness && w.companyMode === 'needed';
       const d = drawPlanOf({ drawPlan: w.drawPlan, drawOrder: w.drawOrder }, coIn);
       return d.mode === 'split' ? d.order.map((k) => `${Math.round(d.split[k] * 100)}%`).join(' / ') + ' split' : d.order.map((k) => DRAW_SHORT[k]).join(' → ');
     })(),
-    lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
+    lump: (() => {
+      const pc = people().map((p) => Number(w.lumpPct?.[p.id]) || 0);
+      return pc.some((x) => x > 0) ? `${pc.map((x) => `${x}%`).join(' / ')}, ${{ savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || ''}` : 'none';
+    })(),
     work: (() => {
       const on = people().filter((p) => Number(w.workIncome?.[p.id]) > 0);
       return on.length ? on.map((p) => `${p.name} ${money(w.workIncome[p.id])} to ${w.workUntil?.[p.id]}`).join(', ') : 'no';
@@ -904,17 +907,20 @@ function viewRetire() {
   <div class="retire-layout">
   <aside class="plan-side" id="plan-side">
   <details class="card plan" id="plan-panel" ${state.planOpen === false ? '' : 'open'}>
-    <summary class="plan-sum"><h2>Your plan</h2><span class="muted small">Ages, spending, growth</span></summary>
+    <summary class="plan-sum"><span class="plan-title"><h2>Your plan</h2><span class="muted small">Change anything below: the results update straight away</span></span><span class="plan-cta">Change</span></summary>
     ${planPicker()}
-    <p class="muted small plan-intro">Try changes here: nothing is saved until you tap Save.</p>
-    <div class="plan-actions">
-      <button class="btn small" data-reset-whatif title="Standard settings: retire at State Pension age, 5% growth, £40,000 a year, keep the home">Reset</button>
+    <div class="plan-bar">
+      <span class="plan-state" data-plan-state>Saved</span>
       <button class="btn small primary" data-save-plan>${activePlan() ? `Save “${esc(activePlan().name)}”` : 'Save as our plan'}</button>
-    </div>
-    <div class="plan-links">
-      <button class="linkish small" data-undo-whatif>Undo changes</button>
-      <button class="linkish small" data-plan-new>Save as a new plan…</button>
-      ${activePlan() ? '<button class="linkish small" data-plan-main>Make this our plan</button><button class="linkish small danger" data-plan-del>Delete this plan</button>' : ''}
+      <button class="btn small" data-undo-whatif title="Back to the plan as saved">Undo</button>
+      <details class="plan-more" ${state.planMoreOpen ? 'open' : ''}><summary class="btn small" aria-label="More plan actions">More</summary>
+        <div class="plan-menu">
+          <button class="linkish small" data-plan-new>Save as a new plan…</button>
+          ${activePlan() ? '<button class="linkish small" data-plan-main>Make this our plan</button>' : ''}
+          <button class="linkish small" data-reset-whatif title="Standard settings: retire at State Pension age, 5% growth, £40,000 a year, keep the home">Reset to standard settings</button>
+          ${activePlan() ? '<button class="linkish small danger" data-plan-del>Delete this plan</button>' : ''}
+        </div>
+      </details>
     </div>
     <form class="plan-new" data-plan-form hidden><input name="name" maxlength="40" placeholder="Name, e.g. Retire at 60" aria-label="Plan name" required><button class="btn small primary">Save</button><button type="button" class="btn small" data-plan-cancel>Cancel</button></form>
     <div class="plan-people">
@@ -922,8 +928,6 @@ function viewRetire() {
         const age = Math.floor(ageOn(p.dob) ?? 40);
         return `<div class="plan-person"><h3><i class="sw s${i + 1}"></i>${esc(p.name)} <small>${p.dob ? `age ${age} now` : 'add a date of birth in Settings'}</small></h3>
           ${slider(`age:${p.id}`, 'Retires at', Math.max(age + 1, 50), 75, 1, w.retireAges[p.id], (v) => `${v}`)}
-          ${slider(`lump:${p.id}`, 'Tax-free cash', 0, 25, 1, Number(w.lumpPct[p.id]) || 0, (v) => `${v}%`)}
-          ${slider(`lumpAge:${p.id}`, `Take it at age (from ${earliestPensionAge(p.dob)})`, earliestPensionAge(p.dob), 75, 1, lumpAgeOf(p), (v) => `${v}`)}
         </div>`;
       }).join('')}
     </div>
@@ -947,6 +951,27 @@ function viewRetire() {
           ${slider(`work:${p.id}`, 'Earns a year (before tax, today’s money)', 0, 100000, 1000, Number(w.workIncome[p.id]) || 0, (v) => (v ? money(v) : 'nothing'))}
           ${slider(`workUntil:${p.id}`, `Until age (retires at ${w.retireAges[p.id]})`, Math.min(80, Number(w.retireAges[p.id]) + 1), 80, 1, Math.max(Number(w.workUntil[p.id]) || 0, Math.min(80, Number(w.retireAges[p.id]) + 1)), (v) => `${v}`)}</div>`).join('')}
         <small class="muted">Part-time, consulting or other paid work after leaving your main job. It’s taxed as earnings (with National Insurance until State Pension age), covers spending before your pensions and savings, and anything left over goes into savings. Counted once you’ve both retired.</small>`)}
+      ${ofKind('property').length ? group('company', coProfit > 0 ? 'Rental properties &amp; company' : 'Rental properties', `
+        ${(() => {
+        // Say how the rent really reaches you: from the company only as director's loan
+        // repayments and dividends; from properties in your names directly, taxed as income.
+        const bf = businessFlows(ppl, state.records);
+        const parts = [];
+        if (bf.companyCash > 0.5 || hasCompany()) parts.push(`<b>The property company</b> makes about ${money(Math.max(0, bf.companyCash))} a year after costs, mortgage payments and corporation tax. It stays in the company; you take it out only as director’s loan repayments (tax-free, while the loan lasts) and then dividends (taxed), as set below.`);
+        if (bf.cash - bf.companyCash > 0.5) parts.push(`<b>Properties in your names</b> bring in about ${money(bf.cash - bf.companyCash)} a year after costs and mortgage payments, paid to you and taxed as income.`);
+        return `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Count the rental properties in this plan</label>
+        <small class="muted biz-note">${parts.join(' ')}${w.includeBusiness ? '' : ' Unticked, the plan works as if you had no rental income.'}</small>`;
+      })()}
+        ${coProfit > 0 && w.includeBusiness ? `<h4 class="sub-h">Money from the company</h4>
+        <div class="seg small-seg" role="radiogroup" aria-label="Money from the company">
+          ${[['needed', 'As needed'], ['all', 'All'], ['fixed', 'Set amount']].map(([v, l]) => `<label><input type="radio" name="co-mode" value="${v}" ${w.companyMode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
+        </div>
+        ${w.companyMode === 'fixed' ? slider('companyDraw', 'A year (today’s money)', 0, coMax, 500, Math.min(coMax, w.companyDraw ?? Math.round(coProfit / 500) * 500), (v) => money(v)) : ''}
+        <small class="muted">${{
+          needed: 'Only what your spending needs; the rest stays in the company.',
+          all: `All the rental profit, plus a share of what built up (about ${money(coMax)} in your first year). Unspent money goes into savings.`,
+          fixed: 'This much a year while the company has the cash.',
+        }[w.companyMode]} The company keeps about ${money(coProfit)} a year of rental profit until you retire. ${dlaTotal ? `The first ${money(dlaTotal)} out repays your director’s loan tax-free; more is taxed as dividends.` : 'It’s taxed as dividends.'}</small>` : ''}`) : ''}
       ${homeRecs.length ? group('home', 'Our home', `
         <div class="seg small-seg" role="radiogroup" aria-label="Our home">
           ${[['keep', 'Keep it'], ['downsize', 'Move somewhere cheaper'], ['rent', 'Sell and rent']].map(([v, l]) => `<label><input type="radio" name="home-mode" value="${v}" ${hsale.mode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
@@ -958,36 +983,18 @@ function viewRetire() {
           ? slider('newHome', 'New home costs (today’s money)', 50000, Math.max(100000, Math.ceil(homeNow / 10000) * 10000), 10000, Math.min(hsale.newHome, Math.max(100000, Math.ceil(homeNow / 10000) * 10000)), (v) => money(v))
           : slider('rent', 'Rent a month (today’s money)', 500, 8000, 100, hsale.rent, (v) => money(v))}
         <div class="home-sale-note small" id="home-sale-note"></div>`}`) : ''}
-      ${coProfit > 0 ? group('company', 'Money from the company', `
-        <div class="seg small-seg" role="radiogroup" aria-label="Money from the company">
-          ${[['needed', 'As needed'], ['all', 'All'], ['fixed', 'Set amount']].map(([v, l]) => `<label><input type="radio" name="co-mode" value="${v}" ${w.companyMode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
-        </div>
-        ${w.companyMode === 'fixed' ? slider('companyDraw', 'A year (today’s money)', 0, coMax, 500, Math.min(coMax, w.companyDraw ?? Math.round(coProfit / 500) * 500), (v) => money(v)) : ''}
-        <small class="muted">${{
-          needed: 'Only what your spending needs; the rest stays in the company.',
-          all: `All the rental profit, plus a share of what built up (about ${money(coMax)} in your first year). Unspent money goes into savings.`,
-          fixed: 'This much a year while the company has the cash.',
-        }[w.companyMode]} The company keeps about ${money(coProfit)} a year of rental profit until you retire. ${dlaTotal ? `The first ${money(dlaTotal)} out repays your director’s loan tax-free; more is taxed as dividends.` : 'It’s taxed as dividends.'}${w.includeBusiness ? '' : ' <b>Tick “Count the rental properties in this plan” below to use it.</b>'}</small>`) : ''}
       ${group('grow', 'Saving &amp; growth', `
         ${slider('extraPct', 'Extra pension saving (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
         ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
         ${ofKind('property').length ? slider('rentGrowth', 'Rent increases (a year)', 0, 8, 0.5, w.rentGrowth, (v) => `${v}%`) : ''}
         ${ofKind('property').length ? slider('propertyGrowth', 'Property values rise (a year)', -2, 8, 0.5, w.propertyGrowth, (v) => `${v}%`) : ''}`)}
-      ${group('lump', 'Tax-free cash', `
-        ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension (at most ${money(RULES.lumpSumAllowance)} each), from 55, or 57 from April 2028. Set how much and when for each of you above.`)}`)}
+      ${group('lump', 'Tax-free cash from pensions', `
+        ${ppl.map((p) => `<div class="work-person"><b class="small">${esc(p.name)}</b>
+          ${slider(`lump:${p.id}`, 'Take as tax-free cash', 0, 25, 1, Number(w.lumpPct[p.id]) || 0, (v) => `${v}%`)}
+          ${slider(`lumpAge:${p.id}`, `At age (from ${earliestPensionAge(p.dob)})`, earliestPensionAge(p.dob), 75, 1, lumpAgeOf(p), (v) => `${v}`)}</div>`).join('')}
+        ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension (at most ${money(RULES.lumpSumAllowance)} each), from 55, or 57 from April 2028.`)}`)}
     </div>
-    <div class="toggle-row plan-foot">
-      ${ofKind('property').length ? (() => {
-        // Say how the rent really reaches you: from the company only as director's loan
-        // repayments and dividends; from properties in your names directly, taxed as income.
-        const bf = businessFlows(ppl, state.records);
-        const parts = [];
-        if (bf.companyCash > 0.5 || hasCompany()) parts.push(`<b>The property company</b> makes about ${money(Math.max(0, bf.companyCash))} a year after costs, mortgage payments and corporation tax. It stays in the company; you take it out only as director’s loan repayments (tax-free, while the loan lasts) and then dividends (taxed), as set under “Money from the company”.`);
-        if (bf.cash - bf.companyCash > 0.5) parts.push(`<b>Properties in your names</b> bring in about ${money(bf.cash - bf.companyCash)} a year after costs and mortgage payments, paid to you and taxed as income.`);
-        return `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Count the rental properties in this plan</label>
-        <small class="muted biz-note">${parts.join(' ')}${w.includeBusiness ? '' : ' Unticked, the plan works as if you had no rental income.'}</small>`;
-      })() : ''}
-    </div>
+
   </details>
   </aside>
   <div class="retire-main">
@@ -1101,7 +1108,26 @@ window.addEventListener('resize', () => {
 
 function scheduleAdviser() { clearTimeout(adviserTimer); adviserTimer = setTimeout(renderAdviser, 250); }
 
+document.addEventListener('click', (e) => {
+  const more = document.querySelector('.plan-more[open]');
+  if (more && !more.contains(e.target)) { more.open = false; state.planMoreOpen = false; }
+});
+// Remember it open across redraws (sync updates redraw the page).
+document.addEventListener('toggle', (e) => { if (e.target.classList?.contains('plan-more')) state.planMoreOpen = e.target.open; }, true);
 function renderRetireResults() { holdPlace(drawRetireResults); }
+// Same settings, whatever order the keys were added in.
+const stable = (v) => (Array.isArray(v) ? v.map(stable) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => [k, stable(v[k])])) : v);
+// Show whether what's on screen differs from the plan as saved.
+function markPlanState() {
+  const el = $('[data-plan-state]');
+  if (!el || !state.whatIf) return;
+  const a = assumptions();
+  const saved = state.activePlan ? planOf(state.activePlan) : fillPlan(planFrom(a, people()), a, people());
+  const key = (w) => JSON.stringify(stable({ ...w, survivor: undefined }));
+  const dirty = key(state.whatIf) !== key(saved);
+  el.textContent = dirty ? 'Unsaved changes' : 'Saved';
+  $('#plan-panel')?.classList.toggle('dirty', dirty);
+}
 function drawRetireResults() {
   const host = $('#retire-results');
   if (!host) return;
@@ -1136,8 +1162,8 @@ function drawRetireResults() {
     const l = s.lumps[p.id];
     const lAge = l ? Math.floor(proj.years.find((y) => y.year === l.year)?.ages[p.id] ?? 0) : 0;
     const cash = l ? ` · ${money(real ? l.real : l.amount)} tax-free cash at ${lAge} ${useLabel}` : '';
-    return tile(`${esc(p.name)}’s pensions at ${p.retireAge}`, money(real ? r.real : r.pot), `in ${r.year}${cash}`);
-  }).join('');
+    return `${esc(p.name)}’s pensions ${moneyShort(real ? r.real : r.pot)} at ${w.retireAges?.[p.id] ?? p.retireAge}${cash}`;
+  }).filter(Boolean).join(' · ');
   const sumHost = $('#retire-summary');
   if (sumHost) sumHost.innerHTML = `<div class="tiles summary-tiles">
       ${tile('Will it last?', s.ranOut ? `Short from ${s.ranOut}` : `To age ${a.endAge || 95} ✓`, s.ranOut ? shortText(s.shortfall, w.targetIncome, ppl) : `spending ${money(w.targetIncome)} a year in today’s money${real && s.retiredTax ? '' : s.retiredTax ? ` (${money(s.retiredTax.net)} in ${s.retiredTax.year})` : ''}`, s.ranOut ? 'neg' : 'pos')}
@@ -1145,12 +1171,11 @@ function drawRetireResults() {
         const fy = proj.years.find((y) => y.year === s.retiredTax.year);
         const m = (x) => money(real ? x / fy.deflate : x);
         const out = fy.spend + (fy.bucketCost || 0) + (fy.debtCost || 0);
-        return tile(`Your first year both retired (${fy.year})`, `${m(out)}<small>/yr to spend</small>`, `after ${m(fy.tax)} income tax (${pctFmt(s.retiredTax.effective)} of your income)${fy.surplus > 0.5 ? ` · ${m(fy.surplus)} more comes in and goes into savings` : ''} · ${modeText()}`);
+        return tile(`Your first year both retired (${fy.year})`, `${m(out)}<small>/yr to spend</small>`, `${fy.tax > 0.5 ? `after ${m(fy.tax)} income tax (${pctFmt(s.retiredTax.effective)} of your income)` : 'no income tax that year'}${fy.surplus > 0.5 ? ` · ${m(fy.surplus)} more comes in and goes into savings` : ''}`);
       })() : tile('Estimated income', `${money(s.incomeReal)}<small>/yr</small>`, `4% of pots + state & DB pensions${a.businessIncome ? ' + rental income' : ''}, today’s money`)}
-      ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}, ${modeText()}`)}
+      ${tile('Pots & savings when you’ve both retired', money(real ? s.totalAtRetireReal : s.totalAtRetire), `${s.retireYear}, ${modeText()}${potTiles ? `<br>${potTiles}` : ''}`)}
     </div>`;
-  host.innerHTML = `${potTiles ? `<div class="tiles two">${potTiles}</div>` : ''}
-    ${compareCard()}
+  host.innerHTML = `${compareCard()}
     ${incomeCard(proj, a)}
     ${survivorCard()}
     <section class="card">
@@ -1165,6 +1190,7 @@ function drawRetireResults() {
   if (!host.closest('[hidden]')) drawIncomeChart(proj, val);
   host.querySelectorAll('input[name=income-view]').forEach((r) => r.addEventListener('change', () => { state.incomeView = r.value; renderRetireResults(); }));
   const split = $('[data-spend-split]');
+  markPlanState();
   if (split) {
     split.innerHTML = spendSplit(proj, real);
     $('[data-use-now]', split)?.addEventListener('click', (e) => { state.whatIf.targetIncome = Math.min(300000, Math.max(10000, Number(e.currentTarget.dataset.useNow))); holdPlace(route); toast('Spending set to what you live on now'); });
@@ -1328,17 +1354,18 @@ function incomeCard(proj, a) {
     : `${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}<span><i class="sw inc-line"></i>${lineLabel}</span>`;
   return `<section class="card income-card">
     <h2>Your income in retirement ${modeChip()}</h2>
-    <ul class="income-story">${story.join('')}</ul>
     <div class="seg small-seg income-view" role="radiogroup" aria-label="Show">
       <label><input type="radio" name="income-view" value="sources" ${view === 'sources' ? 'checked' : ''}><span>Where it comes from</span></label>
       <label><input type="radio" name="income-view" value="uses" ${view === 'uses' ? 'checked' : ''}><span>Where it goes</span></label>
     </div>
     <p class="muted small">${view === 'uses'
-      ? 'Each year’s income before tax, split into what you spend, the income tax on it, and anything you don’t need that year, which goes into savings.'
-      : 'Each year’s income before tax, by source. The dashed line is ' + (extras ? 'everything going out (your spending, which includes the payments above)' : 'what you plan to spend') + ': bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Shown in actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
+      ? 'Each year’s income before tax: what you spend, the income tax, and anything not needed that year (into savings).'
+      : `Each year’s income before tax, by source. Bars above the dashed line (${extras ? 'everything going out' : 'your spending'}) are the tax and anything not needed that year.`} Tap or hover over a year for details.</p>
     <div class="legend">${legend}</div>
     <div class="chart-wrap" id="income-chart"></div>
     <p class="small income-year" id="income-year">${incomeYearText(yrs[0], used, v, ppl)}</p>
+    <h3 class="story-h">In short</h3>
+    <ul class="income-story">${story.join('')}</ul>
     ${kept ? `<p class="muted small">${money(kept)} is still in the company at the end of the plan (purple on the chart below). It counts towards inheritance tax.</p>` : ''}
     <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th>${extras ? '<th>Living</th><th>Payments</th><th>Going out</th>' : '<th>Spending</th>'}<th>Saved</th>${s.ranOut ? '<th>Short by</th>' : ''}</tr></thead><tbody>
       ${yrs.map((y) => {
@@ -2008,6 +2035,7 @@ function bindRetire() {
     holdPlace(route);
     toast('Back to standard settings. Tap “Save as our plan” to keep them.');
   });
+  // The "More" menu closes when you tap anywhere else.
   $('[data-undo-whatif]')?.addEventListener('click', () => {
     state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
     state.taxCalc = null;
@@ -2062,6 +2090,7 @@ function bindRetire() {
     await saveMeta({ plans: [...savedPlans(), { id, name, savedAt: new Date().toISOString(), plan: planCopy(state.whatIf) }] });
     toast(`Saved “${name}”`);
   });
+  main.querySelectorAll('.plan-menu button').forEach((b) => b.addEventListener('click', () => { state.planMoreOpen = false; const d = b.closest('details'); if (d) d.open = false; }));
   $('[data-plan-del]')?.addEventListener('click', async () => {
     const p = activePlan();
     if (!p || !confirm(`Delete the plan “${p.name}”?`)) return;
