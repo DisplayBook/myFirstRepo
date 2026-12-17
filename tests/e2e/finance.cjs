@@ -521,7 +521,10 @@ async function main() {
       await card.locator('#income-chart svg rect.bar.inc-spent').first().waitFor();
       await shot(alex, 'retirement-income-uses');
       await card.locator('label', { hasText: 'Where it comes from' }).click();
-      await card.locator(':scope > .legend span', { hasText: 'Spending' }).waitFor();
+      // With a mortgage, the dashed line is everything going out, and the story adds it up.
+      await card.locator(':scope > .legend span', { hasText: 'Everything going out' }).waitFor();
+      await card.locator('.out-note', { hasText: 'mortgage & loan payments' }).waitFor();
+      await card.locator('#income-year', { hasText: 'mortgage & loan payments' }).waitFor();
       // Spending too much: the tile says which years are short, and the chart shows what's missing.
       const spend = alex.locator('input[data-w=targetIncome]');
       const was = await spend.inputValue();
@@ -680,6 +683,7 @@ async function main() {
       await alex.locator('.sim-tax th', { hasText: 'Our plan (UK)' }).first().waitFor();
       // A new country redraws the page without going back to the top.
       const country = alex.locator('[name=country]');
+      await alex.waitForTimeout(800); // let the redraw for the plan choice finish
       await country.scrollIntoViewIfNeeded();
       await alex.mouse.wheel(0, 120);
       await alex.waitForTimeout(200);

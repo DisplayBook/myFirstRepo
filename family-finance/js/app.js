@@ -827,6 +827,7 @@ function viewRetire() {
     <div class="plan-groups">
       ${group('spend', 'Spending', `
         ${slider('targetIncome', 'A year after tax, in today’s money', 10000, 300000, 1000, w.targetIncome, (v) => money(v))}
+        <small class="muted">For the two of you, on living. Mortgage and loan payments, life insurance, rent and bucket-list items are paid on top (they’re part of the dashed line on the income chart).</small>
         ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['gradual', 'Gradually less'], ['flat', 'The same every year']], { dwz: 'All of it until the older of you is 75, then 85%, and 70% from 85.', gradual: '', flat: 'The same amount (after inflation) every year.' }[w.spendPattern])}
         ${w.spendPattern === 'gradual' ? `
         ${slider('spendDecline', 'Less each year (after inflation)', 0.5, 4, 0.5, w.spendDecline, (v) => `${v}%`)}
@@ -1082,6 +1083,22 @@ const incomeUses = (y) => {
   const planned = y.spend + (y.bucketCost || 0) + (y.debtCost || 0);
   return { spent: Math.max(0, planned - (y.shortfall || 0)), tax: y.tax || 0, saved: Math.max(0, y.surplus || 0) };
 };
+// What goes out each year, in parts: the dashed line on the income chart is all of it,
+// not only the spending slider.
+const OUT_PARTS = [
+  ['living', 'spending', 'your spending'],
+  ['care', 'care', 'care costs'],
+  ['debts', 'mortgage & loan payments', 'mortgage and loan payments'],
+  ['rent', 'rent', 'rent'],
+  ['insurance', 'life insurance', 'life insurance premiums'],
+  ['bucket', 'bucket list', 'bucket-list items'],
+];
+const outParts = (y) => {
+  const rent = y.rentCost || 0, insurance = y.insuranceCost || 0, care = y.careCost || 0;
+  return { living: Math.max(0, y.spend - care), care, debts: Math.max(0, (y.debtCost || 0) - rent - insurance), rent, insurance, bucket: y.bucketCost || 0 };
+};
+const hasExtras = (yrs) => yrs.some((y) => { const o = outParts(y); return OUT_PARTS.slice(1).some(([k]) => o[k] > 0.5); });
+const outText = (y, v) => { const o = outParts(y); return OUT_PARTS.filter(([k]) => o[k] > 0.5).map(([k, l]) => `${money(v(y, o[k]))} ${l}`).join(' + '); };
 const listWords = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
 // Retirement split into a few phases by where the money mainly comes from.
@@ -1139,10 +1156,20 @@ function incomeCard(proj, a) {
       : ' That money is taxed when it comes in, then saved.';
     story.push(`<li>In ${extra.length} year${extra.length === 1 ? '' : 's'} (${extra[0].year}${extra.length > 1 ? `–${extra[extra.length - 1].year}` : ''}) more comes in than you spend: ${money(tot)} in all (today’s money) goes into savings.${why}</li>`);
   }
+  // The dashed line is more than the spending slider when there are debts, premiums, rent or the bucket list.
+  const extras = hasExtras(yrs);
+  if (extras) {
+    const y0 = yrs.find((y) => { const o = outParts(y); return OUT_PARTS.slice(1).some(([k]) => o[k] > 0.5); });
+    const o = outParts(y0);
+    const kinds = OUT_PARTS.slice(1).filter(([k]) => yrs.some((y) => outParts(y)[k] > 0.5)).map(([, , w]) => w);
+    const fixed = OUT_PARTS.slice(1).some(([k]) => (k === 'debts' || k === 'insurance') && o[k] > 0.5);
+    story.unshift(`<li class="out-note">The dashed line is <b>everything going out</b>, not just your ${money(a.targetIncome)} spending: it adds ${esc(listWords(kinds))}. In ${y0.year}: ${outText(y0, v)} = <b>${money(v(y0, o.living + o.care + o.debts + o.rent + o.insurance + o.bucket))}</b>.${fixed && real ? ' Mortgage, loan and insurance payments stay the same in pounds, so in today’s money they shrink each year.' : ''}</li>`);
+  }
   if (s.ranOut) story.push(`<li class="warn-text">${shortText(s.shortfall, a.targetIncome, ppl)}</li>`);
+  const lineLabel = extras ? 'Everything going out' : 'Spending';
   const legend = view === 'uses'
     ? `${INCOME_USES.filter(([k]) => yrs.some((y) => incomeUses(y)[k] > 0.5)).map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}`
-    : `${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}<span><i class="sw inc-line"></i>Spending</span>`;
+    : `${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}<span><i class="sw inc-line"></i>${lineLabel}</span>`;
   return `<section class="card income-card">
     <h2>Your income in retirement ${modeChip()}</h2>
     <ul class="income-story">${story.join('')}</ul>
@@ -1152,15 +1179,15 @@ function incomeCard(proj, a) {
     </div>
     <p class="muted small">${view === 'uses'
       ? 'Each year’s income before tax, split into what you spend, the income tax on it, and anything you don’t need that year, which goes into savings.'
-      : 'Each year’s income before tax, by source. The dashed line is what you plan to spend: bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Shown in actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
+      : 'Each year’s income before tax, by source. The dashed line is ' + (extras ? 'everything going out (spending plus the payments above)' : 'what you plan to spend') + ': bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Shown in actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
     <div class="legend">${legend}</div>
     <div class="chart-wrap" id="income-chart"></div>
     <p class="small income-year" id="income-year">${incomeYearText(yrs[0], used, v, ppl)}</p>
     ${kept ? `<p class="muted small">${money(kept)} is still in the company at the end of the plan (purple on the chart below). It counts towards inheritance tax.</p>` : ''}
-    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th><th>Spending</th><th>Saved</th>${s.ranOut ? '<th>Short by</th>' : ''}</tr></thead><tbody>
+    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th>${extras ? '<th>Spending</th><th>Other payments</th><th>Going out</th>' : '<th>Spending</th>'}<th>Saved</th>${s.ranOut ? '<th>Short by</th>' : ''}</tr></thead><tbody>
       ${yrs.map((y) => {
         const tot = gross(y);
-        return `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${used.map(([k]) => `<td>${y.income[k] > 0.5 ? money(v(y, y.income[k])) : ''}</td>`).join('')}<td>${money(v(y, tot))}</td><td>${y.tax ? money(v(y, y.tax)) : ''}</td><td>${money(v(y, tot - (y.tax || 0)))}</td><td>${money(v(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0)))}</td><td>${y.surplus > 0.5 ? money(v(y, y.surplus)) : ''}</td>${s.ranOut ? `<td class="neg">${y.shortfall > 0.5 ? money(v(y, y.shortfall)) : ''}</td>` : ''}</tr>`;
+        return `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${used.map(([k]) => `<td>${y.income[k] > 0.5 ? money(v(y, y.income[k])) : ''}</td>`).join('')}<td>${money(v(y, tot))}</td><td>${y.tax ? money(v(y, y.tax)) : ''}</td><td>${money(v(y, tot - (y.tax || 0)))}</td>${extras ? (() => { const o = outParts(y); return `<td>${money(v(y, o.living + o.care))}</td><td>${o.debts + o.rent + o.insurance + o.bucket > 0.5 ? money(v(y, o.debts + o.rent + o.insurance + o.bucket)) : ''}</td>`; })() : ''}<td>${money(v(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0)))}</td><td>${y.surplus > 0.5 ? money(v(y, y.surplus)) : ''}</td>${s.ranOut ? `<td class="neg">${y.shortfall > 0.5 ? money(v(y, y.shortfall)) : ''}</td>` : ''}</tr>`;
       }).join('')}
     </tbody></table></div></details>
   </section>`;
@@ -1170,7 +1197,7 @@ function incomeYearText(y, used, v, ppl) {
   const u = incomeUses(y);
   const tot = used.reduce((t, [k]) => t + y.income[k], 0);
   const from = used.filter(([k]) => y.income[k] > 0.5).sort((x, z) => y.income[z[0]] - y.income[x[0]]).map(([k, l, c]) => `<span class="nowrap"><i class="sw ${c}"></i>${l} ${money(v(y, y.income[k]))}</span>`).join(' · ');
-  return `<b>${y.year}</b> <span class="muted">(${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')})</span>: ${money(v(y, tot))}${state.realMoney ? '' : ` <span class="muted">(${money(tot / y.deflate)} in today’s money)</span>`} comes in before tax: <b>${money(v(y, u.spent))}</b> spent, <b>${money(v(y, u.tax))}</b> income tax${u.saved > 0.5 ? `, <b>${money(v(y, u.saved))}</b> into savings` : ''}${y.shortfall > 0.5 ? `, <span class="warn-text">short by ${money(v(y, y.shortfall))}</span>` : ''}.<br><span class="muted">From:</span> ${from}`;
+  return `<b>${y.year}</b> <span class="muted">(${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')})</span>: ${money(v(y, tot))}${state.realMoney ? '' : ` <span class="muted">(${money(tot / y.deflate)} in today’s money)</span>`} comes in before tax: <b>${money(v(y, u.spent))}</b> spent${(() => { const o = outParts(y); return OUT_PARTS.slice(1).some(([k]) => o[k] > 0.5) ? ` <span class="muted">(${outText(y, v)})</span>` : ''; })()}, <b>${money(v(y, u.tax))}</b> income tax${u.saved > 0.5 ? `, <b>${money(v(y, u.saved))}</b> into savings` : ''}${y.shortfall > 0.5 ? `, <span class="warn-text">short by ${money(v(y, y.shortfall))}</span>` : ''}.<br><span class="muted">From:</span> ${from}`;
 }
 function drawIncomeChart(proj, val) {
   const host = $('#income-chart');
@@ -1196,7 +1223,7 @@ function drawIncomeChart(proj, val) {
       ? INCOME_USES.map(([k, l, c]) => ({ label: l, cls: c, values: yrs.map((y) => val(y, incomeUses(y)[k])) })).filter((x) => x.values.some((n) => n > 0.5))
       : used.map(([k, l, c]) => ({ label: l, cls: c, values: yrs.map((y) => val(y, y.income[k])) })),
     gap: s.ranOut ? { label: 'Short by', cls: 'inc-short', values: yrs.map((y) => val(y, y.shortfall || 0)) } : null,
-    line: uses ? null : { label: 'Spending', cls: 'inc-line', values: yrs.map((y) => val(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0))) },
+    line: uses ? null : { label: hasExtras(yrs) ? 'Going out' : 'Spending', cls: 'inc-line', values: yrs.map((y) => val(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0))) },
     markers, fmt: (x) => money(x), fmtShort: moneyShort, title: uses ? 'Where retirement income goes each year' : 'Income in retirement by source',
     totalLabel: 'Comes in before tax',
     onPick: yearEl ? (i) => { yearEl.innerHTML = incomeYearText(yrs[i], used, v, ppl); } : null,
