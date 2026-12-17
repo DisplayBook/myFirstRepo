@@ -134,6 +134,18 @@ async function main() {
       await page.locator('#save-item').click();
       await page.locator('#sheet').waitFor({ state: 'hidden' });
     };
+    // Today tiles open the booking's details; Edit opens the form, and saving goes back to the details.
+    const editFromDetails = async () => {
+      await page.locator('.item-view').waitFor();
+      await page.getByRole('button', { name: '✏️ Edit' }).click();
+      await page.locator('#item-form').waitFor();
+    };
+    const saveToDetails = async () => {
+      await page.locator('#save-item').click();
+      await page.locator('.item-view').waitFor();
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
+      await page.locator('#sheet').waitFor({ state: 'hidden' });
+    };
 
     await check('first run shows the trips screen and creates a trip', async () => {
       await page.getByRole('heading', { name: 'Your trips' }).waitFor();
@@ -257,12 +269,15 @@ async function main() {
       await save();
       const ev = page.locator('.ev', { hasText: 'Broadway show' });
       await ev.getByText('📎 2 documents').waitFor();
-      // Open the booking: view the image, add one more, remove the PDF.
+      // Open the booking (details, read only): view the image there.
       await ev.click();
+      await page.locator('.item-view').waitFor();
       await page.getByRole('button', { name: 'View seat-map.png' }).click();
       await page.locator('.doc-view img').waitFor();
       assert.match(await page.locator('.doc-view a', { hasText: 'Open' }).getAttribute('href'), /^blob:/);
       await shot(page, '03b-docs');
+      // Edit: add one more, remove the PDF.
+      await page.getByRole('button', { name: '✏️ Edit' }).click();
       await page.locator('#docs input[type=file]:not([data-camera])').setInputFiles({ name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('paid') });
       await page.locator('#docs').getByText('receipt.txt').waitFor();
       page.once('dialog', (d) => d.accept());
@@ -270,12 +285,16 @@ async function main() {
       await page.getByRole('button', { name: 'Remove tickets.pdf' }).waitFor({ state: 'detached' });
       assert.equal(await page.locator('#docs .doc').count(), 2);
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('.item-view').waitFor(); // back to the details
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
       await ev.getByText('📎 2 documents').waitFor();
       // Files over the limit are refused.
       await ev.click();
+      await page.getByRole('button', { name: '✏️ Edit' }).click();
       await page.locator('#docs input[type=file]:not([data-camera])').setInputFiles({ name: 'huge.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(11 * 1024 * 1024) });
       await page.getByText(/The limit is 10 MB/).waitFor();
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
     });
 
     await check('add a flight on day 1 and see it in the plan', async () => {
@@ -360,11 +379,13 @@ async function main() {
       await page.getByRole('button', { name: /Staying at|Pick up car/ }).first().waitFor().catch(() => {});
       await page.goto(`${BASE}#/today/2026-12-01`);
       await page.getByRole('button', { name: /Check in · Hotel Penn/ }).click();
+      await editFromDetails();
       await page.getByLabel('Cost', { exact: true }).fill('600');
       await page.getByLabel('Currency').selectOption('GBP');
       await page.getByLabel('Payment').selectOption('full');
-      await save();
+      await saveToDetails();
       await page.getByRole('button', { name: /MoMA/ }).first().click();
+      await editFromDetails();
       await page.getByLabel('Cost', { exact: true }).fill('50');
       await page.getByLabel('Currency').selectOption('USD');
       // A deposit: the extra fields appear, the balance is shown, too-large deposits are refused.
@@ -376,7 +397,7 @@ async function main() {
       await page.getByRole('textbox', { name: 'Deposit paid' }).fill('20');
       await page.getByText('Balance to pay: $30.00').waitFor();
       await page.getByLabel('Balance due by').fill('2026-11-30');
-      await save();
+      await saveToDetails();
       await page.getByText('£600.00 · paid').first().waitFor();
       await page.getByText('$50.00 · $20.00 deposit paid').first().waitFor();
       await page.getByRole('link', { name: 'Budget' }).click();
@@ -596,7 +617,7 @@ async function main() {
       await page.getByRole('button', { name: 'View Confirmation email.txt' }).click();
       await page.getByText('Text in this document').click();
       await page.locator('.doc-text pre', { hasText: 'BA178' }).waitFor();
-      await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
 
       // Get text from a photo already attached to a booking.
       await page.getByRole('button', { name: /Broadway show/ }).first().click();
@@ -605,7 +626,7 @@ async function main() {
       await page.locator('.doc-text pre', { hasText: 'Row G seats 12-13' }).waitFor();
       assert.ok(!calls.at(-1).body.output_config.format, 'transcription asks for plain text');
       await shot(page, '11-doc-text');
-      await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
     });
 
     await check('Today: live flight status and road delays', async () => {
@@ -926,11 +947,11 @@ async function main() {
       await tile.waitFor({ state: 'detached' });
       await page.goto(`${BASE}#/today/2026-12-06`);
       assert.equal(await page.locator('.ev', { hasText: 'Arrive London Heathrow (LHR)' }).count(), 0);
-      // A plain tap still opens a booking.
+      // A plain tap opens the booking's details.
       await page.goto(`${BASE}#/today/2026-12-02`);
       await page.locator('.ev .ev-btn').first().click();
-      await page.locator('#item-form').waitFor();
-      await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('.item-view').waitFor();
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
     });
 
     await check('directions: Google Maps by default, Apple Maps as a setting; in booking forms too', async () => {
@@ -939,11 +960,15 @@ async function main() {
       assert.equal(await page.locator('.ev', { hasText: 'Arrive John F. Kennedy' }).locator('.ev-go').count(), 0);
       const hotel = page.locator('.ev', { hasText: 'Check in · Hotel Penn' });
       assert.equal(await hotel.locator('.ev-go a').getAttribute('href'), 'https://www.google.com/maps/dir/?api=1&destination=40.7496%2C-73.9911');
-      // In the booking form, next to the address.
+      // In the booking's details and the form, next to the address.
       await hotel.locator('.ev-btn').click();
+      assert.equal(await page.locator('.view-row', { hasText: 'Address' }).getByRole('link', { name: /Directions/ }).getAttribute('href'),
+        'https://www.google.com/maps/dir/?api=1&destination=40.7496%2C-73.9911');
+      await page.getByRole('button', { name: '✏️ Edit' }).click();
       assert.equal(await page.locator('.place-field', { hasText: 'Address' }).getByRole('link', { name: /Directions/ }).getAttribute('href'),
         'https://www.google.com/maps/dir/?api=1&destination=40.7496%2C-73.9911');
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
       // Switch to Apple Maps.
       await page.goto(`${BASE}#/trip`);
       await page.getByLabel('Directions open in').selectOption('apple');
@@ -952,6 +977,30 @@ async function main() {
       await shot(page, '19-directions');
       await page.goto(`${BASE}#/trip`);
       await page.getByLabel('Directions open in').selectOption('google');
+    });
+
+    await check('tapping a tile shows the booking read only; Edit changes it and comes back to the details', async () => {
+      await page.goto(`${BASE}#/today/2026-12-01`);
+      await page.locator('.ev', { hasText: 'Check in · Hotel Penn' }).locator('.ev-btn').click();
+      const v = page.locator('.item-view');
+      await v.waitFor();
+      assert.equal(await page.locator('#item-form').count(), 0, 'no form until Edit');
+      assert.equal(await v.locator('input, textarea, select').count(), 0, 'nothing to type in');
+      await v.getByRole('heading', { name: /Hotel Penn/ }).waitFor();
+      const row = (label) => v.locator('.view-row', { has: page.locator('dt', { hasText: label }) }).locator('dd');
+      assert.equal(await row('Check-in').textContent(), 'Tue 1 Dec 2026, 15:00');
+      assert.equal(await row('Booking reference').textContent(), 'HP-778');
+      assert.equal(await row('Cost').textContent(), '£600.00 · paid in full');
+      assert.equal(await v.locator('dt', { hasText: 'Hotel / apartment name' }).count(), 0, 'the name is the heading');
+      await shot(page, '36-booking-details');
+      await v.getByRole('button', { name: '✏️ Edit' }).click();
+      await page.getByLabel('Booking reference').fill('HP-779');
+      await page.locator('#save-item').click(); // back on the details
+      await v.waitFor();
+      await page.getByText('Saved').first().waitFor();
+      assert.equal(await row('Booking reference').textContent(), 'HP-779');
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
+      await page.locator('.ev', { hasText: 'Check in · Hotel Penn' }).getByText('Ref HP-779').waitFor();
     });
 
     await check('compact tiles: essentials only, ⌄ expands one, Expand all / Collapse all', async () => {
