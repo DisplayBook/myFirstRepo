@@ -826,8 +826,9 @@ function viewRetire() {
     </div>
     <div class="plan-groups">
       ${group('spend', 'Spending', `
-        ${slider('targetIncome', 'A year after tax, in today’s money', 10000, 300000, 1000, w.targetIncome, (v) => money(v))}
-        <small class="muted">For the two of you, on living. Mortgage and loan payments, life insurance, rent and bucket-list items are paid on top (they’re part of the dashed line on the income chart).</small>
+        ${slider('targetIncome', 'Everything you spend in a year (after tax, today’s money)', 10000, 300000, 1000, w.targetIncome, (v) => money(v))}
+        <small class="muted">For the two of you, all of it: your mortgage and loan payments, life insurance and rent come out of this, and the rest is for living. Bucket-list items and care costs are extra.</small>
+        <p class="small spend-split" data-spend-split></p>
         ${sel('spendPattern', 'Pattern', [['dwz', 'More in the active years'], ['gradual', 'Gradually less'], ['flat', 'The same every year']], { dwz: 'All of it until the older of you is 75, then 85%, and 70% from 85.', gradual: '', flat: 'The same amount (after inflation) every year.' }[w.spendPattern])}
         ${w.spendPattern === 'gradual' ? `
         ${slider('spendDecline', 'Less each year (after inflation)', 0.5, 4, 0.5, w.spendDecline, (v) => `${v}%`)}
@@ -1050,6 +1051,8 @@ function drawRetireResults() {
   if (!host.closest('[hidden]')) stackedArea($('#chart'), { points: pts, series, markers, fmt: (v) => money(v), fmtShort: moneyShort, ageRows: ppl.map((p, i) => ({ label: p.name, cls: `s${i + 1}`, values: proj.years.map((y) => Math.floor(y.ages[p.id])) })) });
   if (!host.closest('[hidden]')) drawIncomeChart(proj, val);
   host.querySelectorAll('input[name=income-view]').forEach((r) => r.addEventListener('change', () => { state.incomeView = r.value; renderRetireResults(); }));
+  const split = $('[data-spend-split]');
+  if (split) split.innerHTML = spendSplit(proj, real);
   const hsNote = $('#home-sale-note');
   if (hsNote) {
     const h = s.homeSale;
@@ -1083,10 +1086,25 @@ const incomeUses = (y) => {
   const planned = y.spend + (y.bucketCost || 0) + (y.debtCost || 0);
   return { spent: Math.max(0, planned - (y.shortfall || 0)), tax: y.tax || 0, saved: Math.max(0, y.surplus || 0) };
 };
+// Under the spending slider: how the first year both retired splits, or a warning
+// when the payments are more than the spending set.
+function spendSplit(proj, real) {
+  const y = proj.years.find((x) => x.budget > 0);
+  if (!y) return '';
+  const m = (x) => money(real ? x / y.deflate : x);
+  const o = outParts(y);
+  const kinds = OUT_PARTS.filter(([k]) => ['debts', 'rent', 'insurance'].includes(k) && o[k] > 0.5);
+  if (!kinds.length) return `<span class="muted">In ${y.year} there’s no mortgage, loan, life insurance or rent to pay, so all of it is for living.</span>`;
+  const paid = kinds.map(([k, l]) => `${m(o[k])} ${l}`).join(' + ');
+  const ob = proj.summary.overBudget;
+  if (y.overBudget > 0.5) return `<span class="warn-text">⚠ <b>Too low:</b> in ${y.year}, ${paid} alone come to <b>${m(y.committed)}</b>, more than the ${m(y.budget)} you’ve set, so nothing is left for living. The plan still pays them, so you’d actually spend ${m(y.committed)}. Set it to at least <b>${money(ob?.needed || 0)}</b>, plus what you need to live on.</span>`;
+  return `In ${y.year}: ${paid} come out of it, leaving <b>${m(o.living)}</b> for living.${ob ? ` <span class="warn-text">⚠ In ${ob.year} the payments are more than your spending: set at least ${money(ob.needed)}.</span>` : ''}`;
+}
+
 // What goes out each year, in parts: the dashed line on the income chart is all of it,
 // not only the spending slider.
 const OUT_PARTS = [
-  ['living', 'spending', 'your spending'],
+  ['living', 'living', 'living costs'],
   ['care', 'care', 'care costs'],
   ['debts', 'mortgage & loan payments', 'mortgage and loan payments'],
   ['rent', 'rent', 'rent'],
@@ -1163,7 +1181,15 @@ function incomeCard(proj, a) {
     const o = outParts(y0);
     const kinds = OUT_PARTS.slice(1).filter(([k]) => yrs.some((y) => outParts(y)[k] > 0.5)).map(([, , w]) => w);
     const fixed = OUT_PARTS.slice(1).some(([k]) => (k === 'debts' || k === 'insurance') && o[k] > 0.5);
-    story.unshift(`<li class="out-note">The dashed line is <b>everything going out</b>, not just your ${money(a.targetIncome)} spending: it adds ${esc(listWords(kinds))}. In ${y0.year}: ${outText(y0, v)} = <b>${money(v(y0, o.living + o.care + o.debts + o.rent + o.insurance + o.bucket))}</b>.${fixed && real ? ' Mortgage, loan and insurance payments stay the same in pounds, so in today’s money they shrink each year.' : ''}</li>`);
+    const ob = s.overBudget;
+    const total = o.living + o.care + o.debts + o.rent + o.insurance + o.bucket;
+    story.unshift(`<li class="out-note">The dashed line is <b>everything going out</b>. ${(() => {
+      const onTop = kinds.filter((k) => ['bucket-list items', 'care costs'].includes(k));
+      const covered = kinds.filter((k) => !onTop.includes(k));
+      const top = onTop.length ? ` ${esc(listWords(onTop)).replace(/^./, (c) => c.toUpperCase())} ${onTop.length > 1 ? 'are' : 'is'} on top.` : '';
+      return covered.length ? `Your ${money(a.targetIncome)} a year covers ${esc(listWords(covered))}, and what’s left is for living.${top}` : `Your ${money(a.targetIncome)} a year is for living.${top}`;
+    })()} In ${y0.year}: ${outText(y0, v)} = <b>${money(v(y0, total))}</b>.${fixed && !ob ? ' As the mortgage, loans or insurance end, more is left for living.' : ''}</li>`);
+    if (ob) story.unshift(`<li class="warn-text">⚠ <b>Your spending is too low for your payments.</b> In ${ob.year} your mortgage, loans, insurance and rent come to ${money(ob.committedReal)} (today’s money), more than the ${money(ob.budgetReal)} set${ob.years > 1 ? `, and they are in ${ob.years} years in all` : ''}. They’re still paid, so the line shows what you’d really spend, with nothing left for living. Set spending to at least ${money(ob.needed)}, plus what you need to live on.</li>`);
   }
   if (s.ranOut) story.push(`<li class="warn-text">${shortText(s.shortfall, a.targetIncome, ppl)}</li>`);
   const lineLabel = extras ? 'Everything going out' : 'Spending';
@@ -1179,12 +1205,12 @@ function incomeCard(proj, a) {
     </div>
     <p class="muted small">${view === 'uses'
       ? 'Each year’s income before tax, split into what you spend, the income tax on it, and anything you don’t need that year, which goes into savings.'
-      : 'Each year’s income before tax, by source. The dashed line is ' + (extras ? 'everything going out (spending plus the payments above)' : 'what you plan to spend') + ': bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Shown in actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
+      : 'Each year’s income before tax, by source. The dashed line is ' + (extras ? 'everything going out (your spending, which includes the payments above)' : 'what you plan to spend') + ': bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Shown in actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
     <div class="legend">${legend}</div>
     <div class="chart-wrap" id="income-chart"></div>
     <p class="small income-year" id="income-year">${incomeYearText(yrs[0], used, v, ppl)}</p>
     ${kept ? `<p class="muted small">${money(kept)} is still in the company at the end of the plan (purple on the chart below). It counts towards inheritance tax.</p>` : ''}
-    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th>${extras ? '<th>Spending</th><th>Other payments</th><th>Going out</th>' : '<th>Spending</th>'}<th>Saved</th>${s.ranOut ? '<th>Short by</th>' : ''}</tr></thead><tbody>
+    <details><summary>Year by year</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${used.map(([, l]) => `<th>${l}</th>`).join('')}<th>Before tax</th><th>Tax</th><th>After tax</th>${extras ? '<th>Living</th><th>Payments</th><th>Going out</th>' : '<th>Spending</th>'}<th>Saved</th>${s.ranOut ? '<th>Short by</th>' : ''}</tr></thead><tbody>
       ${yrs.map((y) => {
         const tot = gross(y);
         return `<tr><td>${y.year}</td>${ppl.map((p) => `<td>${Math.floor(y.ages[p.id])}</td>`).join('')}${used.map(([k]) => `<td>${y.income[k] > 0.5 ? money(v(y, y.income[k])) : ''}</td>`).join('')}<td>${money(v(y, tot))}</td><td>${y.tax ? money(v(y, y.tax)) : ''}</td><td>${money(v(y, tot - (y.tax || 0)))}</td>${extras ? (() => { const o = outParts(y); return `<td>${money(v(y, o.living + o.care))}</td><td>${o.debts + o.rent + o.insurance + o.bucket > 0.5 ? money(v(y, o.debts + o.rent + o.insurance + o.bucket)) : ''}</td>`; })() : ''}<td>${money(v(y, y.spend + (y.bucketCost || 0) + (y.debtCost || 0)))}</td><td>${y.surplus > 0.5 ? money(v(y, y.surplus)) : ''}</td>${s.ranOut ? `<td class="neg">${y.shortfall > 0.5 ? money(v(y, y.shortfall)) : ''}</td>` : ''}</tr>`;

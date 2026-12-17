@@ -438,3 +438,33 @@ test('working after retiring: earnings counted and taxed, with National Insuranc
   assert.ok(y(ab, 2028).income.work > 0);
   assert.equal(y(ab, 2029).income.work, 0);
 });
+
+test('spending is everything you spend: debts and insurance come out of it, and too little is flagged', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 67 }];
+  const recs = [
+    { kind: 'account', type: 'isa', balance: 2000000, inRetirement: true },
+    { kind: 'liability', balance: 100000, rate: 0, payment: 1000, endDate: '2034-12-31' }, // £12,000 a year to 2034
+    { kind: 'policy', type: 'life', premium: 100, frequency: 'monthly', lifeTerm: 'whole', cover: 100000 }, // £1,200 a year
+  ];
+  const at = (target, yr) => project(people, recs, { targetIncome: target, spendPattern: 'flat', inflation: 0 }, NOW).years.find((y) => y.year === yr);
+  // £30,000 in all: £13,200 goes on the mortgage and insurance, £16,800 is left for living.
+  const y = at(30000, 2030);
+  near(y.budget, 30000);
+  near(y.committed, 13200);
+  near(y.spend, 16800);
+  near(y.spend + y.debtCost, 30000);
+  assert.equal(y.overBudget, 0);
+  // Once the mortgage ends, more is left for living; the total stays the same.
+  const after = at(30000, 2036);
+  near(after.spend, 28800);
+  near(after.spend + after.debtCost, 30000);
+  // £10,000 is less than the payments: they're still paid, nothing is left for living, and it's flagged.
+  const low = at(10000, 2030);
+  near(low.spend, 0);
+  near(low.overBudget, 3200);
+  near(low.spend + low.debtCost, 13200);
+  const ob = project(people, recs, { targetIncome: 10000, spendPattern: 'flat', inflation: 0 }, NOW).summary.overBudget;
+  assert.equal(ob.year, 2027);
+  assert.equal(ob.needed, 14000); // £13,200 rounded up to the next £1,000
+  assert.equal(project(people, recs, { targetIncome: 30000, spendPattern: 'flat', inflation: 0 }, NOW).summary.overBudget, null);
+});

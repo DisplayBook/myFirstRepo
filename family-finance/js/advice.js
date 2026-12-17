@@ -348,6 +348,12 @@ export function advise({ people, records, assumptions, now = new Date(), money }
     add('good', 'Die with Zero', 'dwz-ok', 'Your spending plan uses your money well',
       `At ${money(target)} a year the plan spends most of your savings by the end while keeping your home as a reserve.`);
   }
+  if (s.overBudget) {
+    const ob = s.overBudget;
+    add('act', 'Spending', 'over-budget', `Your spending doesn't cover your mortgage and other payments in ${ob.year}`,
+      `The ${money(target)} a year you've set is everything you spend, including mortgage and loan payments, life insurance and rent. In ${ob.year} those alone are ${money(ob.committedReal)} (today's money), so nothing is left for food, bills or anything else. `
+      + `The plan still pays them, but set your spending to at least ${money(ob.needed)} a year, plus what you need to live on.`);
+  }
   if (earliest && earliest.years < 0) {
     add('consider', 'Die with Zero', 'dwz-earlier', `You could both retire ${-earliest.years} year${earliest.years < -1 ? 's' : ''} earlier`,
       `At ${money(target)} a year the money would still last if you retired at ${proj.people.map((p) => `${earliest.ages[p.id]} (${p.name})`).join(' and ')}. Die with Zero calls this buying back time: healthy years in your 50s and 60s are worth far more than extra money in your 90s.`);

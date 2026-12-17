@@ -844,8 +844,16 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       abroadExtras += extras / deflate;
     }
     const travel = allRetired && a.travel && oldest < num(a.travel.until || 200) ? num(a.travel.amount) * deflate : 0;
-    const living = ab && ab.spend !== undefined ? num(ab.spend) * (1 + num(ab.fxShift)) : num(a.targetIncome);
-    const spend = allRetired ? living * phase * alone * deflate + careCost + extras + travel : 0;
+    const abroadLiving = !!(ab && ab.spend !== undefined);
+    const living = abroadLiving ? num(ab.spend) * (1 + num(ab.fxShift)) : num(a.targetIncome);
+    // The spending you set is everything you spend in a year: mortgage and loan payments,
+    // life insurance and rent come out of it, and what's left is for living. (Abroad, the
+    // country's cost of living is living only, so UK payments are on top.) If the payments
+    // are more than it, they're still paid: overBudget says by how much.
+    const budget = allRetired ? living * phase * alone * deflate : 0;
+    const committed = allRetired && !abroadLiving ? debt.payments + rentCost + insuranceCost : 0;
+    const overBudget = Math.max(0, committed - budget);
+    const spend = allRetired ? Math.max(0, budget - committed) + careCost + extras + travel : 0;
     // 'As needed': take from the company what this year's spending (and its tax) needs
     // after your other income, as far as the company's cash goes.
     if (bizNow && companyMode === 'needed' && !coForced) {
@@ -973,13 +981,22 @@ export function project(people, records, assumptions = {}, now = new Date()) {
       loan: coDraw ? coDraw.repaidTotal : 0, dividends: coDraw ? coTaken - coDraw.repaidTotal : 0,
       business: !bizNow && num(a.businessIncome) ? num(a.businessIncome) * deflate : 0,
     } : null;
-    snapshot(yEnd, { abroad: !!ab, abroadCost: extras, travel, rentCost, insuranceCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
+    snapshot(yEnd, { budget, committed, overBudget, abroad: !!ab, abroadCost: extras, travel, rentCost, insuranceCost, careCost, phase, income, surplus, companyKept, drawn, fixedIncome, bucketCost, debtCost, lumpSum: debt.lumpSum, taxFreeCash: lumpThisYear, lumpToDebts, dlaRepaid: coDraw ? coDraw.repaidTotal : 0, pensionDrawn, fromSavings, taxable, tax, taxBy, gross, net: gross - (taxOn ? tax : 0), spend, shortfall: need > 1 ? need : 0 });
   }
 
   const retireYear = lastRetireYear;
   const atLast = years.find((y) => y.year === retireYear) || years[years.length - 1];
   const potsAtLast = atLast.total;
+  // Years where the mortgage, loans, insurance and rent are more than the spending you
+  // set (which is meant to cover them): the first, how much, and the least that covers them all.
+  const over = years.filter((y) => y.overBudget > 0.5);
+  const overBudget = over.length ? {
+    year: over[0].year, years: over.length,
+    committedReal: over[0].committed / over[0].deflate, budgetReal: over[0].budget / over[0].deflate,
+    needed: Math.ceil(Math.max(...over.map((y) => (y.budget > 0 ? num(a.targetIncome) * (y.committed / y.budget) : 0))) / 1000) * 1000,
+  } : null;
   const summary = {
+    overBudget,
     retireYear,
     atRetire,
     totalAtRetire: potsAtLast,
