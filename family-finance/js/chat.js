@@ -51,12 +51,13 @@ const yesNo = (b) => (b ? 'yes' : 'no');
  * The household brief sent to Claude. `assumptions` are the ones in use (the saved
  * plan, or the what-if sliders on the retirement screen).
  */
-export function buildContext({ meta = {}, records = [], assumptions = {}, now = new Date(), whatIf = false }) {
+export function buildContext({ meta = {}, records = [], assumptions = {}, now = new Date(), whatIf = false, viewing = '' }) {
   const people = meta.people || [];
   const L = [];
   const today = now.toISOString().slice(0, 10);
   L.push(`Today: ${today}. UK tax year ${RULES.taxYear}. Currency: ${meta.currency || 'GBP'}.`);
   if (meta.name) L.push(`Household: ${clip(meta.name, 80)}`);
+  if (viewing) L.push(`While asking, the user is looking at ${viewing}. "What I'm looking at" means that screen: explain it from the figures below.`);
 
   // ----- people -----
   L.push('\n## People');

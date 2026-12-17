@@ -506,3 +506,31 @@ details.plan:not([open]) .plan-sum::after { display: none; }
 .plan-group label.check { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: flex-start; gap: .5rem; font-size: .92rem; line-height: 1.35; } .plan-group label.check input { width: 20px; height: 20px; flex: none; margin: 0; }
 .plan-more[open] { flex-basis: 100%; }
 .plan-more .plan-menu { position: static; box-shadow: none; min-width: 0; margin-top: .5rem; flex-direction: row; flex-wrap: wrap; gap: .4rem 1rem; padding: .6rem .8rem; }
+
+/* The adviser beside every page, on computers. */
+.dock[hidden] { display: none; }
+@media (min-width: 1200px) {
+  .dock { position: fixed; z-index: 7; top: 0; right: 0; bottom: 0; }
+  body.has-dock { padding-right: 380px; }
+  body.has-dock .dock { width: 380px; border-left: 1px solid var(--line); background: var(--card); }
+  .dock-panel { height: 100%; display: flex; flex-direction: column; padding: .8rem 1rem .6rem; box-sizing: border-box; }
+  .dock-head { display: flex; align-items: center; gap: .4rem; }
+  .dock-head b { margin-right: auto; font-size: 1.05rem; }
+  .dock-head a.btn { text-decoration: none; }
+  .dock-note { margin: .4rem 0 .2rem; }
+  .dock .chat-log { flex: 1 1 auto; overflow-y: auto; margin: .4rem 0; padding-right: .2rem; scrollbar-width: thin; }
+  .dock .chat-starters { flex: none; }
+  .dock .chat-input { position: static; flex: none; }
+  .dock .bubble { max-width: 100%; font-size: .92rem; }
+  .dock .msg.me .bubble { max-width: 90%; }
+  .dock-tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); writing-mode: vertical-rl; padding: .9rem .45rem; border: 1px solid var(--line); border-right: 0; border-radius: 12px 0 0 12px; background: var(--accent); color: var(--accent-ink, #fff); font: inherit; font-weight: 600; font-size: .85rem; cursor: pointer; box-shadow: var(--shadow); }
+  /* Less room for the page: the plan panel goes above the results until the window is wide. */
+  body.has-dock .retire-layout { grid-template-columns: 330px minmax(0, 1fr); gap: 1rem; }
+  body.has-dock main.wide, body.has-dock main.dash { padding: 1.1rem 1.25rem; }
+}
+@media (min-width: 1200px) and (max-width: 1499px) {
+  body.has-dock .retire-layout { display: block; }
+  body.has-dock .plan-side { position: static; max-height: none; overflow: visible; margin-bottom: 1rem; }
+  body.has-dock .plan-side .plan-people, body.has-dock .plan-side .plan-groups { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+}
+@media (min-width: 1200px) { body.dock-closed { padding-right: 2.6rem; } }
