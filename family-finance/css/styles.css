@@ -460,3 +460,4 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .mode-chip { display: inline-block; vertical-align: middle; margin-left: .4rem; padding: .1rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; background: var(--accent-soft); color: var(--accent); }
 .mode-chip.actual { background: color-mix(in srgb, #e2a72e 18%, transparent); color: #b7791f; }
 @media (prefers-color-scheme: dark) { .mode-chip.actual { color: #f0c36b; } }
+.spend-split { margin: .4rem 0 0; line-height: 1.45; }
