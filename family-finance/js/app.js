@@ -22,7 +22,7 @@ const state = {
   meta: {}, records: [], status: { state: 'connecting' }, ready: false, member: true,
   locked: false, encrypted: false, // an encrypted shared household, and whether this device can open it
   whatIf: null, // retirement sliders (not saved until "Save as our plan")
-  realMoney: localStorage.getItem('ff-money') === 'today', // actual prices unless this device chose today's money
+  realMoney: localStorage.getItem('ff-money') !== 'actual', // today's money unless this device chose actual prices
 };
 let store = null;
 let stopListening = null;
@@ -356,6 +356,21 @@ async function saveMeta(patch) {
 
 // Which kind of amounts the retirement page is showing.
 const modeText = () => (state.realMoney ? 'today’s money' : 'actual prices');
+// What the two ways of showing money mean, with an example from your own plan.
+function moneyNote() {
+  const a = assumptions();
+  const infl = Number(a.inflation) || 2.5;
+  const w = state.whatIf || {};
+  const spend = Number(w.targetIncome ?? a.targetIncome) || 40000;
+  const y0 = new Date().getFullYear();
+  const yr = people().length ? Math.max(y0 + 10, Math.min(y0 + 40, bothRetiredYear() || y0 + 10)) : y0 + 20;
+  const later = spend * (1 + infl / 100) ** (yr - y0);
+  return state.realMoney
+    ? `<b>Today’s money:</b> every amount is what it would buy now, like your ${money(spend)} spending, so you can compare years directly. In actual prices (${infl}% a year inflation) that’s about ${money(later)} in ${yr}.`
+    : `<b>Actual prices:</b> the pounds you’ll actually see in each year, with ${infl}% a year inflation built in, so later years look bigger. Your ${money(spend)} spending (today’s money) is about ${money(later)} in ${yr}.`;
+}
+// A small label on charts saying which kind of money they show.
+const modeChip = () => `<span class="mode-chip ${state.realMoney ? 'today' : 'actual'}">${state.realMoney ? 'Today’s money' : 'Actual prices'}</span>`;
 
 // The year you've both retired on the saved plan, and a home or property's value then.
 const bothRetiredYear = () => {
@@ -701,9 +716,10 @@ function viewRetire() {
   <div class="money-mode" role="radiogroup" aria-label="Show amounts as" title="Actual prices: what things will cost or be worth in each year. Today’s money: future amounts shrunk by ${a.inflation}% a year inflation, so you can compare them with prices today.">
     <span class="muted small">Show amounts as</span>
     <div class="seg">
-      <label><input type="radio" name="money-mode" value="actual" ${state.realMoney ? '' : 'checked'}><span>Actual prices</span></label>
       <label><input type="radio" name="money-mode" value="today" ${state.realMoney ? 'checked' : ''}><span>Today’s money</span></label>
+      <label><input type="radio" name="money-mode" value="actual" ${state.realMoney ? '' : 'checked'}><span>Actual prices</span></label>
     </div>
+    <p class="muted small money-note" id="money-note">${moneyNote()}</p>
   </div></div>
   <div id="retire-summary"></div>
   <div class="retire-layout">
@@ -945,7 +961,7 @@ function renderRetireResults() {
     ${incomeCard(proj, a)}
     ${survivorCard()}
     <section class="card">
-      <h2>Pots over time</h2>
+      <h2>Pots over time ${modeChip()}</h2>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}<span><i class="sw star">★</i>Bucket list</span></div>
       <div class="chart-wrap" id="chart"></div>
       <details><summary>Table</summary><div class="tscroll"><table class="tbl"><thead><tr><th>Year</th>${ppl.map((p) => `<th>${esc(p.name)} age</th>`).join('')}${series.map((x) => `<th>${x.label}</th>`).join('')}<th>Total</th><th>Taken out</th><th>Tax</th></tr></thead><tbody>
@@ -1050,7 +1066,7 @@ function incomeCard(proj, a) {
     ? `${INCOME_USES.filter(([k]) => yrs.some((y) => incomeUses(y)[k] > 0.5)).map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}`
     : `${used.map(([, l, c]) => `<span><i class="sw ${c}"></i>${l}</span>`).join('')}${s.ranOut ? '<span><i class="sw inc-short"></i>Not enough (short by)</span>' : ''}<span><i class="sw inc-line"></i>Spending</span>`;
   return `<section class="card income-card">
-    <h2>Your income in retirement</h2>
+    <h2>Your income in retirement ${modeChip()}</h2>
     <ul class="income-story">${story.join('')}</ul>
     <div class="seg small-seg income-view" role="radiogroup" aria-label="Show">
       <label><input type="radio" name="income-view" value="sources" ${view === 'sources' ? 'checked' : ''}><span>Where it comes from</span></label>
@@ -1058,7 +1074,7 @@ function incomeCard(proj, a) {
     </div>
     <p class="muted small">${view === 'uses'
       ? 'Each year’s income before tax, split into what you spend, the income tax on it, and anything you don’t need that year, which goes into savings.'
-      : 'Each year’s income before tax, by source. The dashed line is what you plan to spend: bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
+      : 'Each year’s income before tax, by source. The dashed line is what you plan to spend: bars go above it by the tax, and by anything not needed that year (see “Where it goes”).'} ${real ? '' : 'Shown in actual prices: later years look bigger because of inflation; choose “Today’s money” at the top to compare years.'} Tap or hover over a year for details.</p>
     <div class="legend">${legend}</div>
     <div class="chart-wrap" id="income-chart"></div>
     <p class="small income-year" id="income-year">${incomeYearText(yrs[0], used, v, ppl)}</p>
@@ -1076,7 +1092,7 @@ function incomeYearText(y, used, v, ppl) {
   const u = incomeUses(y);
   const tot = used.reduce((t, [k]) => t + y.income[k], 0);
   const from = used.filter(([k]) => y.income[k] > 0.5).sort((x, z) => y.income[z[0]] - y.income[x[0]]).map(([k, l, c]) => `<span class="nowrap"><i class="sw ${c}"></i>${l} ${money(v(y, y.income[k]))}</span>`).join(' · ');
-  return `<b>${y.year}</b> <span class="muted">(${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')})</span>: ${money(v(y, tot))} comes in before tax: <b>${money(v(y, u.spent))}</b> spent, <b>${money(v(y, u.tax))}</b> income tax${u.saved > 0.5 ? `, <b>${money(v(y, u.saved))}</b> into savings` : ''}${y.shortfall > 0.5 ? `, <span class="warn-text">short by ${money(v(y, y.shortfall))}</span>` : ''}.<br><span class="muted">From:</span> ${from}`;
+  return `<b>${y.year}</b> <span class="muted">(${ppl.map((p) => `${esc(p.name)} ${Math.floor(y.ages[p.id])}`).join(', ')})</span>: ${money(v(y, tot))}${state.realMoney ? '' : ` <span class="muted">(${money(tot / y.deflate)} in today’s money)</span>`} comes in before tax: <b>${money(v(y, u.spent))}</b> spent, <b>${money(v(y, u.tax))}</b> income tax${u.saved > 0.5 ? `, <b>${money(v(y, u.saved))}</b> into savings` : ''}${y.shortfall > 0.5 ? `, <span class="warn-text">short by ${money(v(y, y.shortfall))}</span>` : ''}.<br><span class="muted">From:</span> ${from}`;
 }
 function drawIncomeChart(proj, val) {
   const host = $('#income-chart');
@@ -1136,7 +1152,7 @@ function renderAssets(proj, a, { pts, markers, val }) {
     </div>
     ${valuesCard(proj, a)}
     <section class="card assets-card">
-      <h2>Everything you own</h2>
+      <h2>Everything you own ${modeChip()}</h2>
       <p class="muted small">Personal and business, as the plan goes on (${modeText()}): pensions and savings as in the projection (after what you spend), your home and rental properties rising ${a.propertyGrowth ?? 3}% a year, cars losing value, mortgages and debts paid down.</p>
       <div class="legend">${series.map((x) => `<span><i class="sw ${x.cls}"></i>${x.label}</span>`).join('')}</div>
       <div class="chart-wrap" id="assets-chart"></div>
@@ -1705,6 +1721,8 @@ function bindRetire() {
   main.querySelectorAll('input[name=money-mode]').forEach((r) => r.addEventListener('change', () => {
     state.realMoney = r.value === 'today';
     localStorage.setItem('ff-money', r.value);
+    const note = $('#money-note');
+    if (note) note.innerHTML = moneyNote();
     renderRetireResults();
   }));
   $('#biz')?.addEventListener('change', (e) => { state.whatIf.includeBusiness = e.target.checked; renderRetireResults(); });
