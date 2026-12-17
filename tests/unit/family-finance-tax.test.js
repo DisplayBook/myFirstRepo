@@ -468,3 +468,28 @@ test('spending is everything you spend: debts and insurance come out of it, and 
   assert.equal(ob.needed, 14000); // £13,200 rounded up to the next £1,000
   assert.equal(project(people, recs, { targetIncome: 30000, spendPattern: 'flat', inflation: 0 }, NOW).summary.overBudget, null);
 });
+
+test('average property costs fill in what a property leaves blank', async () => {
+  const { propertyMetrics, setPropertyCostDefaults, propertyCosts } = await import('../../family-finance/js/calc.js');
+  const blankCosts = { kind: 'property', rent: 1000, value: 200000 };
+  const own = { kind: 'property', rent: 1000, value: 200000, voidPct: 0, maintenance: 600, insurance: 300 };
+  setPropertyCostDefaults({ voidPct: 5, maintPct: 8, runPct: 3 });
+  try {
+    const m = propertyMetrics(blankCosts);
+    near(m.income, 12000 * 0.95);
+    near(m.expenses, 12000 * 0.95 * 0.11); // 8% maintenance + 3% running costs of the rent collected
+    assert.deepEqual(propertyCosts(blankCosts).own, { voids: false, maint: false, run: false });
+    // A property's own figures win (0% voids entered counts as entered).
+    const o = propertyMetrics(own);
+    near(o.income, 12000);
+    near(o.expenses, 900);
+    // The projection uses them too: less company cash with the averages.
+    const people = [{ id: 'a', name: 'A', dob: '1970-01-01', retireAge: 60 }];
+    const withAvg = project(people, [{ ...blankCosts, heldBy: 'company' }], {}, NOW).years.at(-1);
+    setPropertyCostDefaults(null);
+    const without = project(people, [{ ...blankCosts, heldBy: 'company' }], {}, NOW).years.at(-1);
+    assert.ok(withAvg.assets.businessCash < without.assets.businessCash || withAvg.companyKept < without.companyKept);
+  } finally {
+    setPropertyCostDefaults(null);
+  }
+});

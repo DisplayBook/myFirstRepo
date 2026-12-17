@@ -221,22 +221,49 @@ export function mortgagePayment(p) {
   return bal * r;
 }
 
+// Average costs for rental properties, as % of the rent, used where a property has no
+// figure of its own: empty periods, repairs & maintenance (a reserve for big items too)
+// and running costs (insurance, safety certificates, accountant). The app sets these
+// from the household's settings; unset, nothing is assumed.
+export const PROPERTY_COST_DEFAULTS = { voidPct: 5, maintPct: 8, runPct: 3 };
+let propCostAvg = { voidPct: null, maintPct: 0, runPct: 0 };
+export function setPropertyCostDefaults(d) {
+  propCostAvg = d ? { voidPct: num(d.voidPct), maintPct: num(d.maintPct), runPct: num(d.runPct) } : { voidPct: null, maintPct: 0, runPct: 0 };
+}
+const blank = (v) => v === undefined || v === null || v === '';
+/** Which costs a property uses: its own figures, or the averages where it has none. */
+export function propertyCosts(p) {
+  const ownVoids = !blank(p.voidPct) || propCostAvg.voidPct === null;
+  const ownMaint = !blank(p.maintenance);
+  const ownRun = !blank(p.insurance) || !blank(p.otherCosts);
+  return {
+    voidPct: ownVoids ? num(p.voidPct) : propCostAvg.voidPct,
+    maintPct: ownMaint ? 0 : propCostAvg.maintPct, // % of the rent collected
+    runPct: ownRun ? 0 : propCostAvg.runPct,
+    own: { voids: ownVoids, maint: ownMaint, run: ownRun },
+  };
+}
+
 export function propertyMetrics(p) {
   const value = num(p.value);
   const debt = num(p.mortgageBalance);
+  const c = propertyCosts(p);
   const rentYear = num(p.rent) * 12 + num(p.otherIncome) * 12;
-  const income = rentYear * (1 - pct(p.voidPct));
+  const income = rentYear * (1 - pct(c.voidPct));
   const management = income * pct(p.mgmtPct);
+  const maintAvg = income * pct(c.maintPct);
+  const runAvg = income * pct(c.runPct);
   const fixedCosts = num(p.insurance) + num(p.maintenance) + num(p.serviceCharge) + num(p.otherCosts);
   const mortgageYear = mortgagePayment(p) * 12;
-  const expenses = management + fixedCosts;
+  const expenses = management + maintAvg + runAvg + fixedCosts;
   const net = income - expenses - mortgageYear;
   return {
     value, debt, equity: value - debt,
     ltv: value ? debt / value : 0,
     grossYield: value ? rentYear / value : 0,
     netYield: value ? (income - expenses) / value : 0,
-    rentYear, income, expenses, mortgageYear, net, netMonth: net / 12,
+    rentYear, income, voids: rentYear - income, management, maintAvg, runAvg, fixedCosts, costs: c,
+    expenses, mortgageYear, net, netMonth: net / 12,
   };
 }
 
@@ -331,8 +358,9 @@ export function propertyList(people, records) {
     return {
       id: x.id, name: x.name || 'Property',
       company: x.heldBy === 'company', owners,
-      rent: (num(x.rent) + num(x.otherIncome)) * 12 * (1 - pct(x.voidPct)),
-      mgmtPct: pct(x.mgmtPct),
+      rent: (num(x.rent) + num(x.otherIncome)) * 12 * (1 - pct(propertyCosts(x).voidPct)),
+      // The letting fee and any average costs are all a share of the rent collected.
+      mgmtPct: pct(x.mgmtPct) + pct(propertyCosts(x).maintPct) + pct(propertyCosts(x).runPct),
       fixed: num(x.insurance) + num(x.maintenance) + num(x.serviceCharge) + num(x.otherCosts),
       mortgage: { balance: num(x.mortgageBalance), rate: pct(x.mortgageRate), repayment: x.mortgageType === 'repayment', years: num(x.mortgageYears), payment: num(x.mortgagePayment) },
       value: num(x.value),

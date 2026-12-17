@@ -173,6 +173,20 @@ async function main() {
       await alex.goto(`${BASE}#/business`);
       await add(alex, 'property', { name: '14 Mill Lane', heldBy: await alex.evaluate(() => 'joint'), value: 240000, lender: 'TMW', mortgageBalance: 168000, mortgageRate: 4.5, mortgageEnd: '2027-01-31', rent: 1250, insurance: 320, maintenance: 900, otherCosts: 300 });
       await add(alex, 'property', { name: 'Flat 3, Quay House', value: 185000, lender: 'Paragon', mortgageBalance: 120000, mortgageRate: 5.1, mortgageEnd: '2028-05-31', rent: 950, serviceCharge: 1800 });
+      // Average costs: shown with the typical defaults, and changing one updates the cash flow.
+      await alex.locator('.prop-costs [data-propcost=maintPct]').waitFor();
+      const flow0 = await alex.locator('.tile', { hasText: 'Net cash flow' }).textContent();
+      await alex.locator('.prop-costs [data-propcost=maintPct]').fill('20');
+      await alex.locator('.prop-costs [data-propcost=maintPct]').dispatchEvent('change');
+      await alex.waitForFunction((f) => !document.querySelector('.tiles').textContent.includes(f.replace('Net cash flow', '').split('/mo')[0]), flow0);
+      // Back to 8% (a sync can redraw the page mid-edit, so try until it sticks).
+      for (let i = 0; i < 6; i += 1) {
+        await alex.waitForTimeout(700);
+        await alex.evaluate(() => { const el = document.querySelector('.prop-costs [data-propcost=maintPct]'); el.value = '8'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+        await alex.waitForTimeout(700);
+        if (await alex.locator('.prop-costs [data-propcost=maintPct][value="8"]').count()) break;
+      }
+      await alex.locator('.prop-costs [data-propcost=maintPct][value="8"]').waitFor();
       await alex.locator('[data-add="policy"]').click();
       await sheet(alex).locator('[name=type]').selectOption('landlord');
       await sheet(alex).locator('[name=propertyId]').selectOption({ label: '14 Mill Lane' });
