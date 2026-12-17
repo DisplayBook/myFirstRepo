@@ -719,3 +719,12 @@ body.locked main, body.locked .topbar, body.locked .tabbar, body.locked #fab { v
 .wx span { white-space: nowrap; }
 .wx-place { font-weight: 600; }
 .wx-note { text-align: center; margin: 18px 0 0; }
+
+/* Booking details (read only) */
+.view-list { margin: 8px 0 12px; border-top: 1px solid var(--line); }
+.view-row { display: grid; grid-template-columns: 8em 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.view-row dt { color: var(--muted); font-size: .9rem; }
+.view-row dd { margin: 0; overflow-wrap: anywhere; }
+.view-notes { white-space: pre-wrap; }
+.view-h { margin: 16px 0 6px; font-size: 1rem; }
+@media (max-width: 360px) { .view-row { grid-template-columns: 1fr; gap: 2px; } }

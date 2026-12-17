@@ -442,7 +442,7 @@ function eventRow(ev, { live = false, state = '' } = {}) {
   const tall = open && (longNotes || !!liveBox || meta.length > 4);
   return `<li class="ev ${open ? 'open' : 'compact'} ${state}" style="--c:${def.color}" data-item="${esc(ev.item.id)}">
     ${canEdit() ? `<button type="button" class="swipe-del" data-item="${esc(ev.item.id)}" tabindex="-1" aria-label="Delete ${esc(itemTitle(ev.item))}">Delete</button>` : ''}
-    <button type="button" class="ev-btn" data-edit="${esc(ev.item.id)}" aria-label="${esc(`${t12(time)} ${ev.label}. Edit`)}">
+    <button type="button" class="ev-btn" data-details="${esc(ev.item.id)}" aria-label="${esc(`${t12(time)} ${ev.label}. Details`)}">
       <span class="ev-time">${esc(t12(time))}<small>${esc(endT)}</small></span>
       <span class="ev-icon" aria-hidden="true">${evIcon(ev)}</span>
       <span class="ev-body"><strong>${esc(ev.label)}</strong>
@@ -2313,6 +2313,8 @@ function renderTrips() {
 main.addEventListener('click', (e) => {
   const open = e.target.closest('[data-open]');
   if (open) { openTrip(open.dataset.open, open.dataset.kind); go('#/today'); return; }
+  const details = e.target.closest('[data-details]');
+  if (details) { const it = S.items.find((i) => i.id === details.dataset.details); if (it) openItemView(it); return; }
   const edit = e.target.closest('[data-edit]');
   if (edit) { const it = S.items.find((i) => i.id === edit.dataset.edit); if (it) openItemForm(it.type, it); return; }
   if (e.target.closest('[data-plan-basics]')) { openPlanBasics(); return; }
@@ -2514,7 +2516,66 @@ function defaultTimes(type) {
   }
 }
 
-function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], onSaved, lookup = null } = {}) {
+/** A booking's details, read only, with Edit (admins) to change them. */
+function openItemView(item) {
+  const it = S.items.find((i) => i.id === item.id) || item;
+  const def = TYPES[it.type];
+  const when = (v) => (v ? `${fmtDate(datePart(v), { long: true })}${timePart(v) ? `, ${t12(timePart(v))}` : ''}` : '');
+  const link = (v) => (/^https?:\/\//i.test(v) ? `<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v.replace(/^https?:\/\/(www\.)?/i, '').slice(0, 60))}</a>` : esc(v));
+  const rows = [];
+  for (const f of def.fields) {
+    const v = it[f.key];
+    let html = '';
+    if (f.key === 'title' && itemTitle(it).includes(String(v || ''))) continue; // it's the heading
+    switch (f.kind) {
+      case 'place':
+        if (!v?.name) break;
+        html = `${esc(v.name)}${hasCoords(v) || v.name ? `<br><a class="small" href="${esc(directionsUrl(null, v))}" target="_blank" rel="noopener">🧭 Directions</a>` : ''}`;
+        break;
+      case 'datetime': html = esc(when(v)); break;
+      case 'money': {
+        // Cost and payment on one line.
+        if (!hasCost(it)) break;
+        const cur = it.currency || homeCurrency(S.meta);
+        const pay = payment(it);
+        html = esc(`${fmtMoney(Number(it.cost), cur)} · ${pay.status === 'full' ? 'paid in full'
+          : pay.status === 'deposit' ? `${fmtMoney(pay.paid, cur)} deposit paid, ${fmtMoney(pay.due, cur)} to pay${pay.balanceDue ? ` by ${fmtDate(pay.balanceDue)}` : ''}`
+            : `not paid yet${pay.balanceDue ? `, due ${fmtDate(pay.balanceDue)}` : ''}`}`);
+        break;
+      }
+      case 'payment': break;
+      case 'textarea': if (v) html = `<span class="view-notes">${esc(v)}</span>`; break;
+      case 'checkbox': if (v) html = 'Yes'; break;
+      default:
+        if (v === undefined || v === null || v === '') break;
+        html = f.key === 'phone' ? `<a href="tel:${esc(String(v).replace(/[^\d+]/g, ''))}">${esc(v)}</a>` : link(String(v));
+    }
+    if (html) rows.push(`<div class="view-row"><dt>${esc(f.label.replace(/\s*\(.*\)$/, ''))}</dt><dd>${html}</dd></div>`);
+  }
+  const files = S.files.filter((f) => f.itemId === it.id);
+  openSheet(`<div class="item-view">
+    <div class="sheet-head"><h2><span aria-hidden="true">${def.icon}</span> ${esc(itemTitle(it))}</h2>
+      <button type="button" class="iconbtn" data-close aria-label="Close">✕</button></div>
+    <p class="muted small">${canEdit() ? '' : '👁 View only · '}${esc(def.label)}${it.updatedBy ? ` · last changed by ${esc(it.updatedBy)}` : ''}</p>
+    ${rows.length ? `<dl class="view-list">${rows.join('')}</dl>` : '<p class="muted">No details yet.</p>'}
+    ${files.length ? `<h3 class="view-h">Documents</h3><ul class="doclist" id="view-docs"></ul>` : ''}
+    <div class="row sticky-actions">
+      <span class="grow"></span>
+      <button type="button" class="btn ghost" data-close>Close</button>
+      ${canEdit() ? '<button type="button" class="btn" id="view-edit">✏️ Edit</button>' : ''}
+    </div>
+  </div>`, `${def.label}: ${itemTitle(it)}`);
+  if (files.length) renderDocList($('#view-docs', sheetBody), files);
+  const ed = $('#view-edit', sheetBody);
+  if (ed) {
+    ed.onclick = () => openItemForm(it.type, it, {}, {
+      back: () => openItemView(it),
+      onSaved: (saved) => { toast('Saved'); openItemView(saved); },
+    });
+  }
+}
+
+function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], onSaved, lookup = null, back = null } = {}) {
   const def = TYPES[type];
   // Pre-filled (scanned) bookings keep only what was read; blank forms get sensible default times.
   const base = Object.keys(prefill).length ? {} : defaultTimes(type);
@@ -2572,7 +2633,7 @@ function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], on
     <div class="row sticky-actions">
       ${existing && !ro ? '<button type="button" class="btn danger ghost" id="del-item">Delete</button>' : ''}
       <span class="grow"></span>
-      <button type="button" class="btn ghost" data-close>${ro ? 'Close' : 'Cancel'}</button>
+      <button type="button" class="btn ghost" ${back ? 'data-back' : 'data-close'}>${ro ? 'Close' : 'Cancel'}</button>
       ${ro ? '' : '<button class="btn" id="save-item">Save</button>'}
     </div>
     ${edited}
@@ -2776,6 +2837,8 @@ function openItemForm(type, existing, prefill = {}, { docs: prefillDocs = [], on
     const d = datePart(item.start);
     if (!existing && parseRoute().name === 'today' && d !== S.viewDay) go(`#/today/${d}`);
   };
+  const backBtn = $('[data-back]', sheetBody);
+  if (backBtn) backBtn.onclick = back;
   const del = $('#del-item');
   if (del) del.onclick = async () => {
     if (!confirm(`Delete "${itemTitle(existing)}"?`)) return;

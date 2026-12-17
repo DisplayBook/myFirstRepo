@@ -187,10 +187,10 @@ async function main() {
       await viewer.getByText('Colosseum tour').waitFor();
       assert.equal(await viewer.getByRole('button', { name: 'Add to the plan' }).isVisible(), false, 'no + button');
       await viewer.getByRole('button', { name: /Colosseum tour/ }).click();
-      await viewer.locator('#sheet').getByText('👁 View only').waitFor();
-      assert.equal(await viewer.locator('#save-item').count(), 0, 'no Save');
-      assert.equal(await viewer.locator('#del-item').count(), 0, 'no Delete');
-      assert.ok(await viewer.getByLabel('What').isDisabled(), 'fields disabled');
+      await viewer.locator('.item-view').getByText(/👁 View only/).waitFor();
+      assert.equal(await viewer.getByRole('button', { name: '✏️ Edit' }).count(), 0, 'no Edit');
+      assert.equal(await viewer.locator('#save-item, #del-item').count(), 0, 'no Save or Delete');
+      assert.equal(await viewer.locator('.item-view input, .item-view textarea').count(), 0, 'nothing to type in');
       await viewer.shot('02-viewer-item');
       await viewer.locator('.sticky-actions').getByRole('button', { name: 'Close' }).click();
       await viewer.goto(`${BASE}#/trip`);
@@ -242,13 +242,15 @@ async function main() {
     await check('documents attached by an admin can be opened by the viewer', async () => {
       await alice.goto(`${BASE}#/today/2026-12-02`);
       await alice.getByRole('button', { name: /Colosseum tour/ }).click();
+      await alice.getByRole('button', { name: '✏️ Edit' }).click();
       await alice.locator('#docs input[type=file]:not([data-camera])').setInputFiles({ name: 'tickets.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 tickets') });
       await alice.locator('#docs').getByText('tickets.pdf').waitFor();
       await alice.getByRole('button', { name: 'Cancel' }).click();
+      await alice.locator('.sticky-actions').getByRole('button', { name: 'Close' }).click();
       await viewer.goto(`${BASE}#/today/2026-12-02`);
       await viewer.getByText('📎 1 document').waitFor({ timeout: 15000 });
       await viewer.getByRole('button', { name: /Colosseum tour/ }).click();
-      assert.equal(await viewer.locator('#docs input[type=file]').count(), 0, 'viewer cannot add documents');
+      assert.equal(await viewer.locator('#sheet input[type=file]').count(), 0, 'viewer cannot add documents');
       assert.equal(await viewer.getByRole('button', { name: 'Remove tickets.pdf' }).count(), 0);
       await viewer.getByRole('button', { name: 'View tickets.pdf' }).click();
       await viewer.locator('.doc-view a', { hasText: 'Open' }).waitFor({ timeout: 15000 });
