@@ -476,8 +476,8 @@ async function main() {
       const card = alex.locator('.income-card');
       await card.locator('h2', { hasText: 'Your income in retirement' }).waitFor();
       await card.locator('#income-chart svg rect.bar').first().waitFor();
-      await card.locator(':scope > .legend span', { hasText: 'Company rental income – taxed as dividends' }).waitFor();
-      await card.locator(':scope > .legend span', { hasText: 'Rental income (owned personally)' }).waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Company: dividends' }).waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Rent (owned personally)' }).waitFor();
       // How much to take from the company: as needed (default), all, or a set amount.
       await alex.locator('input[name=co-mode][value=needed]:checked').waitFor({ state: 'attached' });
       await openPlanGroups(alex);
@@ -486,17 +486,27 @@ async function main() {
       await slider.waitFor();
       await slider.fill('0');
       await slider.locator('xpath=..').locator('output', { hasText: '£0' }).waitFor();
-      if (await card.locator(':scope > .legend span', { hasText: 'Company rental income' }).count()) throw new Error('taking nothing from the company should remove company income');
+      if (await card.locator(':scope > .legend span', { hasText: 'Company:' }).count()) throw new Error('taking nothing from the company should remove company income');
       await card.locator('p', { hasText: 'is still in the company at the end' }).waitFor();
       await alex.locator('#retire-results > .card .legend span', { hasText: 'Cash kept in the company' }).waitFor();
       await alex.locator('.seg label', { hasText: /^All$/ }).click();
-      await card.locator(':scope > .legend span', { hasText: 'Company rental income – taxed as dividends' }).waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Company: dividends' }).waitFor();
       await alex.locator('.tile', { hasText: 'to spend' }).first().waitFor();
       await alex.locator('.seg label', { hasText: 'As needed' }).click();
-      await card.locator(':scope > .legend span', { hasText: 'Company rental income – tax-free' }).waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Company: loan repaid' }).waitFor();
       await card.locator('#income-chart svg').hover({ position: { x: 400, y: 120 } });
       await card.locator('.tip', { hasText: 'Before tax' }).waitFor();
       await shot(alex, 'retirement-income');
+      // The story, the year in words, and the "Where it goes" view.
+      await card.locator('.income-story li', { hasText: 'mostly' }).first().waitFor();
+      await card.locator('#income-year', { hasText: 'comes in before tax' }).waitFor();
+      await card.locator('label', { hasText: 'Where it goes' }).click();
+      await card.locator(':scope > .legend span', { hasText: 'Income tax' }).waitFor();
+      await card.locator(':scope > .legend span', { hasText: 'Spent' }).waitFor();
+      await card.locator('#income-chart svg rect.bar.inc-spent').first().waitFor();
+      await shot(alex, 'retirement-income-uses');
+      await card.locator('label', { hasText: 'Where it comes from' }).click();
+      await card.locator(':scope > .legend span', { hasText: 'Spending' }).waitFor();
       // Spending too much: the tile says which years are short, and the chart shows what's missing.
       const spend = alex.locator('input[data-w=targetIncome]');
       const was = await spend.inputValue();
@@ -650,9 +660,9 @@ async function main() {
       await alex.locator('#sim-chart svg').waitFor();
       await alex.locator('[name=basePlan]').selectOption({ label: 'Early' });
       await alex.locator('.sim-base small', { hasText: 'Retiring at Alex 58' }).waitFor();
-      await alex.locator('.sim-tax th', { hasText: 'Early (UK)' }).waitFor();
+      await alex.locator('.sim-tax th', { hasText: 'Early (UK)' }).first().waitFor();
       await alex.locator('[name=basePlan]').selectOption({ label: 'Our plan' });
-      await alex.locator('.sim-tax th', { hasText: 'Our plan (UK)' }).waitFor();
+      await alex.locator('.sim-tax th', { hasText: 'Our plan (UK)' }).first().waitFor();
       await alex.locator('[name=country]').selectOption('th');
       await alex.locator('.card', { hasText: 'Thailand: visas and how long you can stay' }).getByText(/30 days visa-free/).waitFor();
       await alex.locator('.tile', { hasText: 'UK State Pension' }).getByText('Frozen').waitFor();

@@ -352,7 +352,16 @@ details.plan:not([open]) .plan-sum::after { transform: rotate(-90deg); }
 
 /* Income in retirement by source. */
 :root { --inc-state: #3b82f6; --inc-db: #93c5fd; --inc-pension: #1e3a8a; --inc-savings: #10b981; --inc-rentals: #e2a72e; --inc-loan: #c4b5fd; --inc-dividends: #7c5cd6; --inc-tax: #ef6b5b; --inc-work: #db2777; }
-@media (prefers-color-scheme: dark) { :root { --inc-pension: #6d8ff0; --inc-db: #b5cdfb; } }
+@media (prefers-color-scheme: dark) { :root { --inc-pension: #c7d2fe; --inc-db: #38bdf8; } }
+:root { --inc-spent: #3b82f6; --inc-saved: #10b981; }
+.sw.inc-spent, .chart .bar.inc-spent { background: var(--inc-spent); fill: var(--inc-spent); }
+.sw.inc-saved, .chart .bar.inc-saved { background: var(--inc-saved); fill: var(--inc-saved); }
+.income-story { margin: .2rem 0 .8rem; padding-left: 1.1rem; }
+.income-story li { margin: .3rem 0; }
+.income-view { margin: .4rem 0 .2rem; }
+.income-year { background: var(--bg); border-radius: 10px; padding: .6rem .75rem; line-height: 1.6; }
+.income-year .sw { vertical-align: -1px; margin-right: 3px; }
+.nowrap { white-space: nowrap; }
 .sw.inc-state, .chart .bar.inc-state { background: var(--inc-state); fill: var(--inc-state); }
 .sw.inc-db, .chart .bar.inc-db { background: var(--inc-db); fill: var(--inc-db); }
 .sw.inc-pension, .chart .bar.inc-pension { background: var(--inc-pension); fill: var(--inc-pension); }
