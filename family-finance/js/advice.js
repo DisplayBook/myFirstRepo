@@ -7,7 +7,7 @@
 // financial advice: check big decisions with an adviser or accountant.
 
 import { RULES, incomeTax, annualAllowance, inheritanceTax, marginalRate, corporationTax, dividendTax, statePensionAge, ageLabel } from './rules.js';
-import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount, isInterestOnly, debtPayment, debtBalanceOn, propertyList } from './calc.js';
+import { project, maxSpend, earliestRetirement, personalSummary, propertyMetrics, portfolioSummary, ageOn, isBusinessAccount, isInterestOnly, debtPayment, debtBalanceOn, propertyList, spendingNow } from './calc.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const pct = (v) => num(v) / 100;
@@ -347,6 +347,22 @@ export function advise({ people, records, assumptions, now = new Date(), money }
   } else {
     add('good', 'Die with Zero', 'dwz-ok', 'Your spending plan uses your money well',
       `At ${money(target)} a year the plan spends most of your savings by the end while keeping your home as a reserve.`);
+  }
+  // Compared with what you spend now (Personal tab): living the same way once retired.
+  const nowSpend = spendingNow(records, assumptions, now);
+  const firstRet = proj.years.find((y) => y.budget > 0);
+  if (nowSpend && firstRet && nowSpend.living > 0) {
+    const then = firstRet.committed / firstRet.deflate;
+    const living = Math.max(0, target - then);
+    const same = Math.round((nowSpend.living + then) / 1000) * 1000;
+    if (living < nowSpend.living * 0.8) {
+      add('consider', 'Spending', 'spend-now-less', `You'd live on ${Math.round((1 - living / nowSpend.living) * 100)}% less than now`,
+        `You spend about ${money(nowSpend.total)} a year now, ${money(nowSpend.living)} of it for living after mortgage, loan and life insurance payments. The plan's ${money(target)} leaves ${money(living)} for living in ${firstRet.year} (today's money). `
+        + `Some costs do fall in retirement (commuting, work clothes, pension contributions), but most people's spending drops less than they expect in the active years. Living as you do now would need about ${money(same)} a year${max >= same ? `, which your money could pay (you could spend up to ${money(max)})` : `, more than the ${money(max)} your money could pay for life`}.`);
+    } else if (living > nowSpend.living * 1.3) {
+      add('good', 'Spending', 'spend-now-more', `You'd have ${Math.round((living / nowSpend.living - 1) * 100)}% more to live on than now`,
+        `The plan's ${money(target)} a year leaves ${money(living)} for living in ${firstRet.year}, against about ${money(nowSpend.living)} now. Room for travel and the bucket list while you're both healthy.`);
+    }
   }
   if (s.overBudget) {
     const ob = s.overBudget;

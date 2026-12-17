@@ -1,7 +1,7 @@
 // Family Finance planner: screens, forms and routing.
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
-  personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
+  personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly, spendingNow,
   annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend, lifePolicies, lifeRunning, drawPlanOf, DRAW_SOURCES, setPropertyCostDefaults, PROPERTY_COST_DEFAULTS, propertyCosts } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
@@ -590,6 +590,7 @@ function viewPersonal() {
     ${tile('Pensions', money(ps.pensions))}
     ${tile('Home & cars', money(ps.home + ps.vehicles), ps.vehicles ? `Home ${moneyShort(ps.home)} · Cars ${moneyShort(ps.vehicles)}` : '')}
   </div>
+  ${spendNowCard()}
   <section class="card">${sectionHead('Savings, investments & assets', 'account')}
     <p class="muted small">Bank accounts, ISAs and investments, plus things you own such as your home and cars, grouped by who owns them.</p>
     ${order.length ? `<div class="owners">${order.map((k) => `<span class="own ${k === 'joint' ? 'joint' : ''}">${esc(ownerLabel(k))}<b>${money(groups[k].reduce((s, a) => s + assetValue(a), 0))}</b></span>`).join('')}</div>` : ''}
@@ -604,6 +605,28 @@ function viewPersonal() {
   </section>
   <section class="card">${sectionHead('Personal insurance', 'policy', { scope: 'personal', type: 'home' })}
     ${policyList(pols) || empty('Add home, life, car and other policies with their renewal dates.')}
+  </section>`;
+}
+
+// What you spend now, a month or a year: compared with spending in retirement.
+function spendNowCard() {
+  const a = state.meta.assumptions || {};
+  const n = spendingNow(state.records, a);
+  const per = a.currentSpendPer === 'month' ? 'month' : 'year';
+  const shown = n ? Math.round(per === 'month' ? n.total / 12 : n.total) : '';
+  const both = (v) => `${money(v / 12)} a month (${money(v)} a year)`;
+  const plan = Number(a.targetIncome) || 0;
+  let body = '<p class="muted small">Add roughly what the two of you spend now, to compare with what you plan to spend in retirement.</p>';
+  if (n) {
+    const parts = [n.payments > 0.5 ? `${money(n.payments / 12)} mortgage & loan payments` : '', n.life > 0.5 ? `${money(n.life / 12)} life insurance` : ''].filter(Boolean);
+    body = `<p>${both(n.total)}${parts.length ? `: ${parts.join(' and ')} a month come out of it, leaving <b>${both(n.living)}</b> for living` : ', all of it for living (no mortgage, loans or life insurance added)'}.</p>
+    <p class="small">${plan ? `Your plan spends <b>${money(plan)}</b> a year in retirement (today’s money), ${plan >= n.total ? `${money(plan - n.total)} more than now` : `${money(n.total - plan)} less than now`}. ` : ''}<a href="#/retire">The retirement plan</a> shows what living the same way would cost once you’ve retired, when some payments may have ended.</p>`;
+  }
+  return `<section class="card spend-now"><h2>Spending now</h2>
+    <div class="spend-now-in"><label class="field"><span>Everything you spend, after tax</span><input type="number" inputmode="decimal" min="0" step="100" data-spend-now value="${shown}" placeholder="e.g. ${per === 'month' ? '4,000' : '48,000'}"></label>
+    <div class="seg" role="radiogroup" aria-label="Per">${[['month', 'a month'], ['year', 'a year']].map(([v, l]) => `<label><input type="radio" name="spend-per" value="${v}" ${per === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+    <small class="muted">For the two of you: bills, food, cars, holidays, your mortgage and loans, insurance. Leave out pension contributions and money you put into savings.</small>
+    ${body}
   </section>`;
 }
 
@@ -1142,7 +1165,10 @@ function drawRetireResults() {
   if (!host.closest('[hidden]')) drawIncomeChart(proj, val);
   host.querySelectorAll('input[name=income-view]').forEach((r) => r.addEventListener('change', () => { state.incomeView = r.value; renderRetireResults(); }));
   const split = $('[data-spend-split]');
-  if (split) split.innerHTML = spendSplit(proj, real);
+  if (split) {
+    split.innerHTML = spendSplit(proj, real);
+    $('[data-use-now]', split)?.addEventListener('click', (e) => { state.whatIf.targetIncome = Math.min(300000, Math.max(10000, Number(e.currentTarget.dataset.useNow))); holdPlace(route); toast('Spending set to what you live on now'); });
+  }
   const hsNote = $('#home-sale-note');
   if (hsNote) {
     const h = s.homeSale;
@@ -1181,6 +1207,20 @@ const incomeUses = (y) => {
 function spendSplit(proj, real) {
   const y = proj.years.find((x) => x.budget > 0);
   if (!y) return '';
+  return spendSplitText(proj, y, real) + nowLine(y);
+}
+// What you spend now (Personal tab), and what that would be in the first year both
+// retired: what you live on now plus the payments still running then.
+function nowLine(y) {
+  const n = spendingNow(state.records, state.meta.assumptions || {});
+  if (!n) return ' <span class="muted small">Add what you spend now on the <a href="#/personal">Personal</a> tab to compare.</span>';
+  const o = outParts(y);
+  const then = (o.debts + o.rent + o.insurance) / y.deflate;
+  const use = Math.round((n.living + then) / 1000) * 1000;
+  const cur = Number(state.whatIf?.targetIncome) || 0;
+  return `<span class="now-line">Now you spend about <b>${money(n.total)}</b> a year, <b>${money(n.living)}</b> of it for living. Living the same way in ${y.year}${then > 0.5 ? `, with ${money(then)} of payments still running,` : ' (no payments left)'} is about <b>${money(use)}</b>${Math.abs(use - cur) >= 1000 ? ` <button type="button" class="btn small" data-use-now="${use}">Use ${money(use)}</button>` : ' ✓'}</span>`;
+}
+function spendSplitText(proj, y, real) {
   const m = (x) => money(real ? x / y.deflate : x);
   const o = outParts(y);
   const kinds = OUT_PARTS.filter(([k]) => ['debts', 'rent', 'insurance'].includes(k) && o[k] > 0.5);
@@ -3136,6 +3176,20 @@ function bindLocked() {
 }
 
 function bindCommon() {
+  const spendIn = $('[data-spend-now]', main);
+  const savePer = (per) => {
+    const cur = state.meta.assumptions || {};
+    const v = Math.max(0, Number(spendIn.value) || 0);
+    saveMeta({ assumptions: { ...cur, currentSpend: v ? (per === 'month' ? v * 12 : v) : null, currentSpendPer: per } });
+  };
+  spendIn?.addEventListener('change', () => { savePer(state.meta.assumptions?.currentSpendPer === 'month' ? 'month' : 'year'); toast('Spending now saved'); });
+  main.querySelectorAll('input[name=spend-per]').forEach((r) => r.addEventListener('change', () => {
+    // Keep the yearly amount; show it per month or per year.
+    const cur = state.meta.assumptions || {};
+    const y = Number(cur.currentSpend) || 0;
+    if (y) spendIn.value = Math.round(r.value === 'month' ? y / 12 : y);
+    saveMeta({ assumptions: { ...cur, currentSpendPer: r.value } });
+  }));
   main.querySelectorAll('[data-propcost]').forEach((el) => el.addEventListener('change', () => {
     const v = Math.min(50, Math.max(0, Number(el.value) || 0));
     const cur = state.meta.assumptions || {};
