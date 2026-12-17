@@ -7,7 +7,7 @@ import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
 import { getSettings, setSettings, cloudConfigured, backend, newId, idToken, lastBackup, markBackup, forgetDevice, carryOver } from './store.js';
-import { buildContext, ask, renderMarkdown, answerFrom, errorText } from './chat.js';
+import { buildContext, ask, renderMarkdown, answerFrom, errorText, emptyAnswerText } from './chat.js';
 import { aiProxyUrl } from './config.js';
 import { COUNTRIES, countryOf, travelCost, travelChecks, taxesLump, CHECKED } from './countries.js';
 import { lockSettings, saveLockSettings, biometricsAvailable, biometricName, createLock, verifyUser, cancelVerify } from './applock.js';
@@ -2808,7 +2808,8 @@ async function sendQuestion(text) {
       },
     });
     const { text, sources } = answerFrom(content);
-    reply.text = text || reply.text || 'No answer came back. Try asking again.';
+    if (!text && !reply.text) reply.error = true;
+    reply.text = text || reply.text || emptyAnswerText(content.stopReason);
     reply.sources = sources;
   } catch (err) {
     reply.error = true;

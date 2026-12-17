@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildContext, renderMarkdown, answerFrom, SYSTEM } from '../../family-finance/js/chat.js';
+import { buildContext, renderMarkdown, answerFrom, SYSTEM, emptyAnswerText } from '../../family-finance/js/chat.js';
 import { DEFAULT_ASSUMPTIONS } from '../../family-finance/js/calc.js';
 
 const NOW = new Date('2026-12-15T12:00:00');
@@ -61,4 +61,11 @@ test('adviser answers: safe Markdown, text and https sources', () => {
   ]);
   assert.equal(text, 'Hello there');
   assert.deepEqual(sources, [{ url: 'https://www.gov.uk/x', title: 'GOV.UK' }]);
+});
+
+test('an answer with no text says why', () => {
+  assert.match(emptyAnswerText('max_tokens'), /ran out of room/);
+  assert.match(emptyAnswerText('pause_turn'), /searching the web/);
+  assert.match(emptyAnswerText('end_turn'), /stopped: end_turn/);
+  assert.match(emptyAnswerText(undefined), /^No answer came back\. Try/);
 });
