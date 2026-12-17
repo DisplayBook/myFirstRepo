@@ -122,7 +122,7 @@ export function stackedArea(host, { points, series, markers = [], fmt, fmtShort,
  * below zero, and `line` (e.g. spending after tax) is drawn across the bars.
  * points: [{x: year, label}]; series/negative/line: {label, cls, values}.
  */
-export function stackedBars(host, { points, series, negative = null, gap = null, line = null, markers = [], fmt, fmtShort, ageRows = [], title = 'Income by year' }) {
+export function stackedBars(host, { points, series, negative = null, gap = null, line = null, markers = [], fmt, fmtShort, ageRows = [], title = 'Income by year', totalLabel = 'Before tax', onPick = null }) {
   host.innerHTML = '';
   const ROW = 15;
   const W = Math.max(640, Math.round(host.clientWidth || 640));
@@ -202,11 +202,12 @@ export function stackedBars(host, { points, series, negative = null, gap = null,
     const i = Math.max(0, Math.min(n - 1, Math.floor((sx - L) / slot)));
     hl.setAttribute('x', X(i) - slot / 2); hl.setAttribute('visibility', 'visible');
     tip.innerHTML = `<b>${points[i].label}</b>${series.filter((s) => s.values[i] > 0.5).map((s) => `<div><i class="sw ${s.cls}"></i>${s.label}<span>${fmt(s.values[i])}</span></div>`).join('')}`
-      + `<div class="tot">Before tax<span>${fmt(totals[i])}</span></div>`
+      + `<div class="tot">${totalLabel}<span>${fmt(totals[i])}</span></div>`
       + (negative && neg[i] > 0 ? `<div><i class="sw ${negative.cls}"></i>${negative.label}<span>−${fmt(neg[i])}</span></div>` : '')
       + (line ? `<div class="tot">${line.label}<span>${fmt(line.values[i])}</span></div>` : '')
       + (gap && gaps[i] > 0.5 ? `<div class="short"><i class="sw ${gap.cls}"></i>${gap.label}<span>${fmt(gaps[i])}</span></div>` : '');
     tip.hidden = false;
+    if (onPick) onPick(i);
     const px = (X(i) / W) * r.width;
     tip.style.left = `${Math.min(Math.max(px - tip.offsetWidth / 2, 0), r.width - tip.offsetWidth)}px`;
   };
