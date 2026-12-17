@@ -296,31 +296,52 @@ export async function ask(auth, { context, history = [], question, onText, signa
     { role: 'user', content: question },
   ];
   let soFar = '';
-  const content = [];
-  for (let i = 0; i < 4; i++) {
-    const stream = client.beta.messages.stream({
-      model: MODEL,
-      max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'high' },
-      // The rules and figures are long and the same for every question: cache them.
-      system: [
-        { type: 'text', text: SYSTEM },
-        { type: 'text', text: `# The household's figures\n\n${context}`, cache_control: { type: 'ephemeral' } },
-      ],
-      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'GB' } }],
-      messages,
-    }, { signal });
-    stream.on('text', (delta) => { soFar += delta; onText?.(soFar); });
-    const message = await stream.finalMessage();
-    if (message.stop_reason === 'refusal') throw new Error('Claude declined to answer that. Try asking it another way.');
-    content.push(...message.content);
-    if (message.stop_reason !== 'pause_turn') return content;
-    // The web search paused the turn: send it back so it can carry on.
-    messages.push({ role: 'assistant', content: message.content });
-  }
+  // One go at answering, at a thinking effort: carries on after web searches pause it.
+  const run = async (effort) => {
+    const msgs = [...messages];
+    const content = [];
+    let stop = null;
+    for (let i = 0; i < 4; i++) {
+      const stream = client.beta.messages.stream({
+        model: MODEL,
+        max_tokens: 16000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+        output_config: { effort },
+        // The rules and figures are long and the same for every question: cache them.
+        system: [
+          { type: 'text', text: SYSTEM },
+          { type: 'text', text: `# The household's figures\n\n${context}`, cache_control: { type: 'ephemeral' } },
+        ],
+        tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'GB' } }],
+        messages: msgs,
+      }, { signal });
+      stream.on('text', (delta) => { soFar += delta; onText?.(soFar); });
+      const message = await stream.finalMessage();
+      if (message.stop_reason === 'refusal') throw new Error('Claude declined to answer that. Try asking it another way.');
+      content.push(...message.content);
+      stop = message.stop_reason;
+      if (stop !== 'pause_turn') break;
+      // The web search paused the turn: send it back so it can carry on.
+      msgs.push({ role: 'assistant', content: message.content });
+    }
+    return { content, stop };
+  };
+  const hasText = (c) => c.some((b) => b.type === 'text' && b.text.trim());
+  let r = await run('medium');
+  // A broad question can use all the room thinking before it writes anything: ask
+  // again, thinking less.
+  if (!hasText(r.content) && r.stop === 'max_tokens') { soFar = ''; r = await run('low'); }
+  const content = r.content;
+  content.stopReason = r.stop;
   return content;
+}
+
+/** What to say when an answer came back with no text. */
+export function emptyAnswerText(stopReason) {
+  if (stopReason === 'max_tokens') return 'The adviser ran out of room before it could answer: the question was too broad. Try a narrower one, e.g. “What one change would help our retirement most?” or ask about one thing (tax, spending, the company).';
+  if (stopReason === 'pause_turn') return 'The adviser was still searching the web when it stopped. Try asking again.';
+  return `No answer came back${stopReason ? ` (it stopped: ${stopReason})` : ''}. Try asking again.`;
 }
 
 /** A friendly message for a failed request. */
