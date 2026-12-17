@@ -895,6 +895,13 @@ async function main() {
       const dockBox = await alex.locator('#dock .dock-panel').boundingBox();
       assert.ok(dockBox && dockBox.x + dockBox.width >= 1915, 'adviser docked on the right');
       assert.ok(mainBox.width > 1400 && mainBox.x + mainBox.width <= dockBox.x + 1, `main uses the rest of the window: ${mainBox.width}`);
+      // Asking from the panel: the answer comes in beside the page, and the box empties.
+      const bots = await alex.locator('#dock .msg.bot').count();
+      await alex.locator('#dock textarea').fill('What am I looking at?');
+      await alex.locator('#dock textarea').press('Enter');
+      await alex.locator('#dock .msg.bot').nth(bots).waitFor();
+      await alex.locator('#dock #chat-send', { hasText: /^Ask$/ }).waitFor();
+      assert.equal(await alex.locator('#dock textarea').inputValue(), '', 'question box empties after asking');
       await shot(alex, 'wide-retire');
       await alex.locator('[data-rtab=tax]').click();
       await shot(alex, 'wide-tax');
