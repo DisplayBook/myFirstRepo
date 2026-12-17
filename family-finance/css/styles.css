@@ -461,3 +461,4 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .mode-chip.actual { background: color-mix(in srgb, #e2a72e 18%, transparent); color: #b7791f; }
 @media (prefers-color-scheme: dark) { .mode-chip.actual { color: #f0c36b; } }
 .spend-split { margin: .4rem 0 0; line-height: 1.45; }
+.biz-note { display: block; margin: .3rem 0 0 1.7rem; line-height: 1.45; }

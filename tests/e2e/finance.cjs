@@ -254,7 +254,8 @@ async function main() {
       await alex.locator('[data-count=adviser]').waitFor({ state: 'attached' });
       await alex.locator('.adviser').getByText('Your adviser').waitFor();
       await alex.locator('.adv').first().waitFor();
-      await alex.getByText(/Include rental income after tax/).waitFor();
+      await alex.locator("label.check", { hasText: "Count the rental properties in this plan" }).waitFor();
+      await alex.locator(".biz-note", { hasText: /a year after costs/ }).waitFor({ state: "attached" });
       const titles = await alex.locator('.adv summary b').allTextContents();
       assert.ok(titles.some((t) => /director's loan/.test(t)), titles.join(' / '));
       assert.ok(titles.some((t) => /inheritance tax/i.test(t)), titles.join(' / '));
@@ -485,7 +486,14 @@ async function main() {
       // How much to take from the company: as needed (default), all, or a set amount.
       await alex.locator('input[name=co-mode][value=needed]:checked').waitFor({ state: 'attached' });
       await openPlanGroups(alex);
-      await alex.locator('.seg label', { hasText: 'Set amount' }).click();
+      // Choosing redraws the page: the button stays where it was on screen.
+      const setAmt = alex.locator('.seg label', { hasText: 'Set amount' });
+      await setAmt.scrollIntoViewIfNeeded();
+      const coBefore = (await setAmt.boundingBox()).y;
+      await setAmt.click();
+      await alex.locator('input[name=co-mode][value=fixed]:checked').waitFor({ state: 'attached' });
+      const coAfter = (await alex.locator('.seg label', { hasText: 'Set amount' }).boundingBox()).y;
+      if (Math.abs(coAfter - coBefore) > 2) throw new Error(`"Set amount" moved the page (${coBefore} -> ${coAfter})`);
       const slider = alex.locator('input[data-w=companyDraw]');
       await slider.waitFor();
       await slider.fill('0');
