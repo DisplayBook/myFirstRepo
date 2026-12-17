@@ -882,77 +882,111 @@ export function project(people, records, assumptions = {}, now = new Date()) {
     const committed = allRetired && !abroadLiving ? debt.payments + rentCost + insuranceCost : 0;
     const overBudget = Math.max(0, committed - budget);
     const spend = allRetired ? Math.max(0, budget - committed) + careCost + extras + travel : 0;
-    // 'As needed': take from the company what this year's spending (and its tax) needs
-    // after your other income, as far as the company's cash goes.
-    if (bizNow && companyMode === 'needed' && !coForced) {
-      const ids = ppl.map((p) => p.id);
-      const taxWith = (W) => {
-        const d = companyDraw(W, { ...dlaLeft }, ids);
-        return ppl.reduce((t, p) => t + taxOf(p.id, { ...base[p.id], dividends: d.dividends[p.id] }).tax, 0);
-      };
-      const target = spend + bucketCost + debtCost;
-      let W = 0;
-      for (let i = 0; i < 40; i += 1) {
-        const next = Math.min(coAvail, Math.max(0, target + (afterTax ? taxWith(W) : 0) - fixedIncome));
-        if (Math.abs(next - W) < 0.5) { W = next; break; }
-        W = next;
-      }
-      applyCo(W);
-      for (const p of ppl) base[p.id].dividends = coDraw.dividends[p.id];
-      fixedIncome += W;
-      tax0 = afterTax ? taxFor().total : 0;
-    }
+    // What's left of this year's spending after the income that comes in anyway (State
+    // Pensions, final salary pensions, work, rent, and the company if it pays out All or a
+    // set amount) is taken from the company (when "As needed"), pensions and savings, in
+    // the order or split you choose (a.drawPlan), each up to its yearly limit.
+    const coFlex = !!(bizNow && companyMode === 'needed' && !coForced);
+    const ids = ppl.map((p) => p.id);
+    let pensionDrawn = {};
+    const setDividends = (W) => {
+      const d = W > 0 ? companyDraw(W, { ...dlaLeft }, ids) : null;
+      for (const p of ppl) base[p.id].dividends = d ? d.dividends[p.id] || 0 : 0;
+    };
+    const taxNow = () => (afterTax ? taxFor(pensionDrawn).total : 0);
+    if (coFlex) setDividends(0);
+    tax0 = afterTax ? taxFor().total : 0;
     let need = allRetired
       ? Math.max(0, spend + (taxOn ? tax0 : 0) - fixedIncome) + bucketCost + debtCost
       : bucketCost + debtCost;
     let drawn = 0;
     let fromSavings = 0;
-    const pensionDrawn = {};
+    let coW = 0;
+    const takenBy = { company: 0, pensions: 0, savings: 0 };
     const openPots = () => pots.filter((pot) => { const o = ppl.find((p) => p.id === pot.owner); return (pot.inherited || ageIn(o, yEnd) >= a.accessAge) && pot.balance > 0; });
-    // Gross pension withdrawals that leave `net` after the extra tax, shared between you
-    // so your taxable incomes stay as level as the pots allow (using both allowances).
-    const pensionFor = (net) => {
+    const withPrev = (d) => { const o = { ...pensionDrawn }; for (const [k, v] of Object.entries(d)) o[k] = (o[k] || 0) + v; return o; };
+    // Gross pension withdrawals (at most `capGross`) that leave `net` after the extra tax,
+    // shared between you so your taxable incomes stay as level as the pots allow.
+    const pensionFor = (net, capGross) => {
       const avail = {};
       for (const pot of openPots()) avail[pot.owner] = (avail[pot.owner] || 0) + pot.balance;
-      const cap = Object.values(avail).reduce((s, v) => s + v, 0);
+      const cap = Math.min(capGross, Object.values(avail).reduce((s, v) => s + v, 0));
       const split = (W) => splitDraw(W, Object.keys(avail).map((id) => {
         const b = base[id];
-        return { id, avail: avail[id], level: b.earned + b.property + b.dividends + b.savings, f: 1 - lumpTaxFree(id) };
+        return { id, avail: avail[id], level: b.earned + b.property + b.dividends + b.savings + (pensionDrawn[id] || 0) * (1 - lumpTaxFree(id)), f: 1 - lumpTaxFree(id) };
       }));
+      const before = taxNow();
       let W = Math.min(net, cap);
       if (taxOn) {
         for (let i = 0; i < 30; i += 1) {
-          const next = Math.min(cap, net + taxFor(split(W)).total - tax0);
+          const next = Math.min(cap, net + taxFor(withPrev(split(W))).total - before);
           if (Math.abs(next - W) < 0.5) { W = next; break; }
           W = next;
         }
       }
+      W = Math.max(0, W);
       const draws = W > 0 ? split(W) : {};
-      const extra = taxOn ? taxFor(draws).total - tax0 : 0;
+      const extra = taxOn ? taxFor(withPrev(draws)).total - before : 0;
       return { draws, gross: W, net: W - extra };
     };
-    const takePensions = () => {
-      if (need <= 0) return;
-      const r = pensionFor(need);
+    const takePensions = (target, capGross) => {
+      if (target <= 0.5 || capGross <= 0.5) return 0;
+      const r = pensionFor(target, capGross);
       for (const [id, w] of Object.entries(r.draws)) {
         const own = openPots().filter((pot) => pot.owner === id);
         const total = own.reduce((s, x) => s + x.balance, 0);
         for (const pot of own) pot.balance -= w * (pot.balance / total || 0);
-        pensionDrawn[id] = (pensionDrawn[id] || 0) + w;
       }
-      need -= r.net; drawn += r.gross;
+      pensionDrawn = withPrev(r.draws);
+      drawn += r.gross; takenBy.pensions += r.gross;
+      return r.net;
     };
-    const takeSavings = () => {
-      if (need <= 0) return;
-      const t = Math.min(Math.max(0, saved), need);
-      saved -= t; need -= t; drawn += t; fromSavings += t;
+    const takeSavings = (target, cap) => {
+      const t = Math.max(0, Math.min(Math.max(0, saved), target, cap));
+      saved -= t; drawn += t; fromSavings += t; takenBy.savings += t;
+      return t;
+    };
+    // The company: the director's loan comes back first (tax-free), then dividends.
+    const takeCompany = (target, cap) => {
+      if (!coFlex || target <= 0.5) return 0;
+      const room = Math.min(cap, coAvail - coW);
+      if (room <= 0.5) return 0;
+      const before = taxNow();
+      const taxWith = (X) => { setDividends(coW + X); const t = taxNow(); setDividends(coW); return t; };
+      let X = Math.min(target, room);
+      for (let i = 0; i < 40; i += 1) {
+        const next = Math.min(room, Math.max(0, target + (taxOn ? taxWith(X) - before : 0)));
+        if (Math.abs(next - X) < 0.5) { X = next; break; }
+        X = next;
+      }
+      coW += X; setDividends(coW); takenBy.company += X;
+      return X - (taxOn ? taxNow() - before : 0);
+    };
+    const plan = drawPlanOf(a, coFlex);
+    const capOf = (k) => (plan.caps[k] > 0 ? plan.caps[k] * deflate : Infinity) - takenBy[k];
+    const take = (k, target) => {
+      const got = k === 'company' ? takeCompany(target, capOf(k)) : k === 'pensions' ? takePensions(target, capOf(k)) : takeSavings(target, capOf(k));
+      need -= got;
+      return got;
     };
     if (need > 0) {
-      // Since unused pensions count for inheritance tax from April 2027, the default is
-      // to draw pensions first and keep ISAs/savings (which can be passed on or given away).
-      if (a.drawOrder === 'savings') { takeSavings(); takePensions(); } else { takePensions(); takeSavings(); }
-      if (need > 1 && (allRetired || debt.lumpSum > 0)) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
+      if (plan.mode === 'split') {
+        // Each source pays its share; what one can't pay (empty, capped, or a pension
+        // that can't be touched yet) comes from the others, biggest share first.
+        const total = need;
+        for (const k of plan.order) take(k, total * plan.split[k]);
+        for (const k of plan.order.slice().sort((x, y) => plan.split[y] - plan.split[x])) if (need > 0.5) take(k, need);
+      } else {
+        for (const k of plan.order) if (need > 0.5) take(k, need);
+      }
     }
+    if (coFlex) {
+      applyCo(coW);
+      for (const p of ppl) base[p.id].dividends = coDraw.dividends[p.id] || 0;
+      fixedIncome += coW;
+    }
+    tax0 = afterTax ? taxFor().total : 0;
+    if (need > 1 && (allRetired || debt.lumpSum > 0)) { shortfallYears += 1; if (ranOut === null) ranOut = yEnd; }
     // Tax this year. Before you've both retired only tax on savings returns is counted
     // here (paid from savings); salaries are taxed before they reach the plan.
     const t = afterTax ? taxFor(pensionDrawn) : { total: 0, byPerson: {} };
@@ -1134,6 +1168,28 @@ export function businessYear(biz, t, { rentF = 1, costF = 1 } = {}) {
  * level as possible: `people` = [{ id, level (taxable income before it), f (taxable
  * share of a withdrawal), avail (most that can come from their pots) }].
  */
+/**
+ * Where the rest of retirement spending comes from, after income that comes in anyway:
+ * { mode: 'order' | 'split', order: [...], caps: { source: today's money a year or 0 },
+ *   split: { source: share 0..1 } } over 'company' (only when it pays "As needed"),
+ * 'pensions' and 'savings'. Without a plan: the company first, then pensions or savings
+ * as `drawOrder` says (pensions first by default).
+ */
+export const DRAW_SOURCES = ['company', 'pensions', 'savings'];
+export function drawPlanOf(a, withCompany = true) {
+  const dp = a.drawPlan || {};
+  const def = ['company', ...(a.drawOrder === 'savings' ? ['savings', 'pensions'] : ['pensions', 'savings'])];
+  let order = Array.isArray(dp.order) ? dp.order.filter((k) => DRAW_SOURCES.includes(k)) : def;
+  for (const k of def) if (!order.includes(k)) order.push(k);
+  order = [...new Set(order)];
+  if (!withCompany) order = order.filter((k) => k !== 'company');
+  const caps = Object.fromEntries(DRAW_SOURCES.map((k) => [k, Math.max(0, num(dp.caps?.[k]))]));
+  const raw = Object.fromEntries(order.map((k) => [k, Math.max(0, num(dp.split?.[k] ?? (k === 'company' ? 40 : k === 'pensions' ? 40 : 20)))]));
+  const sum = Object.values(raw).reduce((t, v) => t + v, 0) || 1;
+  const split = Object.fromEntries(order.map((k) => [k, raw[k] / sum]));
+  return { mode: dp.mode === 'split' ? 'split' : 'order', order, caps, split };
+}
+
 export function splitDraw(W, people) {
   const cap = people.reduce((s, p) => s + p.avail, 0);
   if (W >= cap) return Object.fromEntries(people.map((p) => [p.id, p.avail]));

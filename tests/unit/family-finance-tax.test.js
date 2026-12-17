@@ -493,3 +493,30 @@ test('average property costs fill in what a property leaves blank', async () => 
     setPropertyCostDefaults(null);
   }
 });
+
+test('where retirement money comes from: in order with yearly limits, or split by %', () => {
+  const people = [{ id: 'a', name: 'A', dob: '1960-01-01', retireAge: 66, statePension: 0 }];
+  const recs = [
+    { kind: 'pension', owner: 'a', type: 'sipp', value: 1000000 },
+    { kind: 'account', type: 'isa', balance: 1000000, inRetirement: true, growth: 0 },
+  ];
+  const base = { targetIncome: 30000, spendPattern: 'flat', inflation: 0, growth: 0, lumpPct: { a: 0 } };
+  const yr = (drawPlan) => project(people, recs, { ...base, drawPlan }, NOW).years.find((y) => y.year === 2030);
+  // Savings first: all of it from the ISA, no pension, no tax.
+  let y = yr({ mode: 'order', order: ['savings', 'pensions'] });
+  near(y.fromSavings, 30000);
+  near(Object.values(y.pensionDrawn).reduce((t, v) => t + v, 0), 0);
+  // Savings first but at most £10,000 a year: the rest from pensions (taxed), so more is taken in all.
+  y = yr({ mode: 'order', order: ['savings', 'pensions'], caps: { savings: 10000 } });
+  near(y.fromSavings, 10000);
+  const pen = Object.values(y.pensionDrawn).reduce((t, v) => t + v, 0);
+  assert.ok(pen > 20000, `pension ${pen}`);
+  near(y.net, 30000, 2);
+  // Split 50/50: half of what's needed from each before tax works out.
+  y = yr({ mode: 'split', order: ['pensions', 'savings'], split: { pensions: 50, savings: 50 } });
+  assert.ok(y.fromSavings > 14000 && y.fromSavings < 16000, `savings ${y.fromSavings}`);
+  near(y.net, 30000, 2);
+  // A pension that can't be touched yet: its share comes from savings.
+  const early = project([{ ...people[0], dob: '1975-01-01', retireAge: 50 }], recs, { ...base, drawPlan: { mode: 'split', order: ['pensions', 'savings'], split: { pensions: 50, savings: 50 } } }, NOW).years.find((x) => x.year === 2027);
+  near(early.fromSavings, 30000);
+});

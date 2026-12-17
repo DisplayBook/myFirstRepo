@@ -2,7 +2,7 @@
 import {
   ACCOUNT_TYPES, PENSION_TYPES, LIABILITY_TYPES, POLICY_TYPES, DEFAULT_ASSUMPTIONS,
   personalSummary, assetValue, BELONGINGS, BUSINESS_ACCOUNT_TYPES, isBusinessAccount, NOT_RETIREMENT_BY_DEFAULT, propertyMetrics, portfolioSummary, renewals, renewalStatus, pensionMonthly,
-  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend, lifePolicies, lifeRunning, setPropertyCostDefaults, PROPERTY_COST_DEFAULTS, propertyCosts } from './calc.js';
+  annualPremium, project, ageOn, mortgagePayment, isInterestOnly, debtPayment, drawdownTax, earliestPensionAge, valueGrowth, futureValue, dlaOwed, rangesText, maxSpend, lifePolicies, lifeRunning, drawPlanOf, DRAW_SOURCES, setPropertyCostDefaults, PROPERTY_COST_DEFAULTS, propertyCosts } from './calc.js';
 import { stackedArea, stackedBars } from './chart.js';
 import { advise, businessIncome, businessFlows } from './advice.js';
 import { RULES, statePensionAge, ageLabel, inheritanceTax } from './rules.js';
@@ -721,12 +721,40 @@ function declineNote(w) {
 }
 
 // One-line summaries shown on the folded plan sections.
+// Where retirement money comes from after income that comes in anyway.
+const DRAW_SHORT = { company: 'Company', pensions: 'Pensions', savings: 'Savings' };
+const DRAW_LABEL = { company: 'Company: director’s loan, then dividends', pensions: 'Pensions (25% tax-free, the rest taxed)', savings: 'Savings & ISAs' };
+function drawGroup(w, coIn, slider) {
+  const d = drawPlanOf({ drawPlan: w.drawPlan, drawOrder: w.drawOrder }, coIn);
+  const raw = w.drawPlan?.split || {};
+  const rows = d.order.map((k, i) => d.mode === 'split'
+    ? `<li class="draw-row">${slider(`split:${k}`, DRAW_LABEL[k], 0, 100, 5, raw[k] ?? Math.round(d.split[k] * 100), (v) => `${v}%${Math.round(d.split[k] * 100) !== +v ? ` <small class="muted">(${Math.round(d.split[k] * 100)}% of it)</small>` : ''}`)}</li>`
+    : `<li class="draw-row"><div class="draw-head"><b>${i + 1}. ${DRAW_LABEL[k]}</b><span class="draw-move"><button type="button" class="btn small" data-draw-move="${k}:${d.order[i - 1] || ''}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button><button type="button" class="btn small" data-draw-move="${k}:${d.order[i + 1] || ''}" ${i === d.order.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button></span></div>
+      ${slider(`cap:${k}`, 'Up to a year (today’s money)', 0, 150000, 1000, d.caps[k] || 0, (v) => (Number(v) ? money(v) : 'no limit'))}</li>`).join('');
+  const coNote = ofKind('property').some((x) => x.heldBy === 'company') && !coIn
+    ? `<small class="muted">The company isn’t in this list because ${w.includeBusiness ? `it pays out ${w.companyMode === 'all' ? '“All”' : 'a set amount'} every year (choose “As needed” under Money from the company to put it here)` : 'the rental properties aren’t counted (tick the box below)'}.</small>` : '';
+  return `<small class="muted">First, the money that comes in anyway: State Pensions, final salary pensions, work after retiring and rent from properties in your names. The rest of your spending comes from:</small>
+    <div class="seg small-seg" role="radiogroup" aria-label="How">
+      ${[['order', 'In order'], ['split', 'Split by %']].map(([v, l]) => `<label><input type="radio" name="draw-mode" value="${v}" ${d.mode === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
+    </div>
+    <ol class="draw-list">${rows}</ol>
+    <small class="muted">${d.mode === 'split'
+    ? 'Each pays its share each year. If one runs out, or a pension can’t be touched yet (before 57), the others make up the difference.'
+    : 'Each is used until it runs out or reaches its limit, then the next. A limit on pensions can keep you in the basic-rate tax band.'} Pensions used later mean more inheritance tax on them (from April 2027).</small>
+    ${coNote}`;
+}
+
 function planSummaries(w) {
   const co = w.companyMode === 'fixed' ? `${money(w.companyDraw ?? 0)} a year` : w.companyMode === 'all' ? 'all of it' : 'as needed';
   return {
     spend: `${money(w.targetIncome)} a year${w.spendPattern === 'flat' ? '' : ', less later'}${w.careCost ? ' + care' : ''}`,
     grow: `${w.growthOverride}% growth${w.extraPct ? ` · +${w.extraPct}% saving` : ''}`,
     company: co,
+    draw: (() => {
+      const coIn = ofKind('property').some((x) => x.heldBy === 'company') && w.includeBusiness && w.companyMode === 'needed';
+      const d = drawPlanOf({ drawPlan: w.drawPlan, drawOrder: w.drawOrder }, coIn);
+      return d.mode === 'split' ? d.order.map((k) => `${Math.round(d.split[k] * 100)}%`).join(' / ') + ' split' : d.order.map((k) => DRAW_SHORT[k]).join(' → ');
+    })(),
     lump: { savings: 'into savings', debts: 'pays off debts', spend: 'spent' }[w.lumpUse] || '',
     work: (() => {
       const on = people().filter((p) => Number(w.workIncome?.[p.id]) > 0);
@@ -791,6 +819,7 @@ function planFrom(a, ppl, retireAge = (p) => Number(p.retireAge) || 67) {
     retireAges: Object.fromEntries(ppl.map((p) => [p.id, retireAge(p)])),
     extraPct: 0, growthOverride: a.growth, targetIncome: a.targetIncome,
     spendPattern: a.spendPattern || 'dwz', drawOrder: a.drawOrder || 'pensions',
+    drawPlan: (() => { const d = drawPlanOf(a); return { mode: d.mode, order: d.order, caps: { ...d.caps }, split: { company: 40, pensions: 40, savings: 20, ...(a.drawPlan?.split || {}) } }; })(),
     includeBusiness: a.includeBusiness !== false,
     companyMode: a.companyMode || (a.companyDraw !== undefined && a.companyDraw !== null && a.companyDraw !== '' ? 'fixed' : 'needed'),
     companyDraw: a.companyDraw ?? null,
@@ -888,7 +917,8 @@ function viewRetire() {
         ${slider('careCost', 'Care in the last years (a year, today’s money)', 0, 200000, 5000, w.careCost, (v) => (v ? money(v) : 'none'))}
         ${slider('careYears', 'For the last … years of the plan', 1, 10, 1, w.careYears, (v) => `${v}`)}
         <small class="muted">A care home in England costs about £60,000–£80,000 a year each. It’s added on top of your spending.</small>
-        ${sel('drawOrder', 'Spend first', [['pensions', 'Pensions'], ['savings', 'Savings and ISAs']], 'Pensions first usually means less inheritance tax (unused pensions are taxed from April 2027).')}`)}
+`)}
+      ${group('draw', 'Where the money comes from', drawGroup(w, coProfit > 0 && w.includeBusiness && w.companyMode === 'needed', slider))}
       ${group('work', 'Working after retiring', `
         ${ppl.map((p) => `<div class="work-person"><b class="small">${esc(p.name)}</b>
           ${slider(`work:${p.id}`, 'Earns a year (before tax, today’s money)', 0, 100000, 1000, Number(w.workIncome[p.id]) || 0, (v) => (v ? money(v) : 'nothing'))}
@@ -978,7 +1008,7 @@ function viewRetire() {
 function whatIfAssumptions(w = state.whatIf) {
   const on = w.includeBusiness && ofKind('property').length;
   const biz = on ? Math.max(0, businessIncome(people(), state.records, { retired: true }).net) : 0;
-  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil };
+  return { ...assumptions(), retireAges: w.retireAges, extraPct: w.extraPct, growthOverride: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, drawPlan: w.drawPlan, businessIncome: biz, business: on ? businessFlows(people(), state.records) : null, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, lumpSumCap: RULES.lumpSumAllowance, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil };
 }
 
 // The top of the "Take from the company" slider: what "all" takes in the first year
@@ -1887,6 +1917,8 @@ function bindRetire() {
     else if (k.startsWith('work:')) state.whatIf.workIncome[k.slice(5)] = v;
     else if (k.startsWith('workUntil:')) state.whatIf.workUntil[k.slice(10)] = v;
     else if (k === 'companyDraw') state.whatIf.companyDraw = v;
+    else if (k.startsWith('cap:')) state.whatIf.drawPlan = { ...state.whatIf.drawPlan, caps: { ...(state.whatIf.drawPlan?.caps || {}), [k.slice(4)]: v } };
+    else if (k.startsWith('split:')) state.whatIf.drawPlan = { ...state.whatIf.drawPlan, split: { ...(state.whatIf.drawPlan?.split || {}), [k.slice(6)]: v } };
     else if (k === 'homeYear') {
       state.whatIf.homeSale.year = v;
       const el = main.querySelector('[data-home-ages]');
@@ -1899,10 +1931,21 @@ function bindRetire() {
     main.querySelectorAll('[data-gsum]').forEach((el) => { el.textContent = gs[el.dataset.gsum]; });
     const dn = main.querySelector('[data-decline-note]');
     if (dn && (k === 'spendDecline' || k === 'spendDeclineFrom')) dn.textContent = declineNote(state.whatIf);
-    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k.startsWith('work:') ? (v ? money(v) : 'nothing') : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
+    out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k.startsWith('work:') ? (v ? money(v) : 'nothing') : k.startsWith('cap:') ? (v ? money(v) : 'no limit') : k.startsWith('split:') ? `${v}%` : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
   })));
   main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; holdPlace(route); }));
+  main.querySelectorAll('input[name=draw-mode]').forEach((r) => r.addEventListener('change', () => { state.whatIf.drawPlan = { ...state.whatIf.drawPlan, mode: r.value }; holdPlace(route); }));
+  main.querySelectorAll('[data-draw-move]').forEach((b) => b.addEventListener('click', () => {
+    // Swap with the neighbour you can see (the company may be hidden from the list).
+    const [k, nb] = b.dataset.drawMove.split(':');
+    const order = [...drawPlanOf({ drawPlan: state.whatIf.drawPlan, drawOrder: state.whatIf.drawOrder }).order];
+    const i = order.indexOf(k), j = order.indexOf(nb);
+    if (i < 0 || j < 0) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    state.whatIf.drawPlan = { ...state.whatIf.drawPlan, order };
+    holdPlace(route);
+  }));
   main.querySelectorAll('input[name=home-mode]').forEach((r) => r.addEventListener('change', () => { state.whatIf.homeSale.mode = r.value; holdPlace(route); }));
   main.querySelectorAll('input[name=co-mode]').forEach((r) => r.addEventListener('change', () => {
     state.whatIf.companyMode = r.value;
@@ -2003,7 +2046,7 @@ async function saveOurPlan(w, msg) {
   {
     await saveMeta({
       people: people().map((p) => ({ ...p, retireAge: w.retireAges[p.id] })),
-      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil },
+      assumptions: { ...(state.meta.assumptions || {}), growth: w.growthOverride, targetIncome: w.targetIncome, spendPattern: w.spendPattern, drawOrder: w.drawOrder, drawPlan: w.drawPlan, includeBusiness: w.includeBusiness, lumpPct: w.lumpPct, lumpAge: w.lumpAge, lumpUse: w.lumpUse, rentGrowth: w.rentGrowth, propertyGrowth: w.propertyGrowth, companyMode: w.companyMode, companyDraw: w.companyMode === 'fixed' ? w.companyDraw ?? 0 : null, homeSale: w.homeSale, spendDecline: w.spendDecline, spendDeclineFrom: w.spendDeclineFrom, careCost: w.careCost, careYears: w.careYears, workIncome: w.workIncome, workUntil: w.workUntil },
     });
     toast(msg || (w.extraPct ? 'Saved. Remember to raise your actual pension contributions too!' : 'Saved as your plan'));
   }
