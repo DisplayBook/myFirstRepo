@@ -53,6 +53,14 @@ function holdPlace(redraw) {
   holding = true;
   try { holdPlaceNow(redraw); } finally { holding = false; }
 }
+// The panel an element scrolls inside (the plan panel on a computer scrolls on its own).
+const scroller = (el) => {
+  for (let e = el?.parentElement; e && e !== document.body; e = e.parentElement) {
+    const o = getComputedStyle(e).overflowY;
+    if ((o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight) return e;
+  }
+  return null;
+};
 function holdPlaceNow(redraw) {
   const root = document.getElementById('main');
   // The control itself if it's visible (a slider), else its label (switch buttons
@@ -64,20 +72,40 @@ function holdPlaceNow(redraw) {
   const top = anchor?.getBoundingClientRect().top;
   const folds = foldStates(root);
   const y = scrollY;
+  // Panels that scroll on their own keep their place too (rebuilding them would
+  // put them back at the top).
+  const panels = root ? [...root.querySelectorAll('[id]')].filter((e) => e.scrollTop > 0).map((e) => [e.id, e.scrollTop]) : [];
+  const sc = anchor ? scroller(anchor) : null;
+  // A panel that stays put while the page scrolls (sticky): if the page gets shorter
+  // it would be pushed up, so its layout keeps its height.
+  const pin = anchor ? pinned(anchor) : null;
+  const holder = pin && root?.contains(pin) ? pin.parentElement : null;
+  const holderH = holder?.offsetHeight || 0;
+  const pinTop = pin?.getBoundingClientRect().top;
   // Don't let the page shrink while the cards are rebuilt (charts are drawn after),
   // or the browser has to move up.
   if (root) root.style.minHeight = `${root.offsetHeight}px`;
-  // Using the plan panel that stays put on a computer: keep the layout around it
-  // tall enough that a shorter page can't push the panel up while you use it.
-  const pin = lastTouched?.isConnected ? pinned(lastTouched) : null;
-  const holder = pin && root?.contains(pin) ? pin.parentElement : null;
-  const need = holder ? pin.getBoundingClientRect().bottom - holder.getBoundingClientRect().top : 0;
   redraw();
   if (root) root.style.minHeight = '';
-  if (holder?.isConnected) { holder.style.minHeight = ''; if (holder.offsetHeight < need) holder.style.minHeight = `${Math.ceil(need)}px`; }
   if (root) for (const [k, d] of foldList(root)) if (folds.has(k) && d.open !== folds.get(k)) d.open = folds.get(k);
+  for (const [id, st] of panels) { const e = document.getElementById(id); if (e) e.scrollTop = st; }
   const now = findPlace(key);
-  const target = now && top != null && now.getBoundingClientRect().height > 0 ? scrollY + now.getBoundingClientRect().top - top : y;
+  let target = y;
+  if (now && top != null && now.getBoundingClientRect().height > 0) {
+    const d = now.getBoundingClientRect().top - top;
+    const box = sc?.id ? document.getElementById(sc.id) : null;
+    // What you touched is in a panel with its own scroll: move the panel, not the page.
+    if (box && box.contains(now)) {
+      const want = box.scrollTop + d;
+      // Shorter than where you were: space at its bottom rather than moving back.
+      let pad = box.querySelector(':scope > .hold-pad-inner');
+      if (!pad) { pad = document.createElement('div'); pad.className = 'hold-pad-inner'; pad.setAttribute('aria-hidden', 'true'); box.append(pad); }
+      pad.style.height = '0px';
+      pad.style.height = `${Math.max(0, Math.ceil(want - (box.scrollHeight - box.clientHeight)))}px`;
+      box.scrollTop = want;
+    }
+    else target = scrollY + d; // (a full redraw may already have scrolled)
+  }
   // If the redraw made the page shorter than where you are, add space at the bottom
   // rather than jump up (it goes again on the next redraw or page).
   if (root) {
@@ -88,6 +116,10 @@ function holdPlaceNow(redraw) {
     pad.style.height = `${Math.max(0, Math.ceil(target + innerHeight - without))}px`;
   }
   window.scrollTo(0, target);
+  // (A full redraw replaces the panel and its layout, so find them again.)
+  const pin2 = holder && pin.id ? document.getElementById(pin.id) : null;
+  const holder2 = pin2?.parentElement;
+  if (holder2 && pinTop != null && pin2.getBoundingClientRect().top < pinTop - 0.5 && holder2.offsetHeight < holderH) holder2.style.minHeight = `${holderH}px`;
 }
 const main = $('#main');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -799,7 +831,7 @@ function viewRetire() {
   </div></div>
   <div id="retire-summary"></div>
   <div class="retire-layout">
-  <aside class="plan-side">
+  <aside class="plan-side" id="plan-side">
   <details class="card plan" id="plan-panel" ${state.planOpen === false ? '' : 'open'}>
     <summary class="plan-sum"><h2>Your plan</h2><span class="muted small">Ages, spending, growth</span></summary>
     ${planPicker()}
@@ -863,7 +895,7 @@ function viewRetire() {
           needed: 'Only what your spending needs; the rest stays in the company.',
           all: `All the rental profit, plus a share of what built up (about ${money(coMax)} in your first year). Unspent money goes into savings.`,
           fixed: 'This much a year while the company has the cash.',
-        }[w.companyMode]} The company keeps about ${money(coProfit)} a year of rental profit until you retire. ${dlaTotal ? `The first ${money(dlaTotal)} out repays your director’s loan tax-free; more is taxed as dividends.` : 'It’s taxed as dividends.'}${w.includeBusiness ? '' : ' <b>Tick “Include rental income” below to use it.</b>'}</small>`) : ''}
+        }[w.companyMode]} The company keeps about ${money(coProfit)} a year of rental profit until you retire. ${dlaTotal ? `The first ${money(dlaTotal)} out repays your director’s loan tax-free; more is taxed as dividends.` : 'It’s taxed as dividends.'}${w.includeBusiness ? '' : ' <b>Tick “Count the rental properties in this plan” below to use it.</b>'}</small>`) : ''}
       ${group('grow', 'Saving &amp; growth', `
         ${slider('extraPct', 'Extra pension saving (% of salary each)', 0, 20, 0.5, w.extraPct, (v) => `+${v}%`)}
         ${slider('growthOverride', 'Investment growth (a year, before fees)', 0, 10, 0.5, w.growthOverride, (v) => `${v}%`)}
@@ -873,7 +905,16 @@ function viewRetire() {
         ${sel('lumpUse', 'Goes to', [['savings', 'Savings'], ['debts', 'Paying off mortgages and debts'], ['spend', 'Spending straight away']], `Up to 25% of each pension (at most ${money(RULES.lumpSumAllowance)} each), from 55, or 57 from April 2028. Set how much and when for each of you above.`)}`)}
     </div>
     <div class="toggle-row plan-foot">
-      ${ofKind('property').length ? `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Include rental income after tax (${money(businessIncome(ppl, state.records, { retired: true }).net)} a year)</label>` : ''}
+      ${ofKind('property').length ? (() => {
+        // Say how the rent really reaches you: from the company only as director's loan
+        // repayments and dividends; from properties in your names directly, taxed as income.
+        const bf = businessFlows(ppl, state.records);
+        const parts = [];
+        if (bf.companyCash > 0.5 || hasCompany()) parts.push(`<b>The property company</b> makes about ${money(Math.max(0, bf.companyCash))} a year after costs, mortgage payments and corporation tax. It stays in the company; you take it out only as director’s loan repayments (tax-free, while the loan lasts) and then dividends (taxed), as set under “Money from the company”.`);
+        if (bf.cash - bf.companyCash > 0.5) parts.push(`<b>Properties in your names</b> bring in about ${money(bf.cash - bf.companyCash)} a year after costs and mortgage payments, paid to you and taxed as income.`);
+        return `<label class="check"><input type="checkbox" id="biz" ${w.includeBusiness ? 'checked' : ''}> Count the rental properties in this plan</label>
+        <small class="muted biz-note">${parts.join(' ')}${w.includeBusiness ? '' : ' Unticked, the plan works as if you had no rental income.'}</small>`;
+      })() : ''}
     </div>
   </details>
   </aside>
@@ -907,7 +948,7 @@ function viewRetire() {
       <li>Tax: the spending amount is what you have to spend after tax. Each year once you have both retired, each person’s income tax is worked out on their State Pension, final-salary pensions, the taxable part of pension withdrawals (normally 75%), their share of rental profit (property rates from April 2027), company dividends and the returns on savings outside ISAs and Premium Bonds (after the £1,000 / £500 personal savings allowance). Enough extra is drawn to pay it. Pension withdrawals are shared between you so your taxable incomes stay as level as your pots allow, using both personal allowances and basic-rate bands. Thresholds stay frozen until April ${RULES.thresholdsFrozenUntil}, then are assumed to rise with inflation. Before you retire, tax on savings returns is taken from savings; salaries are taxed before they reach the plan.</li>
       <li>Tax-free cash: the % you choose of each person’s pensions is taken at the age you choose (by default when they retire, or at ${a.accessAge || 57} if later; never before 55, or 57 from April 2028, even if you’re still working), capped at ${money(RULES.lumpSumAllowance)}. It goes into savings, pays off whole debts (highest interest rate first, the rest into savings), or is spent. Later pension withdrawals then carry only what’s left of the 25% tax-free part.</li>
       <li>Mortgages and loans: payments still running once you have both retired are paid on top of your spending (repayment mortgages until the end of the term; interest-only mortgages pay just the interest). An interest-only mortgage you plan to repay from savings is paid off in one go in its end year, from savings and pensions.</li>
-      <li>With “Include rental income”, the business’s cash flow after mortgage payments and costs (and corporation tax for a company) is counted every year once you have both retired. Rents rise by the “Rent increases” rate (${state.whatIf?.rentGrowth ?? a.rentGrowth ?? a.inflation}% a year), running costs with inflation, and mortgage payments stay the same until a repayment mortgage is paid off (interest-only ones carry on); the personal tax on it is worked out with your other income each year. Business accounts count only if you tick “Count towards retirement”. Money the company owes you on a director’s loan account comes out first and tax-free (it’s your own money coming back): only company money taken above the loan is taxed, as dividends.</li>
+      <li>With “Count the rental properties in this plan” ticked, the business’s cash flow after mortgage payments and costs (and corporation tax for a company) is counted every year once you have both retired. Rents rise by the “Rent increases” rate (${state.whatIf?.rentGrowth ?? a.rentGrowth ?? a.inflation}% a year), running costs with inflation, and mortgage payments stay the same until a repayment mortgage is paid off (interest-only ones carry on); the personal tax on it is worked out with your other income each year. Business accounts count only if you tick “Count towards retirement”. Money the company owes you on a director’s loan account comes out first and tax-free (it’s your own money coming back): only company money taken above the loan is taxed, as dividends.</li>
       <li>The adviser uses UK rules for the ${RULES.taxYear} tax year and changes already announced (checked ${dateFmt(RULES.checked)}). Income tax uses the rates for England, Wales and Northern Ireland.</li>
       <li>Pots and savings are shown before any tax due when they’re eventually drawn. This is an estimate to help you plan, not financial advice.</li>
     </ul></details>
@@ -1603,7 +1644,7 @@ function propertyCard(proj, a) {
     </div>
     <div class="tiles two">
       ${tile('Rental income a year', `${money(cashNow)} → ${money(cashRet)}`, `now → ${P.atRetire.year}, after costs, mortgage payments${ofKind('property').some((x) => x.heldBy === 'company') ? ' and corporation tax' : ''}, before personal tax`)}
-      ${tile('Income over your retirement', money(real ? P.incomeInRetirementReal : P.incomeInRetirement), `all years to ${a.endAge || 95}, ${modeText()} · ${counted ? 'counted in the plan' : 'not counted: tick “Include rental income”'}`)}
+      ${tile('Income over your retirement', money(real ? P.incomeInRetirementReal : P.incomeInRetirement), `all years to ${a.endAge || 95}, ${modeText()} · ${counted ? 'counted in the plan' : 'not counted: tick “Count the rental properties” in the plan'}`)}
     </div>
     <div class="legend"><span><i class="sw s4"></i>Your equity</span><span><i class="sw s5"></i>Mortgages</span></div>
     <div class="chart-wrap" id="prop-chart"></div>
