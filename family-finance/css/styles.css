@@ -456,3 +456,7 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .sim-base { max-width: 34rem; margin-bottom: .75rem; }
 .sw.inc-work, .chart .bar.inc-work { background: var(--inc-work); fill: var(--inc-work); }
 .work-person { margin-bottom: .5rem; }
+.money-note { flex-basis: 100%; margin: 0; max-width: 46rem; }
+.mode-chip { display: inline-block; vertical-align: middle; margin-left: .4rem; padding: .1rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; background: var(--accent-soft); color: var(--accent); }
+.mode-chip.actual { background: color-mix(in srgb, #e2a72e 18%, transparent); color: #b7791f; }
+@media (prefers-color-scheme: dark) { .mode-chip.actual { color: #f0c36b; } }

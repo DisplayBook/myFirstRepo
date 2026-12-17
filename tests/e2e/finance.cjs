@@ -306,6 +306,9 @@ async function main() {
       await alex.locator('.assets-tbl tr', { hasText: 'Personal total' }).waitFor();
       await alex.locator('.assets-tbl tr', { hasText: 'Business total' }).waitFor();
       await alex.locator('.tile', { hasText: 'Net worth when you’ve both retired' }).waitFor();
+      await alex.locator('.money-mode label', { hasText: 'Actual prices' }).click();
+      await alex.locator('.values-card p', { hasText: 'Actual prices' }).waitFor();
+      await alex.locator('.money-note', { hasText: 'inflation built in' }).waitFor();
       const homeRow = alex.locator('.values-card tr', { hasText: 'Our home' });
       await homeRow.waitFor();
       const homeCells = await homeRow.locator('td').allTextContents();
@@ -317,6 +320,7 @@ async function main() {
       const todayCells = await alex.locator('.values-card tr', { hasText: 'Our home' }).locator('td').allTextContents();
       if (!(amt(todayCells[2]) < amt(homeCells[2]) && amt(todayCells[1]) === amt(homeCells[1]))) throw new Error(`today's money should be lower later on: ${todayCells.join(' | ')} vs ${homeCells.join(' | ')}`);
       if ((await alex.evaluate(() => localStorage.getItem('ff-money'))) !== 'today') throw new Error('the choice should be remembered');
+      await alex.locator('.assets-card h2 .mode-chip', { hasText: 'Today’s money' }).waitFor();
       await alex.locator('.money-mode label', { hasText: 'Actual prices' }).click();
       await alex.locator('.values-card p', { hasText: 'Actual prices' }).waitFor();
       await shot(alex, 'retirement-assets');
