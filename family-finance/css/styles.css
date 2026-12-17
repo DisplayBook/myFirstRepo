@@ -466,3 +466,8 @@ body.app-covered > :not(#applock):not(#toast) { visibility: hidden; }
 .prop-costs .pct-in { display: flex; align-items: center; gap: .35rem; }
 .prop-costs .pct-in input { width: 6rem; }
 .cost-basis { grid-column: 1 / -1; line-height: 1.4; }
+.draw-list { list-style: none; padding: 0; margin: .6rem 0; display: grid; gap: .6rem; }
+.draw-row { border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; padding: .5rem .7rem; }
+.draw-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.draw-move { display: flex; gap: .3rem; }
+.draw-move .btn { min-width: 2rem; padding: .15rem .4rem; }
