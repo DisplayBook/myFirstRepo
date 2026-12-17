@@ -13,6 +13,82 @@ import { COUNTRIES, countryOf, travelCost, travelChecks, taxesLump, CHECKED } fr
 import { lockSettings, saveLockSettings, biometricsAvailable, biometricName, createLock, verifyUser, cancelVerify } from './applock.js';
 
 const $ = (s, root = document) => root.querySelector(s);
+
+// ----- keeping your place when part of the page is redrawn -----
+// Buttons and sliders redraw whole cards. Left alone, some browsers (Safari) lose
+// their place when that happens. holdPlace() remembers where the control you last
+// touched (or else the first card on screen) sits, redraws, then scrolls so it's
+// in the same spot. Sections you'd opened (tables, plan groups) stay open.
+let lastTouched = null;
+for (const ev of ['pointerdown', 'input', 'change', 'keydown']) document.addEventListener(ev, (e) => { if (e.target instanceof Element) lastTouched = e.target; }, true);
+function placeKey(el) {
+  if (el.id) return { sel: `#${CSS.escape(el.id)}` };
+  if (el.name && el.matches('input, select, textarea')) return { sel: `[name="${CSS.escape(el.name)}"]${el.type === 'radio' || el.type === 'checkbox' ? `[value="${CSS.escape(el.value)}"]` : ''}` };
+  // Otherwise: its position among the same tag inside the nearest parent with an id.
+  const root = el.parentElement?.closest('[id]');
+  if (!root) return null;
+  const tag = el.tagName.toLowerCase();
+  return { root: `#${CSS.escape(root.id)}`, tag, i: [...root.querySelectorAll(tag)].indexOf(el) };
+}
+function findPlace(k) {
+  if (!k) return null;
+  if (k.sel) return document.querySelector(k.sel);
+  return document.querySelector(k.root)?.querySelectorAll(k.tag)[k.i] || null;
+}
+const onScreen = (el) => { const r = el.getBoundingClientRect(); return r.height > 0 && r.bottom > 0 && r.top < innerHeight; };
+// Each folding section by its title (and which one, when titles repeat).
+function foldList(root) {
+  const seen = {};
+  return [...root.querySelectorAll('details')].map((d) => {
+    const t = d.querySelector(':scope > summary')?.textContent.trim() || '';
+    seen[t] = (seen[t] || 0) + 1;
+    return [`${t}#${seen[t]}`, d];
+  });
+}
+const foldStates = (root) => new Map(root ? foldList(root).map(([k, d]) => [k, d.open]) : []);
+const pinned = (el) => { for (let e = el; e && e !== document.body; e = e.parentElement) if (/sticky|fixed/.test(getComputedStyle(e).position)) return e; return null; };
+let holding = false;
+function holdPlace(redraw) {
+  if (holding) return redraw(); // already inside one: the outer one keeps the place
+  holding = true;
+  try { holdPlaceNow(redraw); } finally { holding = false; }
+}
+function holdPlaceNow(redraw) {
+  const root = document.getElementById('main');
+  // The control itself if it's visible (a slider), else its label (switch buttons
+  // hide the radio inside), else the card it's in.
+  const t = lastTouched?.isConnected ? lastTouched : null;
+  let anchor = [t?.closest('input, select, textarea, button, summary'), t?.closest('label'), t?.closest('section, details')].find((el) => el && onScreen(el)) || null;
+  if (!anchor && root) anchor = [...root.querySelectorAll('section, .tiles')].find((el) => onScreen(el) && !pinned(el)) || null;
+  const key = anchor && placeKey(anchor);
+  const top = anchor?.getBoundingClientRect().top;
+  const folds = foldStates(root);
+  const y = scrollY;
+  // Don't let the page shrink while the cards are rebuilt (charts are drawn after),
+  // or the browser has to move up.
+  if (root) root.style.minHeight = `${root.offsetHeight}px`;
+  // Using the plan panel that stays put on a computer: keep the layout around it
+  // tall enough that a shorter page can't push the panel up while you use it.
+  const pin = lastTouched?.isConnected ? pinned(lastTouched) : null;
+  const holder = pin && root?.contains(pin) ? pin.parentElement : null;
+  const need = holder ? pin.getBoundingClientRect().bottom - holder.getBoundingClientRect().top : 0;
+  redraw();
+  if (root) root.style.minHeight = '';
+  if (holder?.isConnected) { holder.style.minHeight = ''; if (holder.offsetHeight < need) holder.style.minHeight = `${Math.ceil(need)}px`; }
+  if (root) for (const [k, d] of foldList(root)) if (folds.has(k) && d.open !== folds.get(k)) d.open = folds.get(k);
+  const now = findPlace(key);
+  const target = now && top != null && now.getBoundingClientRect().height > 0 ? scrollY + now.getBoundingClientRect().top - top : y;
+  // If the redraw made the page shorter than where you are, add space at the bottom
+  // rather than jump up (it goes again on the next redraw or page).
+  if (root) {
+    let pad = document.getElementById('hold-pad');
+    if (!pad) { pad = document.createElement('div'); pad.id = 'hold-pad'; pad.setAttribute('aria-hidden', 'true'); }
+    root.append(pad);
+    const without = document.documentElement.scrollHeight - pad.offsetHeight;
+    pad.style.height = `${Math.max(0, Math.ceil(target + innerHeight - without))}px`;
+  }
+  window.scrollTo(0, target);
+}
 const main = $('#main');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -858,7 +934,8 @@ function companyMax() {
 
 const LEVELS = { act: ['Do now', '⚠'], consider: ['Worth considering', '💡'], good: ['On track', '✓'], info: ['Good to know', 'ℹ'] };
 
-function renderAdviser() {
+function renderAdviser() { holdPlace(drawAdviser); }
+function drawAdviser() {
   const host = $('#adviser');
   if (!host) return;
   const res = advise({ people: people(), records: state.records, assumptions: whatIfAssumptions(), money });
@@ -909,7 +986,8 @@ window.addEventListener('resize', () => {
 
 function scheduleAdviser() { clearTimeout(adviserTimer); adviserTimer = setTimeout(renderAdviser, 250); }
 
-function renderRetireResults() {
+function renderRetireResults() { holdPlace(drawRetireResults); }
+function drawRetireResults() {
   const host = $('#retire-results');
   if (!host) return;
   const w = state.whatIf;
@@ -1677,7 +1755,7 @@ function bindRetire() {
     if (t === 'overview' || t === 'assets') renderRetireResults(); // charts need to be visible to draw
   }));
   renderRetireResults();
-  main.querySelectorAll('input[type=range][data-w]').forEach((r) => r.addEventListener('input', () => {
+  main.querySelectorAll('input[type=range][data-w]').forEach((r) => r.addEventListener('input', () => holdPlace(() => {
     const v = Number(r.value);
     const k = r.dataset.w;
     if (k.startsWith('age:')) {
@@ -1710,32 +1788,34 @@ function bindRetire() {
     if (dn && (k === 'spendDecline' || k === 'spendDeclineFrom')) dn.textContent = declineNote(state.whatIf);
     out.textContent = k === 'careCost' ? (v ? money(v) : 'none') : k === 'spendDecline' ? `${v}%` : k.startsWith('work:') ? (v ? money(v) : 'nothing') : k === 'companyDraw' || k === 'newHome' || k === 'rent' ? money(v) : k === 'targetIncome' ? money(v) : k === 'extraPct' ? `+${v}%` : k === 'growthOverride' || k === 'rentGrowth' || k === 'propertyGrowth' || k.startsWith('lump:') ? `${v}%` : `${v}`;
     renderRetireResults();
-  }));
-  main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; route(); }));
-  main.querySelectorAll('input[name=home-mode]').forEach((r) => r.addEventListener('change', () => { state.whatIf.homeSale.mode = r.value; route(); }));
+  })));
+  main.querySelectorAll('select[data-w]').forEach((sel) => sel.addEventListener('change', () => { state.whatIf[sel.dataset.w] = sel.value; holdPlace(route); }));
+  main.querySelectorAll('input[name=home-mode]').forEach((r) => r.addEventListener('change', () => { state.whatIf.homeSale.mode = r.value; holdPlace(route); }));
   main.querySelectorAll('input[name=co-mode]').forEach((r) => r.addEventListener('change', () => {
     state.whatIf.companyMode = r.value;
     if (r.value === 'fixed' && state.whatIf.companyDraw == null) state.whatIf.companyDraw = Math.round(Math.max(0, businessFlows(people(), state.records).companyCash) / 500) * 500;
-    route();
+    holdPlace(route);
   }));
   main.querySelectorAll('input[name=money-mode]').forEach((r) => r.addEventListener('change', () => {
     state.realMoney = r.value === 'today';
     localStorage.setItem('ff-money', r.value);
-    const note = $('#money-note');
-    if (note) note.innerHTML = moneyNote();
-    renderRetireResults();
+    holdPlace(() => {
+      const note = $('#money-note');
+      if (note) note.innerHTML = moneyNote();
+      renderRetireResults();
+    });
   }));
   $('#biz')?.addEventListener('change', (e) => { state.whatIf.includeBusiness = e.target.checked; renderRetireResults(); });
   $('[data-reset-whatif]')?.addEventListener('click', () => {
     state.whatIf = standardPlan(people());
     state.taxCalc = null;
-    route();
+    holdPlace(route);
     toast('Back to standard settings. Tap “Save as our plan” to keep them.');
   });
   $('[data-undo-whatif]')?.addEventListener('click', () => {
     state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
     state.taxCalc = null;
-    route();
+    holdPlace(route);
     toast(activePlan() ? `Back to “${activePlan().name}” as saved` : 'Back to your saved plan');
   });
   const results = $('#retire-results');
@@ -1766,13 +1846,13 @@ function bindRetire() {
     state.activePlan = tr.dataset.planLoad || null;
     state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
     state.taxCalc = null;
-    route();
+    holdPlace(route);
   });
   $('[data-plan-pick]')?.addEventListener('change', (e) => {
     state.activePlan = e.target.value || null;
     state.whatIf = state.activePlan ? planOf(state.activePlan) : null;
     state.taxCalc = null;
-    route();
+    holdPlace(route);
   });
   const form = $('[data-plan-form]');
   $('[data-plan-new]')?.addEventListener('click', () => { form.hidden = false; form.querySelector('input').focus(); });
@@ -2553,7 +2633,7 @@ function simAbroadFields(sim) {
       <option value="sell" ${sim.home === 'sell' ? 'selected' : ''}>Sell it when we move (cash to savings)</option>
     </select></label>
     ${sim.home === 'let' ? `<label class="field"><span>Rent after costs (£ a month, today’s money)</span><input name="letRent" type="number" step="50" min="0" value="${esc(sim.letRent)}"><small>Taxed in the UK (non-resident landlord scheme).</small></label>` : '<span></span>'}
-    <label class="field"><span>The pound against the ${esc(c.currency)}: <b data-out="fxShift">${num0(sim.fxShift) > 0 ? `${sim.fxShift}% weaker` : num0(sim.fxShift) < 0 ? `${-sim.fxShift}% stronger` : 'as now'}</b></span><input name="fxShift" type="range" min="-20" max="40" step="5" value="${esc(sim.fxShift)}"><small>A weaker pound makes living there dearer. About ${c.fx} ${esc(c.currency)} to £1 now.</small></label>
+    <label class="field"><span>The pound against the ${esc(c.currency)}:<br><b data-out="fxShift">${num0(sim.fxShift) > 0 ? `${sim.fxShift}% weaker` : num0(sim.fxShift) < 0 ? `${-sim.fxShift}% stronger` : 'as now'}</b></span><input name="fxShift" type="range" min="-20" max="40" step="5" value="${esc(sim.fxShift)}"><small>A weaker pound makes living there dearer. About ${c.fx} ${esc(c.currency)} to £1 now.</small></label>
     ${c.regimes.length > 1 ? `<label class="field"><span>Tax regime</span><select name="regime">${c.regimes.map((r) => `<option value="${r.id}" ${sim.regime === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select></label>` : ''}
     ${c.id === 'th' && sim.regime !== 'ltr' ? `<label class="field"><span>Income you bring into Thailand: <b data-out="remit">${num0(sim.remit ?? 100)}%</b></span><input name="remit" type="range" min="0" max="100" step="10" value="${esc(sim.remit ?? 100)}"><small>Thailand taxes only what you bring in. Living on savings made before you moved isn’t taxed.</small></label>` : ''}
   </div>
@@ -2592,7 +2672,8 @@ function simCompare() {
   </tbody></table></div><p class="muted small">Today’s money. Spending and tax are for the first year you’ve both retired (and moved). "At the end" is pensions and savings left at the end of the plan.</p>`;
 }
 
-function renderSimResults() {
+function renderSimResults() { holdPlace(drawSimResults); }
+function drawSimResults() {
   const host = $('#sim-results');
   if (!host) return;
   const sim = simDraft();
@@ -2737,7 +2818,9 @@ function companyCard(sim, r, proj, uk, c, ukName) {
 function bindSims() {
   const form = $('#sim-form');
   const sim = simDraft();
-  const redraw = () => { route.last = null; route(); };
+  // Redraw the page for a new choice, keeping your place (opening a saved scenario starts at the top).
+  const rebuild = () => { route.last = null; route(); };
+  const redraw = () => holdPlace(rebuild);
   let t = null;
   const read = (e) => {
     const el = e.target;
@@ -2776,7 +2859,7 @@ function bindSims() {
   main.querySelectorAll('[data-trip-del]').forEach((b) => b.addEventListener('click', () => { sim.trips.splice(Number(b.dataset.tripDel), 1); redraw(); }));
   main.querySelectorAll('[data-sim-open]').forEach((b) => b.addEventListener('click', () => {
     const x = savedSims().find((y) => y.id === b.dataset.simOpen);
-    if (x) { state.sim = JSON.parse(JSON.stringify(x)); redraw(); }
+    if (x) { state.sim = JSON.parse(JSON.stringify(x)); rebuild(); }
   }));
   const store = (asNew) => {
     const suggested = simTitle({ ...sim, name: asNew ? '' : sim.name });
