@@ -2792,6 +2792,9 @@ async function sendQuestion(text) {
   chat.busy = true;
   chat.controller = new AbortController();
   const viewing = route.last === 'ask' ? '' : viewingText();
+  // The question is sent: empty the box, so the redraw doesn't keep it as a draft.
+  chat.draft = '';
+  document.querySelectorAll('#chat-form textarea').forEach((t) => { t.value = ''; });
   redrawChat();
   const plan = currentPlan();
   const context = buildContext({ meta: state.meta, records: state.records, assumptions: plan.a, whatIf: plan.whatIf, viewing });
