@@ -101,6 +101,9 @@ async function main() {
       ['#/money', 'Next 12 months', '08-money'],
       ['#/rules', 'Is it an HMO?', '09-rules'],
       ['#/settings', 'Download backup (JSON)', '10-settings'],
+      ['#/jobs', 'Shower leaking into kitchen ceiling', '11-jobs'],
+      ['#/contacts', 'A1 Gas Services', '12-contacts'],
+      ['#/more', 'Contacts', '13-more'],
     ]) {
       await check(`${hash} renders`, async () => {
         await page.goto(`${BASE}${hash}`);
@@ -108,6 +111,52 @@ async function main() {
         await shot(name);
       });
     }
+
+    await check('move a job along: reported → booked, and it shows in Booked', async () => {
+      await page.goto(`${BASE}#/jobs`);
+      const job = page.locator('li.job', { hasText: 'Back gate' });
+      await job.getByRole('button', { name: 'Mark booked' }).click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="status"]').inputValue(), 'booked');
+      await f.locator('input[name="booked"]').fill('2027-01-05');
+      await f.locator('select[name="contactId"]').selectOption('ex-k7');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('.jobcol', { hasText: 'Booked' }).locator('li.job', { hasText: 'Back gate' }).getByText(/Dave the handyman/).waitFor();
+      await page.goto(`${BASE}#/dates`);
+      await page.getByText(/Back gate won't latch \(Dave the handyman\)/).waitFor();
+    });
+
+    await check('report a job from a property page', async () => {
+      await page.goto(`${BASE}#/p/ex-flat`);
+      await page.locator('#sec-jobs [data-act="add-job"]').click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="propertyId"]').inputValue(), 'ex-flat');
+      await f.locator('input[name="title"]').fill('Dripping tap');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sec-jobs').getByText('Dripping tap').waitFor();
+    });
+
+    await check('add a contact, find it by trade search, and pick them on a certificate', async () => {
+      await page.goto(`${BASE}#/contacts`);
+      await page.locator('[data-act="add-contact"]').first().click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="name"]').fill('Pat Plumbing');
+      await f.locator('input[name="trades"][value="plumber"]').check();
+      await f.locator('input[name="phone"]').fill('07700 900123');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('[data-contactq]').fill('plumb');
+      await page.getByText('Pat Plumbing').waitFor();
+      assert.equal(await page.getByText('Bright Sparks Electrical').count(), 0);
+      await page.locator('[data-contactq]').fill('');
+      await page.goto(`${BASE}#/p/ex-hmo`);
+      const row = page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Gas safety check every 12 months' }) });
+      await row.locator('summary').click();
+      await row.getByText('Last done by').waitFor();
+      await row.getByRole('button', { name: 'Record renewal' }).click();
+      const first = await page.locator('#form-dialog select[name="contactId"] option').nth(1).textContent();
+      assert.match(first, /A1 Gas Services/);
+      await page.locator('#form-dialog [data-close]').click();
+    });
 
     await check('calendar export produces an .ics with alarms', async () => {
       await page.goto(`${BASE}#/dates`);

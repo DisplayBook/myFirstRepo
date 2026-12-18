@@ -111,11 +111,13 @@ export function defaultData() {
     records: [],   // certificates, licences, checks (gas, EICR, EPC, HMO licence…)
     dates: [],     // your own key dates and reminders
     costs: [],     // running costs (service charge, ground rent, bills…)
+    contacts: [],  // contractors, agents and advisers, with their trades and the properties they work on
+    jobs: [],      // maintenance jobs: what, where, who's on it, status
     done: {},      // one-off portfolio checks ticked off: { ruleId: 'YYYY-MM-DD' }
   };
 }
 
-const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs'];
+const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs', 'contacts', 'jobs'];
 export function parseBackup(text) {
   const raw = typeof text === 'string' ? JSON.parse(text) : text;
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.properties)) throw new Error('This file is not a Landlord Hub backup.');
@@ -130,9 +132,75 @@ export function parseBackup(text) {
 /** Removes a property and everything linked to it. */
 export function removeProperty(data, id) {
   data.properties = data.properties.filter((p) => p.id !== id);
-  for (const k of ['mortgages', 'records', 'dates', 'costs']) data[k] = data[k].filter((x) => x.propertyId !== id);
+  for (const k of ['mortgages', 'records', 'dates', 'costs', 'jobs']) data[k] = data[k].filter((x) => x.propertyId !== id);
   for (const i of data.insurances) if (i.propertyIds) i.propertyIds = i.propertyIds.filter((x) => x !== id);
   data.insurances = data.insurances.filter((i) => i.scope === 'portfolio' || (i.propertyIds && i.propertyIds.length));
+  for (const c of data.contacts || []) if (c.propertyIds) c.propertyIds = c.propertyIds.filter((x) => x !== id);
+}
+
+// ---------- maintenance ----------
+export const JOB_STATUS = { reported: 'Reported', booked: 'Booked', progress: 'In progress', done: 'Done' };
+export const JOB_PRIORITY = { urgent: 'Urgent', normal: 'Normal', low: 'When convenient' };
+export const isOpenJob = (j) => j.status !== 'done';
+/** Open jobs first (urgent, then oldest), then done jobs (most recent first). */
+export function sortJobs(jobs) {
+  const pr = { urgent: 0, normal: 1, low: 2 };
+  return [...jobs].sort((a, b) => (isOpenJob(b) - isOpenJob(a))
+    || (isOpenJob(a) ? (pr[a.priority] ?? 1) - (pr[b.priority] ?? 1) || String(a.reported || '').localeCompare(String(b.reported || ''))
+      : String(b.doneDate || '').localeCompare(String(a.doneDate || ''))));
+}
+/** What was spent on finished jobs in the 12 months to `today`. */
+export function jobSpend(jobs, today) {
+  const from = addMonths(today, -12);
+  return jobs.filter((j) => j.status === 'done' && isDateKey(j.doneDate) && j.doneDate > from && j.doneDate <= today).reduce((a, j) => a + num(j.cost), 0);
+}
+
+// ---------- contacts ----------
+export const TRADES = {
+  gas: 'Gas engineer (Gas Safe)',
+  electrician: 'Electrician (NICEIC / NAPIT)',
+  plumber: 'Plumber / heating',
+  epc: 'EPC assessor',
+  fire: 'Fire safety / alarms',
+  legionella: 'Legionella assessor',
+  chimney: 'Chimney sweep',
+  builder: 'Builder / handyman',
+  roofer: 'Roofer',
+  locksmith: 'Locksmith',
+  damp: 'Damp & mould specialist',
+  pest: 'Pest control',
+  cleaner: 'Cleaner',
+  gardener: 'Gardener',
+  inventory: 'Inventory clerk',
+  agent: 'Letting agent',
+  managing: 'Managing agent / freeholder',
+  council: 'Council (licensing / HMO)',
+  solicitor: 'Solicitor',
+  accountant: 'Accountant',
+  broker: 'Mortgage broker',
+  insurance: 'Insurance broker',
+  other: 'Other',
+};
+/** Which trades usually do each certificate or check. */
+export const RECORD_TRADES = {
+  gas: ['gas'], boiler: ['gas', 'plumber'], eicr: ['electrician'], pat: ['electrician'], epc: ['epc'],
+  'fire-risk': ['fire'], 'fire-alarm': ['fire', 'electrician'], 'emergency-lighting': ['fire', 'electrician'],
+  legionella: ['legionella', 'plumber'], chimney: ['chimney'], alarms: ['electrician', 'fire', 'agent'],
+  'right-to-rent': ['agent'], 'hmo-licence': ['council'], 'additional-licence': ['council'], 'selective-licence': ['council'],
+  'landlord-reg': ['council'], ico: ['accountant'], ated: ['accountant'],
+};
+/** Contacts for a trade, those who already work on `propertyId` first. */
+export function contactsFor(data, trades, propertyId) {
+  const want = new Set(trades || []);
+  const list = (data.contacts || []).filter((c) => !want.size || (c.trades || []).some((t) => want.has(t)));
+  const here = (c) => (c.propertyIds || []).includes(propertyId) || !(c.propertyIds || []).length;
+  return list.sort((a, b) => (here(b) - here(a)) || String(a.name).localeCompare(String(b.name)));
+}
+/** Removes a contact, keeping their name on certificates they did. */
+export function removeContact(data, id) {
+  const c = data.contacts.find((x) => x.id === id);
+  for (const r of [...data.records, ...data.jobs]) if (r.contactId === id) { r.by = r.by || c?.name || ''; delete r.contactId; }
+  data.contacts = data.contacts.filter((x) => x.id !== id);
 }
 
 export const insurancesFor = (data, pid) => data.insurances.filter((i) => i.scope !== 'portfolio' && (i.propertyIds || []).includes(pid));
@@ -276,7 +344,7 @@ export function toCSV(rows) {
 // ---------- shared portfolio (sync) ----------
 // Each property, mortgage, policy, certificate, date and cost is its own document, so two people editing
 // different things never overwrite each other. `_k` says which list a document belongs to.
-export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost' };
+export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost', contacts: 'contact', jobs: 'job' };
 /** Settings that belong to this device, not the shared portfolio. */
 export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded'];
 const clean = (o) => JSON.parse(JSON.stringify(o)); // drops undefined, which Firestore refuses

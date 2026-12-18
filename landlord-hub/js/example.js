@@ -86,5 +86,26 @@ export function exampleData(t) {
     { id: 'ex-d2', title: 'Confirmation statement due', date: next('03-14'), repeat: 'yearly', propertyId: '' },
     { id: 'ex-d3', title: 'Mid-tenancy inspection', date: m(1, 10), repeat: 'none', propertyId: 'ex-oak' },
   ];
+  d.contacts = [
+    { id: 'ex-k1', name: 'A1 Gas Services', company: 'A1 Gas Services Ltd', trades: ['gas', 'plumber'], phone: '0113 000 0001', email: 'bookings@example.com', accreditation: 'Gas Safe 000001', propertyIds: ['ex-oak', 'ex-hmo'], notes: 'Does the gas check and boiler service in one visit.' },
+    { id: 'ex-k2', name: 'Bright Sparks Electrical', trades: ['electrician'], phone: '0161 000 0002', accreditation: 'NICEIC', propertyIds: [], notes: 'EICRs and PAT testing.' },
+    { id: 'ex-k3', name: 'SafeFire Assessments', trades: ['fire'], phone: '0115 000 0003', email: 'office@example.com', propertyIds: ['ex-hmo'] },
+    { id: 'ex-k4', name: 'Green Energy Surveys', trades: ['epc'], phone: '0800 000 0004', propertyIds: [] },
+    { id: 'ex-k5', name: 'Northside Lettings', trades: ['agent', 'inventory'], phone: '0113 000 0005', email: 'lettings@example.com', propertyIds: ['ex-oak'] },
+    { id: 'ex-k6', name: 'Riverside Court Management', trades: ['managing'], phone: '0161 000 0006', propertyIds: ['ex-flat'], notes: 'Ask for the block insurance schedule each July.' },
+    { id: 'ex-k7', name: 'Dave the handyman', trades: ['builder', 'gardener'], phone: '07700 900007', propertyIds: ['ex-hmo', 'ex-oak'], notes: '£25 an hour. Has keys to Victoria Road.' },
+    { id: 'ex-k8', name: 'City Council HMO team', trades: ['council'], phone: '0115 000 0008', propertyIds: ['ex-hmo'] },
+  ];
+  const by = { 'A1 Gas Services': 'ex-k1', 'Bright Sparks Electrical': 'ex-k2', 'SafeFire Assessments': 'ex-k3' };
+  for (const r of d.records) if (by[r.by]) { r.contactId = by[r.by]; delete r.by; }
+  for (const r of d.records) if (r.propertyId === 'ex-hmo' && ['gas', 'boiler'].includes(r.type)) r.contactId = 'ex-k1';
+
+  d.jobs = [
+    { id: 'ex-j1', propertyId: 'ex-hmo', title: 'Shower leaking into kitchen ceiling', details: 'Room 3 en-suite. Tenant reported a stain on the kitchen ceiling.', priority: 'urgent', status: 'booked', contactId: 'ex-k1', reported: addDays(t, -2), booked: addDays(t, 1), quote: 180 },
+    { id: 'ex-j2', propertyId: 'ex-oak', title: 'Back gate won\'t latch', priority: 'low', status: 'reported', reported: addDays(t, -9) },
+    { id: 'ex-j3', propertyId: 'ex-flat', title: 'Damp patch in bedroom', details: 'Check the extractor fan and the window seals.', priority: 'normal', status: 'progress', contactId: 'ex-k7', reported: addDays(t, -12), booked: addDays(t, -5), quote: 240 },
+    { id: 'ex-j4', propertyId: 'ex-hmo', title: 'Replace fire door closer', priority: 'normal', status: 'done', contactId: 'ex-k7', reported: m(-2), booked: m(-2, 4), doneDate: m(-2, 4), cost: 95 },
+    { id: 'ex-j5', propertyId: 'ex-oak', title: 'Boiler pressure dropping', priority: 'normal', status: 'done', contactId: 'ex-k1', reported: m(-4), doneDate: m(-4, 3), cost: 140 },
+  ];
   return d;
 }

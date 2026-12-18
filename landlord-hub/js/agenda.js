@@ -61,6 +61,13 @@ export function buildEvents(data, today, horizonMonths = 24) {
     }
   }
 
+  // Maintenance visits that are booked.
+  for (const j of data.jobs || []) {
+    if (j.status === 'done' || !isDateKey(j.booked)) continue;
+    const who = (data.contacts || []).find((c) => c.id === j.contactId)?.name || j.by || '';
+    push({ uid: `job-${j.id}`, date: j.booked, propertyId: j.propertyId, kind: 'job', jobId: j.id, title: `${j.title || 'Maintenance'}${who ? ` (${who})` : ''}`, detail: j.details, lead: [1] });
+  }
+
   // Landlord-level: registrations, ATED…
   for (const r of landlordRequirements(data, today)) {
     if (r.due) push({ uid: `ll-${r.id}`, date: r.due, kind: r.id === 'ated' ? 'tax' : 'compliance', title: r.id === 'ated' ? 'ATED return due' : `${r.title} expires`, detail: r.summary });
@@ -97,6 +104,13 @@ export function attention(data, today) {
     }
   }
   for (const r of landlordRequirements(data, today)) if (r.status === 'overdue' || r.status === 'missing') out.push({ ...r, where: 'You as landlord' });
+  // Urgent jobs not yet booked, and booked visits whose date has passed without the job being done.
+  for (const j of data.jobs || []) {
+    if (j.status === 'done') continue;
+    const where = data.properties.find((p) => p.id === j.propertyId)?.name || '';
+    if (j.priority === 'urgent' && j.status === 'reported') out.push({ id: `job-${j.id}`, jobId: j.id, propertyId: j.propertyId, where, status: 'overdue', level: 'law', title: `Urgent repair not booked: ${j.title}`, summary: 'Urgent repairs (no heating or hot water, leaks, electrical danger, security) should be fixed quickly: landlords must keep the structure, heating, water, gas and electrics in repair.' });
+    else if (isDateKey(j.booked) && j.booked < today) out.push({ id: `job-${j.id}`, jobId: j.id, propertyId: j.propertyId, where, status: 'missing', level: 'advised', title: `Was this done? ${j.title}`, summary: `Booked for ${j.booked}. Update the job when it's finished.` });
+  }
   const rank = { overdue: 0, missing: 1 };
   return out.sort((a, b) => rank[a.status] - rank[b.status] || (a.level === 'law' ? -1 : 1));
 }

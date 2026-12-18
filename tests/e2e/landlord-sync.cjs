@@ -136,6 +136,23 @@ async function main() {
       await laptop.getByText('Window cleaner').waitFor({ timeout: 30000 });
     });
 
+    await check('contacts and maintenance jobs sync too', async () => {
+      await phone.goto(`${BASE}#/contacts`);
+      await phone.locator('[data-act="add-contact"]').first().click();
+      await phone.locator('#form-dialog input[name="name"]').fill('Roof Co');
+      await phone.locator('#form-dialog input[name="trades"][value="roofer"]').check();
+      await phone.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await laptop.goto(`${BASE}#/contacts`);
+      await laptop.getByText('Roof Co').waitFor(T);
+      await laptop.goto(`${BASE}#/jobs`);
+      await laptop.locator('[data-act="add-job"]').first().click();
+      await laptop.locator('#form-dialog input[name="title"]').fill('Slipped roof tiles');
+      await laptop.locator('#form-dialog select[name="contactId"]').selectOption({ label: 'Roof Co (Roofer)' });
+      await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await phone.goto(`${BASE}#/jobs`);
+      await phone.locator('li.job', { hasText: 'Slipped roof tiles' }).getByText(/Roof Co/).waitFor(T);
+    });
+
     await check('the laptop sees both devices and can remove the phone', async () => {
       await laptop.goto(`${BASE}#/settings`);
       await laptop.locator('#share-members').getByText('Phone').waitFor(T);

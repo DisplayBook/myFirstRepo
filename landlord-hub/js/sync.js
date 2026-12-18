@@ -4,7 +4,7 @@
 //   portfolios/{pid}                 owner, shared settings, ticked-off checks
 //   portfolios/{pid}/members/{uid}   devices allowed in (each joins with the invite link)
 //   portfolios/{pid}/invites/{code}  the current invite code (members only)
-//   portfolios/{pid}/items/{id}      one document per property, mortgage, policy, certificate, date or cost
+//   portfolios/{pid}/items/{id}      one document per property, mortgage, policy, certificate, date, cost, contact or job
 // Only member devices can read or write; the rules in travel-planner/firestore.rules enforce it.
 // Firestore keeps its own offline copy, so edits made without a connection sync when back online.
 import { firebaseConfig } from './config.js';

@@ -3,6 +3,7 @@ import {
   uid, dateKey, addMonths, addDays, daysBetween, isDateKey, fmtDate, relDays, fmtMoney, fmtPct, num,
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
   toCSV, NATIONS, annualise, diffData, applyDiff, fromShared, sharedMeta,
+  TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
 } from './logic.js';
 import * as cloud from './sync.js';
 import {
@@ -125,9 +126,9 @@ function route() {
   const parts = (location.hash || '#/home').slice(2).split('/');
   const view = parts[0] || 'home';
   const tab = { p: 'properties' }[view] || view;
-  // On phones Regulations and Settings live under Home; on a computer they have their own sidebar links.
+  // On phones the less-used sections sit under More; on a computer each has its own sidebar link.
   const wide = matchMedia('(min-width: 900px)').matches;
-  const current = !wide && (tab === 'rules' || tab === 'settings') ? 'home' : tab;
+  const current = !wide && ['insurance', 'money', 'contacts', 'rules', 'settings'].includes(tab) ? 'more' : tab;
   $$('.tabbar a').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === current ? 'page' : 'false'));
   const main = $('#main');
   const t = today();
@@ -139,6 +140,9 @@ function route() {
   else if (view === 'rules') main.innerHTML = rulesView(t);
   else if (view === 'settings') { main.innerHTML = settingsView(); fillShare(); }
   else if (view === 'join') main.innerHTML = joinView(parts[1], parts[2]);
+  else if (view === 'jobs') main.innerHTML = jobsView(t);
+  else if (view === 'contacts') main.innerHTML = contactsView();
+  else if (view === 'more') main.innerHTML = moreView();
   else main.innerHTML = homeView(t);
   const target = parts[2] && document.getElementById(`sec-${parts[2]}`);
   if (target) target.scrollIntoView(); else if (!keepScroll) window.scrollTo(0, 0);
@@ -205,11 +209,14 @@ function homeView(t) {
   </section>
   </div>
 
+  <div class="col">
+  ${homeJobs()}
   <section>
     <h2>Coming up <small>next 90 days</small></h2>
     ${events.length ? `<ul class="list">${events.map((e) => eventRow(e, t)).join('')}</ul>` : '<p class="empty">Nothing due in the next 90 days.</p>'}
     <a class="btn btn-block" href="#/dates">All dates & calendar export</a>
   </section>
+  </div>
   </div>`;
 }
 
@@ -221,6 +228,7 @@ function reqRow(r, { where }) {
   if (r.tick && r.propertyId) actions.push(`<button type="button" class="btn btn-sm" data-act="tick-prop" data-pid="${esc(r.propertyId)}" data-field="${esc(r.tick)}">${prop(r.propertyId)?.[r.tick] ? 'Mark not done' : 'Mark as done'}</button>`);
   if (r.tick === true) actions.push(`<button type="button" class="btn btn-sm" data-act="tick-ll" data-id="${esc(r.id)}">${data.done[r.id] ? 'Untick' : 'Mark as done'}</button>`);
   if (r.edit === 'tenancy') actions.push(`<button type="button" class="btn btn-sm" data-act="edit-tenancy" data-pid="${esc(r.propertyId)}">Tenancy details</button>`);
+  if (r.jobId) actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="edit-job" data-id="${esc(r.jobId)}">Update job</button>`);
   if (r.edit === 'property') actions.push(`<button type="button" class="btn btn-sm" data-act="edit-property" data-pid="${esc(r.propertyId)}">Edit property</button>`);
   return `<li><details class="req st-b-${r.status}">
     <summary>
@@ -232,18 +240,28 @@ function reqRow(r, { where }) {
     <div class="req-body">
       <p>${esc(r.summary)}</p>
       ${r.detail ? `<p class="muted">${esc(r.detail)}</p>` : ''}
+      ${r.recordType && RECORD_TRADES[r.recordType] ? whoCanDo(r) : ''}
       <p class="muted small">${esc(LEVEL[r.level] || '')}${r.link ? ` · <a href="${esc(r.link)}" target="_blank" rel="noopener">Official guidance ↗</a>` : ''}</p>
       ${actions.length ? `<div class="row-btns">${actions.join('')}</div>` : ''}
     </div>
   </details></li>`;
 }
 
-const KIND_ICON = { compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
+function whoCanDo(r) {
+  const last = r.record?.contactId && data.contacts.find((c) => c.id === r.record.contactId);
+  const list = contactsFor(data, RECORD_TRADES[r.recordType], r.propertyId).filter((c) => c !== last).slice(0, last ? 2 : 3);
+  if (!last && !list.length) return '';
+  return `<p class="small who">${last ? `Last done by ${contactLink(last)}. ` : ''}${list.length ? `${last ? 'Others' : 'Who can do it'}: ${list.map(contactLink).join(', ')}` : ''}</p>`;
+}
+const contactLink = (c) => `<b>${esc(c.name)}</b>${c.phone ? ` <a href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">${esc(c.phone)}</a>` : ''}`;
+const contactName = (id, fallback = '') => data.contacts.find((c) => c.id === id)?.name || fallback;
+
+const KIND_ICON = { job: '🛠️', compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
 function eventRow(e, t, { showProp = true } = {}) {
   const p = e.propertyId ? prop(e.propertyId) : null;
   const d = new Date(`${e.date}T12:00`);
   const sub = [showProp && p ? p.name : '', relDays(e.date, t), e.repeat ? `every ${e.repeat === 'yearly' ? 'year' : 'month'}` : ''].filter(Boolean).join(' · ');
-  const attrs = e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
+  const attrs = e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
   return `<li><button type="button" class="ev st-b-${e.status}" ${attrs}>
     <span class="ev-date"><b>${d.getDate()}</b><small>${d.toLocaleDateString('en-GB', { month: 'short' })}${e.date.slice(0, 4) !== t.slice(0, 4) ? ` ${e.date.slice(2, 4)}` : ''}</small></span>
     <span class="ev-icon" aria-hidden="true">${KIND_ICON[e.kind] || '📌'}</span>
@@ -282,7 +300,11 @@ function propertyView(p, t) {
   const costs = data.costs.filter((c) => c.propertyId === p.id);
   const records = data.records.filter((r) => r.propertyId === p.id).sort((a, b) => (b.issued || '').localeCompare(a.issued || ''));
   const events = buildEvents(data, t).filter((e) => e.propertyId === p.id && e.date >= addDays(t, -60));
-  const nav = [['compliance', 'Compliance'], ['tenancy', 'Tenancy'], ['mortgage', 'Mortgage'], ['insurance', 'Insurance'], ['money', 'Cash flow'], ['dates', 'Dates']];
+  const pJobs = data.jobs.filter((j) => j.propertyId === p.id);
+  const pContacts = data.contacts.filter((c) => (c.propertyIds || []).includes(p.id))
+    .concat(data.contacts.filter((c) => !(c.propertyIds || []).length && (c.trades || []).some((x) => ['agent', 'managing'].includes(x))));
+  const spent = jobSpend(pJobs, t);
+  const nav = [['compliance', 'Compliance'], ['jobs', 'Maintenance'], ['tenancy', 'Tenancy'], ['contacts', 'Contacts'], ['mortgage', 'Mortgage'], ['insurance', 'Insurance'], ['money', 'Cash flow'], ['dates', 'Dates']];
   const hmoLine = h.isHMO ? `${h.mandatory ? 'Needs a mandatory HMO licence' : h.additional ? 'HMO in an additional-licensing area' : 'HMO (no mandatory licence on these numbers; check for a council scheme)'} · ${num(p.occupants)} people, ${num(p.households)} households` : h.selective ? 'Single let in a selective-licensing area' : 'Single let';
 
   return `<header class="page-head"><a class="icon-btn" href="#/properties" aria-label="Back">‹</a><h1 class="grow">${esc(p.name)}</h1>
@@ -306,11 +328,16 @@ function propertyView(p, t) {
     <div class="row-btns"><button type="button" class="btn" data-act="record" data-pid="${p.id}">＋ Add certificate or check</button></div>
     ${records.length ? `<details class="card fold"><summary>Certificates & records <small>${records.length}</small></summary>
       <ul class="plain">${records.map((r) => `<li><button type="button" class="rowbtn" data-act="edit-record" data-id="${r.id}">
-        <span><b>${esc(recordLabel(r.type))}${r.rating ? ` · ${esc(r.rating)}` : ''}</b><small>${[r.issued ? `Done ${fmtDate(r.issued)}` : '', recordExpiry(r) ? `expires ${fmtDate(recordExpiry(r))}` : '', r.by, r.cost ? fmtMoney(r.cost) : ''].filter(Boolean).map(esc).join(' · ')}</small></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul>
+        <span><b>${esc(recordLabel(r.type))}${r.rating ? ` · ${esc(r.rating)}` : ''}</b><small>${[r.issued ? `Done ${fmtDate(r.issued)}` : '', recordExpiry(r) ? `expires ${fmtDate(recordExpiry(r))}` : '', contactName(r.contactId, r.by), r.cost ? fmtMoney(r.cost) : ''].filter(Boolean).map(esc).join(' · ')}</small></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul>
     </details>` : ''}
   </section>
   </div>
   <div class="col">
+  <section id="sec-jobs" class="card">
+    <div class="card-head"><h2>Maintenance ${pJobs.filter(isOpenJob).length ? `<small>${pJobs.filter(isOpenJob).length} open</small>` : ''}</h2><button type="button" class="link-btn" data-act="add-job" data-pid="${p.id}">＋ Report a job</button></div>
+    ${pJobs.length ? `<ul class="plain">${sortJobs(pJobs).slice(0, 6).map((j) => jobRow(j, t, { showProp: false })).join('')}</ul>${pJobs.length > 6 ? `<a class="link-btn" href="#/jobs">All ${pJobs.length} jobs</a>` : ''}` : '<p class="muted">No jobs yet.</p>'}
+  </section>
+
   <section id="sec-tenancy" class="card">
     <div class="card-head"><h2>Tenancy</h2><button type="button" class="link-btn" data-act="edit-tenancy" data-pid="${p.id}">Edit</button></div>
     ${p.occupancy === 'vacant' ? '<p class="muted">Empty at the moment.</p>' : `<dl class="kv">
@@ -318,6 +345,11 @@ function propertyView(p, t) {
       ${kv('Rent', p.rent ? `${fmtMoney(p.rent)} a month` : '')}${kv('Deposit', p.deposit ? `${fmtMoney(p.deposit)}${p.depositScheme ? ` · ${p.depositScheme}` : ''}${p.depositProtected ? ` · protected ${fmtDate(p.depositProtected)}` : ' · not protected yet'}` : '')}
       ${kv('Letting agent', [p.agentName, num(p.agentPct) ? `${num(p.agentPct)}%` : ''].filter(Boolean).join(' · '))}
     </dl>`}
+  </section>
+
+  <section id="sec-contacts" class="card">
+    <div class="card-head"><h2>Contacts</h2><button type="button" class="link-btn" data-act="add-contact" data-pid="${p.id}">＋ Add</button></div>
+    ${pContacts.length ? `<ul class="plain">${pContacts.map((c) => `<li class="member"><span><b>${esc(c.name)}</b><small>${esc((c.trades || []).map((x) => TRADES[x]).join(', '))}${(c.propertyIds || []).length ? '' : ' · all properties'}</small></span>${c.phone ? `<a class="btn btn-sm" href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">📞 Call</a>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No contacts linked to this property.</p>'}
   </section>
 
   <section id="sec-mortgage" class="card">
@@ -336,7 +368,7 @@ function propertyView(p, t) {
     <div class="card-head"><h2>Cash flow <small>a year, before tax</small></h2><button type="button" class="link-btn" data-act="add-cost" data-pid="${p.id}">＋ Cost</button></div>
     ${cashTable(cf)}
     ${costs.length ? `<h3>Running costs</h3><ul class="plain">${costs.map((c) => `<li><button type="button" class="rowbtn" data-act="edit-cost" data-id="${c.id}"><span><b>${esc(c.label)}</b><small>${fmtMoney(c.amount)} a ${esc(c.freq)}${c.due ? ` · next ${fmtDate(c.due)}` : ''}</small></span><span>${fmtMoney(annualise(c.amount, c.freq))}/yr ›</span></button></li>`).join('')}</ul>` : ''}
-    <p class="muted small">Gross yield ${fmtPct(cf.grossYield)} · empty periods ${p.voidPct === '' || p.voidPct == null ? `${data.settings.voidPct}% (default)` : `${p.voidPct}%`} · repairs ${p.maintPct === '' || p.maintPct == null ? `${data.settings.maintPct}% (default)` : `${p.maintPct}%`} of rent${cf.icr ? ` · rent covers interest ${Math.round(cf.icr * 100)}% at ${data.settings.stressRate}%` : ''}</p>
+    <p class="muted small">Gross yield ${fmtPct(cf.grossYield)} · empty periods ${p.voidPct === '' || p.voidPct == null ? `${data.settings.voidPct}% (default)` : `${p.voidPct}%`} · repairs ${p.maintPct === '' || p.maintPct == null ? `${data.settings.maintPct}% (default)` : `${p.maintPct}%`} of rent${spent ? ` · spent on repairs in the last 12 months ${fmtMoney(spent)} (allowance ${fmtMoney(cf.maintenance)})` : ''}${cf.icr ? ` · rent covers interest ${Math.round(cf.icr * 100)}% at ${data.settings.stressRate}%` : ''}</p>
   </section>
 
   <section id="sec-dates">
@@ -609,7 +641,7 @@ function settingsView() {
     <div class="btn-col">
       <button type="button" class="btn btn-primary" data-act="backup">Download backup (JSON)</button>
       <label class="btn">Restore from a backup<input type="file" accept="application/json,.json" data-act="restore" hidden></label>
-      <button type="button" class="btn" data-act="csv">Export properties & dates (CSV)</button>
+      <button type="button" class="btn" data-act="csv">Export properties, dates, contacts & jobs (CSV)</button>
       ${data.properties.length ? '' : '<button type="button" class="btn" data-act="example">Load example properties</button>'}
       <button type="button" class="btn btn-danger" data-act="erase">Erase everything</button>
     </div>
@@ -617,6 +649,162 @@ function settingsView() {
   </div>
   </div>
   <p class="muted small center">Landlord Hub · rules checked ${RULES_CHECKED} · not legal, tax or financial advice.</p>`;
+}
+
+// ---------- maintenance ----------
+const NEXT_STATUS = { reported: ['booked', 'Mark booked'], booked: ['progress', 'Start'], progress: ['done', 'Mark done'] };
+const telHref = (ph) => `tel:${esc(String(ph).replace(/[^+\d]/g, ''))}`;
+function jobRow(j, t, { showProp = true } = {}) {
+  const c = data.contacts.find((x) => x.id === j.contactId);
+  const p = prop(j.propertyId);
+  const when = j.status === 'done' ? (j.doneDate ? `done ${fmtDate(j.doneDate)}` : 'done')
+    : j.booked ? `booked ${fmtDate(j.booked)} (${relDays(j.booked, t)})` : j.reported ? `reported ${relDays(j.reported, t)}` : '';
+  const next = NEXT_STATUS[j.status || 'reported'];
+  return `<li class="job job-${esc(j.status || 'reported')}">
+    <button type="button" class="rowbtn" data-act="edit-job" data-id="${esc(j.id)}">
+      <span><b>${j.priority === 'urgent' && isOpenJob(j) ? '<span class="st st-overdue">Urgent</span> ' : ''}${esc(j.title || 'Job')}</b>
+      <small>${[showProp && p ? p.name : '', c ? c.name : j.by, when, num(j.cost) ? fmtMoney(j.cost) : num(j.quote) ? `quote ${fmtMoney(j.quote)}` : ''].filter(Boolean).map(esc).join(' · ')}</small></span>
+      <span class="st st-job-${esc(j.status || 'reported')}">${esc(JOB_STATUS[j.status || 'reported'])}</span>
+    </button>
+    ${isOpenJob(j) ? `<div class="row-btns job-btns">${c?.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.name.split(' ')[0])}</a>` : ''}${next ? `<button type="button" class="btn btn-sm" data-act="job-next" data-id="${esc(j.id)}">${next[1]}</button>` : ''}</div>` : ''}
+  </li>`;
+}
+function homeJobs() {
+  const open = sortJobs(data.jobs.filter(isOpenJob));
+  if (!open.length && !data.jobs.length) return '';
+  return `<section>
+    <h2>Maintenance <small>${open.length} open</small></h2>
+    ${open.length ? `<ul class="plain card tight">${open.slice(0, 5).map((j) => jobRow(j, today())).join('')}</ul>` : '<p class="empty">No open jobs.</p>'}
+    <a class="btn btn-block" href="#/jobs">All maintenance</a>
+  </section>`;
+}
+let jobFilter = 'open';
+let jobProp = '';
+function jobsView(t) {
+  let jobs = data.jobs;
+  if (jobProp) jobs = jobs.filter((j) => j.propertyId === jobProp);
+  const open = jobs.filter(isOpenJob);
+  const done = sortJobs(jobs.filter((j) => !isOpenJob(j)));
+  const spent = jobSpend(jobs, t);
+  const col = (st) => {
+    const list = sortJobs(open.filter((j) => (j.status || 'reported') === st));
+    return `<section class="card jobcol"><h2>${esc(JOB_STATUS[st])} <small>${list.length}</small></h2>${list.length ? `<ul class="plain">${list.map((j) => jobRow(j, t)).join('')}</ul>` : '<p class="muted small">Nothing here.</p>'}</section>`;
+  };
+  return `<header class="page-head"><h1>Maintenance</h1><button type="button" class="icon-btn" data-act="add-job" aria-label="Report a job">＋</button></header>
+  <section class="stats4 three">
+    ${stat('Open', open.length, `${open.filter((j) => j.priority === 'urgent').length} urgent`, open.some((j) => j.priority === 'urgent') ? 'neg' : '')}
+    ${stat('Booked', open.filter((j) => j.status === 'booked').length, 'visits arranged')}
+    ${stat('Spent', fmtMoney(spent), 'last 12 months')}
+  </section>
+  <div class="segmented" role="group" aria-label="Show">
+    ${[['open', 'Open'], ['done', 'Done'], ['all', 'All']].map(([k, l]) => `<button type="button" data-jobfilter="${k}" aria-pressed="${jobFilter === k}">${l}</button>`).join('')}
+  </div>
+  <label class="field inline"><span>Property</span><select data-jobprop>
+    <option value="">All</option>${data.properties.map((p) => `<option value="${p.id}" ${jobProp === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+  </select></label>
+  ${jobFilter !== 'done' ? `<div class="jobcols">${['reported', 'booked', 'progress'].map(col).join('')}</div>` : ''}
+  ${jobFilter !== 'open' ? `<section class="card"><h2>Done <small>${done.length}</small></h2>${done.length ? `<ul class="plain">${done.map((j) => jobRow(j, t)).join('')}</ul>` : '<p class="muted small">No finished jobs yet.</p>'}</section>` : ''}
+  <button type="button" class="btn btn-primary btn-block" data-act="add-job">＋ Report a job</button>`;
+}
+
+function editJob(j, pid, preset = null) {
+  const isNew = !j;
+  if (!data.properties.length) { toast('Add a property first.'); return; }
+  const contactOpts = () => ({ '': '— Not chosen yet / not in contacts —', ...Object.fromEntries([...data.contacts].sort((a, b) => String(a.name).localeCompare(String(b.name))).map((c) => [c.id, `${c.name}${(c.trades || []).length ? ` (${(c.trades || []).map((x) => TRADES[x]?.split(' (')[0]).join(', ')})` : ''}`])) });
+  openForm({
+    title: isNew ? 'Report a maintenance job' : 'Maintenance job',
+    fields: [
+      { name: 'propertyId', label: 'Property', type: 'select', options: () => Object.fromEntries(data.properties.map((x) => [x.id, x.name])) },
+      { name: 'title', label: 'What needs doing', required: true, list: ['Boiler not working', 'Leak', 'Damp / mould', 'Blocked drain', 'Broken window', 'Lock change', 'Roof repair', 'Pest problem', 'Appliance repair', 'Decorating', 'Garden tidy'] },
+      { name: 'details', label: 'Details', type: 'textarea', help: 'Where, what the tenant said, access arrangements' },
+      { name: 'priority', label: 'Priority', type: 'select', options: JOB_PRIORITY },
+      { name: 'status', label: 'Status', type: 'select', options: JOB_STATUS },
+      { name: 'contactId', label: 'Who\'s doing it', type: 'select', options: contactOpts, help: 'From your contacts' },
+      { name: 'by', label: 'Or name', placeholder: 'If they\'re not in your contacts', show: (v) => !v.contactId },
+      { name: 'reported', label: 'Reported', type: 'date' },
+      { name: 'booked', label: 'Visit booked for', type: 'date', show: (v) => v.status !== 'reported' },
+      { name: 'doneDate', label: 'Finished', type: 'date', show: (v) => v.status === 'done' },
+      { name: 'quote', label: 'Quote', type: 'number', prefix: '£' },
+      { name: 'cost', label: 'Final cost', type: 'number', prefix: '£', show: (v) => v.status === 'done' || v.status === 'progress' },
+      { name: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+    values: { ...(j || { propertyId: pid || jobProp || data.properties[0].id, priority: 'normal', status: 'reported', reported: today() }), ...(preset || {}) },
+    onChange: (name, form) => {
+      if (name === 'status' && form.elements.status.value === 'done' && form.elements.doneDate && !form.elements.doneDate.value) form.elements.doneDate.value = today();
+    },
+    onSave: (v) => {
+      if (v.status === 'done' && !v.doneDate) v.doneDate = today();
+      if (isNew) data.jobs.push({ id: uid(), ...v }); else Object.assign(j, v);
+    },
+    onDelete: j ? () => { data.jobs = data.jobs.filter((x) => x.id !== j.id); } : null,
+    deleteLabel: 'Delete job',
+  });
+}
+
+// ---------- contacts ----------
+let contactQuery = '';
+let contactTrade = '';
+function contactsView() {
+  const q = contactQuery.trim().toLowerCase();
+  const list = [...data.contacts]
+    .filter((c) => !contactTrade || (c.trades || []).includes(contactTrade))
+    .filter((c) => !q || [c.name, c.company, c.phone, c.email, c.notes, c.accreditation, ...(c.trades || []).map((x) => TRADES[x])].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const used = Object.keys(TRADES).filter((k) => data.contacts.some((c) => (c.trades || []).includes(k)));
+  const card = (c) => {
+    const props = (c.propertyIds || []).map((id) => prop(id)?.name).filter(Boolean);
+    const jobs = data.jobs.filter((j) => j.contactId === c.id);
+    const open = jobs.filter(isOpenJob).length;
+    return `<li><div class="ccard">
+      <button type="button" class="rowbtn" data-act="edit-contact" data-id="${esc(c.id)}"><span><b>${esc(c.name)}</b>${c.company ? `<small>${esc(c.company)}</small>` : ''}</span><span aria-hidden="true">✎</span></button>
+      <div class="tags">${(c.trades || []).map((x) => tag(TRADES[x] || x, 'hmo')).join('')}</div>
+      ${c.accreditation ? `<small class="muted">${esc(c.accreditation)}</small>` : ''}
+      <small class="muted">${props.length ? esc(props.join(', ')) : 'All properties'}${jobs.length ? ` · ${jobs.length} job${jobs.length === 1 ? '' : 's'}${open ? ` (${open} open)` : ''}` : ''}</small>
+      <div class="row-btns">${c.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.phone)}</a>` : ''}${c.email ? `<a class="btn btn-sm" href="mailto:${esc(c.email)}">✉️ Email</a>` : ''}${c.website ? `<a class="btn btn-sm" href="${esc(/^https?:/.test(c.website) ? c.website : `https://${c.website}`)}" target="_blank" rel="noopener">Website ↗</a>` : ''}</div>
+    </div></li>`;
+  };
+  return `<header class="page-head"><h1>Contacts</h1><button type="button" class="icon-btn" data-act="add-contact" aria-label="Add contact">＋</button></header>
+  <div class="filters">
+    <input type="search" data-contactq placeholder="Search name, trade, phone…" value="${esc(contactQuery)}" aria-label="Search contacts">
+    <select data-contacttrade aria-label="Trade"><option value="">All trades</option>${used.map((k) => `<option value="${k}" ${contactTrade === k ? 'selected' : ''}>${esc(TRADES[k])}</option>`).join('')}</select>
+  </div>
+  ${list.length ? `<ul class="list grid-cards">${list.map(card).join('')}</ul>` : `<p class="empty">${data.contacts.length ? 'No contacts match.' : 'No contacts yet. Add your gas engineer, electrician, letting agent and anyone else you use.'}</p>`}
+  <button type="button" class="btn btn-primary btn-block" data-act="add-contact">＋ Add a contact</button>`;
+}
+function editContact(c, pid) {
+  const isNew = !c;
+  openForm({
+    title: isNew ? 'Add a contact' : 'Contact',
+    fields: [
+      { name: 'name', label: 'Name', required: true },
+      { name: 'company', label: 'Company' },
+      { name: 'trades', label: 'What they do', type: 'checks', options: TRADES },
+      { name: 'phone', label: 'Phone', type: 'tel' },
+      { name: 'email', label: 'Email', type: 'email' },
+      { name: 'website', label: 'Website' },
+      { name: 'accreditation', label: 'Registration / accreditation', placeholder: 'e.g. Gas Safe 123456, NICEIC' },
+      { name: 'propertyIds', label: 'Works on', type: 'checks', options: () => Object.fromEntries(data.properties.map((x) => [x.id, x.name])), help: 'Leave all unticked for every property' },
+      { name: 'notes', label: 'Notes', type: 'textarea', help: 'Rates, availability, how good they are' },
+    ],
+    values: c || { trades: [], propertyIds: pid ? [pid] : [] },
+    onSave: (v) => { if (isNew) data.contacts.push({ id: uid(), ...v }); else Object.assign(c, v); },
+    onDelete: c ? () => removeContact(data, c.id) : null,
+    deleteLabel: 'Delete contact',
+    deleteConfirm: 'Delete this contact? Certificates and jobs they did keep their name.',
+  });
+}
+
+// ---------- more (phones) ----------
+function moreView() {
+  const link = (href, icon, label, sub) => `<li><a class="rowbtn more-link" href="${href}"><span><b>${icon} ${esc(label)}</b><small>${esc(sub)}</small></span><span aria-hidden="true">›</span></a></li>`;
+  return `<header class="page-head"><h1>More</h1>${syncPill()}</header>
+  <ul class="plain card">
+    ${link('#/insurance', '🛡️', 'Insurance', 'Policies, cover and gaps')}
+    ${link('#/money', '📊', 'Cash flow', 'Income, costs and the next 12 months')}
+    ${link('#/contacts', '📇', 'Contacts', `${data.contacts.length} contractors, agents and advisers`)}
+    ${link('#/rules', '⚖️', 'Regulations', 'What the law asks of each property')}
+    ${link('#/settings', '⚙️', 'Settings', 'Sharing, reminders, backup')}
+  </ul>`;
 }
 
 // ---------- sharing ----------
@@ -880,7 +1068,13 @@ function editRecord(r, { pid, type } = {}) {
       { name: 'expiresR2R', label: 'Follow-up check due', type: 'date', help: 'Only if someone\'s right to rent is time-limited', show: (v) => v.type === 'right-to-rent' },
       { name: 'rating', label: 'EPC rating', type: 'select', options: { '': '–', A: 'A', B: 'B', C: 'C', D: 'D', E: 'E', F: 'F', G: 'G' }, show: (v) => v.type === 'epc' },
       { name: 'ref', label: 'Certificate / licence number' },
-      { name: 'by', label: 'Done by', placeholder: 'Engineer, company or council' },
+      { name: 'contactId', label: 'Done by', type: 'select', options: () => {
+        const t = type || r?.type; // contractors who do this kind of check come first
+        const suggested = contactsFor(data, RECORD_TRADES[t], propertyId);
+        const others = data.contacts.filter((c) => !suggested.includes(c)).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+        return { '': '— Not in contacts —', ...Object.fromEntries([...suggested, ...others].map((c) => [c.id, `${c.name}${c.company ? ` (${c.company})` : ''}`])) };
+      } },
+      { name: 'by', label: 'Or name', placeholder: 'Engineer, company or council', show: (v) => !v.contactId },
       { name: 'cost', label: 'Cost', type: 'number', prefix: '£' },
       { name: 'notes', label: 'Notes', type: 'textarea' },
     ],
@@ -1026,6 +1220,12 @@ function exportCSV() {
   rows.push([]);
   rows.push(['date', 'property', 'what', 'type', 'status']);
   for (const e of buildEvents(data, t)) rows.push([e.date, prop(e.propertyId)?.name || '', e.title, e.kind, e.status]);
+  rows.push([]);
+  rows.push(['contact', 'company', 'trades', 'phone', 'email', 'accreditation', 'properties', 'notes']);
+  for (const c of data.contacts) rows.push([c.name, c.company, (c.trades || []).map((x) => TRADES[x]).join('; '), c.phone, c.email, c.accreditation, (c.propertyIds || []).map((id) => prop(id)?.name).join('; ') || 'All', c.notes]);
+  rows.push([]);
+  rows.push(['job', 'property', 'status', 'priority', 'who', 'reported', 'booked', 'done', 'quote', 'cost']);
+  for (const j of sortJobs(data.jobs)) rows.push([j.title, prop(j.propertyId)?.name || '', JOB_STATUS[j.status] || '', JOB_PRIORITY[j.priority] || '', contactName(j.contactId, j.by), j.reported, j.booked, j.doneDate, j.quote, j.cost]);
   download(`landlord-hub-${t}.csv`, toCSV(rows), 'text/csv');
 }
 
@@ -1059,6 +1259,8 @@ document.addEventListener('click', async (e) => {
   if (href) { location.hash = href.dataset.href; return; }
   const df = e.target.closest('[data-datefilter]');
   if (df) { dateFilter = df.dataset.datefilter; rerender(); return; }
+  const jf = e.target.closest('[data-jobfilter]');
+  if (jf) { jobFilter = jf.dataset.jobfilter; rerender(); return; }
   const el = e.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT') return;
   const { act, pid, id, type, field } = el.dataset;
@@ -1083,6 +1285,19 @@ document.addEventListener('click', async (e) => {
     case 'add-cost': editCost(null, pid); break;
     case 'edit-cost': editCost(data.costs.find((c) => c.id === id)); break;
     case 'add-date': editDate(null, pid); break;
+    case 'add-job': editJob(null, pid); break;
+    case 'edit-job': editJob(data.jobs.find((j) => j.id === id)); break;
+    case 'job-next': {
+      const j = data.jobs.find((x) => x.id === id);
+      const next = j && NEXT_STATUS[j.status || 'reported'];
+      if (!next) break;
+      // Booking needs a date and finishing needs a cost, so open the form at the next step.
+      if (next[0] === 'booked' || next[0] === 'done') { editJob(j, null, { status: next[0], ...(next[0] === 'done' ? { doneDate: j.doneDate || today() } : {}) }); break; }
+      j.status = next[0]; save(); rerender(); toast(`${j.title}: ${JOB_STATUS[next[0]]}.`);
+      break;
+    }
+    case 'add-contact': editContact(null, pid); break;
+    case 'edit-contact': editContact(data.contacts.find((c) => c.id === id)); break;
     case 'edit-date': editDate(data.dates.find((d) => d.id === id)); break;
     case 'ics': {
       const ev = buildEvents(data, t).filter((x) => x.date >= addDays(t, -1));
@@ -1158,6 +1373,8 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.matches('[data-dateprop]')) { dateProp = el.value; rerender(); return; }
+  if (el.matches('[data-jobprop]')) { jobProp = el.value; rerender(); return; }
+  if (el.matches('[data-contacttrade]')) { contactTrade = el.value; rerender(); return; }
   if (el.matches('[data-act="restore"]')) {
     const f = el.files?.[0];
     if (!f) return;
@@ -1176,6 +1393,14 @@ document.addEventListener('change', async (e) => {
     } else data.settings.notify = false;
     save(); rerender(); notifyDue();
   }
+});
+document.addEventListener('input', (e) => {
+  if (!e.target.matches('[data-contactq]')) return;
+  contactQuery = e.target.value;
+  const pos = e.target.selectionStart;
+  rerender();
+  const box = $('[data-contactq]');
+  box.focus(); box.setSelectionRange(pos, pos);
 });
 document.addEventListener('submit', (e) => {
   if (e.target.id !== 'settings-form') return;
