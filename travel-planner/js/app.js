@@ -411,11 +411,16 @@ const isExpanded = (ev) => tilesFull() !== flipped.has(evKey(ev));
 function liveChip(ev) {
   const it = ev.item;
   const kind = it.type === 'flight' && ev.kind === 'depart' ? 'flight' : it.type === 'drive' ? 'road' : '';
-  const c = kind && liveGet(liveKey(kind, it));
+  if (!kind) return '';
+  const k = liveKey(kind, it);
+  const c = liveGet(k);
+  // Flights: always say where the live check is, so it's clear it's working.
+  if (kind === 'flight' && liveBusy.has(k)) return '<span class="ev-chip">⏳ Checking flight status…</span>';
+  if (kind === 'flight' && liveErr.has(k) && (!c || Date.now() - c.at > 3 * 3600 * 1000)) return `<span class="ev-chip bad">⚠️ Couldn't check status${c ? ` · last checked ${esc(ago(c.at))}` : ''}</span>`;
   if (!c) return '';
   const d = c.data;
   if (kind === 'flight') {
-    if (!d.found) return '';
+    if (!d.found) return `<span class="ev-chip">⚪ No live status yet · checked ${esc(ago(c.at))}</span>`;
     const late = d.delayMinutes >= 15 || d.status === 'delayed';
     const map = { cancelled: ['🔴', 'Cancelled', 'bad'], diverted: ['🔴', 'Diverted', 'bad'], departed: ['🔵', 'Departed', ''], in_air: ['🔵', 'In the air', ''], landed: ['🔵', 'Landed', ''], boarding: ['🟢', 'Boarding', 'ok'] };
     const [dot, text, cls] = map[d.status] || (late ? ['🟠', `Delayed${d.delayMinutes ? ` ${fmtDuration(d.delayMinutes)}` : ''}`, 'warn'] : ['🟢', 'On time', 'ok']);
@@ -788,7 +793,12 @@ function liveHtml(ev) {
 function refreshLive(kind, itemId) {
   const el = main.querySelector(`.live[data-live="${kind}"][data-item="${CSS.escape(itemId)}"]`);
   const it = S.items.find((i) => i.id === itemId);
-  if (!el || !it) return;
+  if (!it) return;
+  if (!el) {
+    // A compact tile: redraw Today so its status chip changes (not while a sheet is open).
+    if (main.querySelector(`.ev[data-item="${CSS.escape(itemId)}"]`) && !sheet.open) render({ fromData: true });
+    return;
+  }
   const ev = eventsForItem(it, bufferPct()).find((e) => (kind === 'flight' ? e.kind === 'depart' : e.kind === 'drive'));
   if (ev) el.outerHTML = liveHtml(ev);
 }
