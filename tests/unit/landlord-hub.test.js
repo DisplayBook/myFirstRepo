@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
 import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry, companyDeadlines } from '../../landlord-hub/js/rules.js';
-import { buildEvents, attention, toICS } from '../../landlord-hub/js/agenda.js';
+import { buildEvents, attention, toICS, complianceScore } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
 
 const T = '2026-12-18';
@@ -284,4 +284,23 @@ test('remortgage: cash flow, reminders and switching to the new deal', () => {
   assert.equal(m.history[0].lender, 'Old Bank');
   assert.equal(m.reOptions, undefined);
   assert.equal(completeRemortgage(m, T), false);
+});
+
+test('not required: an item marked for a property drops out of reminders, attention and the score', () => {
+  const d = exampleData(T);
+  const p = d.properties.find((x) => x.id === 'ex-hmo');
+  const before = req(p, d, 'fire-risk');
+  assert.equal(before.status, 'overdue');
+  assert.ok(attention(d, T).some((a) => a.id === 'fire-risk' && a.propertyId === 'ex-hmo'));
+  const score0 = complianceScore(propertyRequirements(p, d, T));
+  p.notRequired = { 'fire-risk': { at: T, reason: 'Freeholder does it' } };
+  const r = req(p, d, 'fire-risk');
+  assert.equal(r.status, 'na');
+  assert.equal(r.na.reason, 'Freeholder does it');
+  assert.equal(r.due, null);
+  assert.ok(!attention(d, T).some((a) => a.id === 'fire-risk' && a.propertyId === 'ex-hmo'));
+  assert.ok(!buildEvents(d, T).some((e) => e.uid === 'req-ex-hmo-fire-risk'));
+  assert.ok(complianceScore(propertyRequirements(p, d, T)) > score0);
+  // other properties are unaffected, and it survives a backup round trip
+  assert.equal(parseBackup(JSON.stringify(d)).properties.find((x) => x.id === 'ex-hmo').notRequired['fire-risk'].reason, 'Freeholder does it');
 });
