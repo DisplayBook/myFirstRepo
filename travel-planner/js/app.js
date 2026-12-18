@@ -280,6 +280,10 @@ function renderStatus() {
 
 // ---------- render ----------
 
+// If Today opened while the trip was loading, it goes to its day once the days appear (unless you've touched the screen).
+let todayAutoFocus = false;
+for (const ev of ['touchstart', 'wheel', 'keydown', 'mousedown']) window.addEventListener(ev, () => { todayAutoFocus = false; }, { passive: true, capture: true });
+
 function render({ fromData = false } = {}) {
   const r = parseRoute();
   if (r.name === 'join') { if (isTripId(r.arg)) joinTrip(r.arg, /^[0-9A-Za-z]{20,40}$/.test(r.arg2) ? r.arg2 : ''); else go('#/trips'); return; }
@@ -297,6 +301,9 @@ function render({ fromData = false } = {}) {
   document.body.dataset.view = name;
   if (name !== 'map') destroyMap();
   const keepScroll = fromData ? window.scrollY : 0;
+  // Today: keep the day being read where it is on screen (bookings above it may change height).
+  const anchorSec = fromData && name === 'today' && !pageLocked() && S.viewDay ? $(`#day-${S.viewDay}`, main) : null;
+  const anchor = anchorSec ? { day: S.viewDay, top: anchorSec.getBoundingClientRect().top } : null;
   switch (name) {
     case 'trips': renderTrips(); break;
     case 'plan': renderPlan(); break;
@@ -311,11 +318,22 @@ function render({ fromData = false } = {}) {
   }
   renderStatus();
   if (name !== 'today' && daySpy) { window.removeEventListener('scroll', daySpy); daySpy = null; }
-  if (fromData) { window.scrollTo(0, keepScroll); if (daySpy) daySpy(); }
-  else if (!sheet.open) {
+  const focusDay = () => {
     // Before the trip, Today opens at the top so the countdown is the first thing you see.
     if (name === 'today' && S.viewDay && !(!r.arg && $('.countdown', main))) scrollToDay(S.viewDay); else window.scrollTo(0, 0);
-  }
+  };
+  const daysShown = () => !!$('section.day', main);
+  if (!fromData) todayAutoFocus = name === 'today' && !daysShown();
+  if (fromData && todayAutoFocus && name === 'today' && !sheet.open) {
+    // The trip was still loading when Today opened: go to the day once it's here.
+    focusDay();
+    todayAutoFocus = !daysShown();
+  } else if (fromData) {
+    const sec = anchor && $(`#day-${anchor.day}`, main);
+    if (sec) window.scrollTo(0, window.scrollY + sec.getBoundingClientRect().top - anchor.top);
+    else window.scrollTo(0, keepScroll);
+    if (daySpy) daySpy();
+  } else if (!sheet.open) focusDay();
 }
 
 function loadingOrMissing() {
