@@ -272,3 +272,67 @@ export function toCSV(rows) {
   const q = (v) => { const s = String(v ?? ''); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return rows.map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
 }
+
+// ---------- shared portfolio (sync) ----------
+// Each property, mortgage, policy, certificate, date and cost is its own document, so two people editing
+// different things never overwrite each other. `_k` says which list a document belongs to.
+export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost' };
+/** Settings that belong to this device, not the shared portfolio. */
+export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded'];
+const clean = (o) => JSON.parse(JSON.stringify(o)); // drops undefined, which Firestore refuses
+
+export function sharedMeta(data) {
+  const settings = {};
+  for (const [k, v] of Object.entries(data.settings)) if (!DEVICE_SETTINGS.includes(k)) settings[k] = v;
+  return clean({ settings, done: data.done || {} });
+}
+export function toDocs(data) {
+  const docs = {};
+  for (const [list, kind] of Object.entries(SYNC_KINDS)) for (const x of data[list] || []) docs[x.id] = clean({ ...x, _k: kind });
+  return docs;
+}
+/** What to write to make the shared copy match `next`, given it last matched `prev`. */
+export function diffData(prev, next) {
+  const a = prev ? toDocs(prev) : {}, b = toDocs(next);
+  const sets = [], deletes = [];
+  for (const [id, doc] of Object.entries(b)) if (JSON.stringify(a[id]) !== JSON.stringify(doc)) sets.push({ id, doc });
+  for (const id of Object.keys(a)) if (!(id in b)) deletes.push(id);
+  const meta = !prev || JSON.stringify(sharedMeta(prev)) !== JSON.stringify(sharedMeta(next)) ? sharedMeta(next) : null;
+  return { sets, deletes, meta };
+}
+/** The app's data from the shared copy, keeping this device's own settings. */
+export function fromShared(meta, docs, device = {}) {
+  const base = defaultData();
+  const d = { ...base, settings: { ...base.settings, ...(meta?.settings || {}) }, done: meta?.done || {} };
+  for (const k of DEVICE_SETTINGS) if (device[k] !== undefined) d.settings[k] = device[k];
+  const byKind = Object.fromEntries(Object.entries(SYNC_KINDS).map(([list, kind]) => [kind, list]));
+  for (const doc of docs) {
+    const list = byKind[doc._k];
+    if (!list) continue;
+    const { _k, ...x } = doc;
+    d[list].push(x);
+  }
+  // Properties in name order on every device.
+  d.properties.sort((x, y) => String(x.name).localeCompare(String(y.name)));
+  return d;
+}
+
+/** `base` with a diff applied (local edits on top of the latest shared copy). */
+export function applyDiff(base, { sets, deletes, meta }) {
+  const d = clean(base);
+  const byKind = Object.fromEntries(Object.entries(SYNC_KINDS).map(([list, kind]) => [kind, list]));
+  const gone = new Set(deletes);
+  for (const list of Object.keys(SYNC_KINDS)) d[list] = d[list].filter((x) => !gone.has(x.id));
+  for (const { id, doc } of sets) {
+    const list = byKind[doc._k];
+    if (!list) continue;
+    const { _k, ...x } = doc;
+    for (const l of Object.keys(SYNC_KINDS)) d[l] = d[l].filter((y) => y.id !== id);
+    d[list].push(x);
+  }
+  if (meta) {
+    d.settings = { ...d.settings, ...meta.settings };
+    d.done = meta.done || {};
+  }
+  return d;
+}

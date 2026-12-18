@@ -1,0 +1,196 @@
+// Landlord Hub: sharing one portfolio between devices (you and your partner) through Firebase Firestore.
+//
+// Firestore layout (same project as the Trip Planner and Family Finance):
+//   portfolios/{pid}                 owner, shared settings, ticked-off checks
+//   portfolios/{pid}/members/{uid}   devices allowed in (each joins with the invite link)
+//   portfolios/{pid}/invites/{code}  the current invite code (members only)
+//   portfolios/{pid}/items/{id}      one document per property, mortgage, policy, certificate, date or cost
+// Only member devices can read or write; the rules in travel-planner/firestore.rules enforce it.
+// Firestore keeps its own offline copy, so edits made without a connection sync when back online.
+import { firebaseConfig } from './config.js';
+
+const FIREBASE_VERSION = '10.14.1';
+const SYNC_KEY = 'landlordhub.sync';
+
+export const cloudConfigured = () => !!(firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId);
+
+/** This device's sharing settings: { pid, name } (pid empty when not shared). */
+export function getSync() {
+  try { return { pid: '', name: '', ...(JSON.parse(localStorage.getItem(SYNC_KEY)) || {}) }; } catch { return { pid: '', name: '' }; }
+}
+export function setSync(patch) {
+  const s = { ...getSync(), ...patch };
+  localStorage.setItem(SYNC_KEY, JSON.stringify(s));
+  return s;
+}
+
+export function newId(len = 24) {
+  const a = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  return Array.from(crypto.getRandomValues(new Uint8Array(len)), (x) => a[x % 62]).join('');
+}
+export const inviteLink = (pid, code) => `${location.origin}${location.pathname}#/join/${pid}/${code}`;
+/** Reads "…#/join/<pid>/<code>" from a pasted link (or the two codes on their own). */
+export function parseInvite(text) {
+  const m = String(text || '').match(/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})/);
+  return m ? { pid: m[1], code: m[2] } : null;
+}
+
+let cloudPromise = null;
+function loadCloud() {
+  if (cloudPromise) return cloudPromise;
+  cloudPromise = (async () => {
+    const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/`;
+    const [appMod, authMod, fs] = await Promise.all([
+      import(`${base}firebase-app.js`), import(`${base}firebase-auth.js`), import(`${base}firebase-firestore.js`),
+    ]);
+    const { emulators, ...config } = firebaseConfig;
+    // A named app, so it never clashes with another app's Firebase on the same site.
+    const app = appMod.initializeApp(config, 'landlord-hub');
+    const auth = authMod.getAuth(app);
+    if (emulators) authMod.connectAuthEmulator(auth, `http://${emulators.auth}`, { disableWarnings: true });
+    let db;
+    try {
+      db = fs.initializeFirestore(app, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) });
+    } catch {
+      db = fs.getFirestore(app);
+    }
+    if (emulators) {
+      const [host, port] = emulators.firestore.split(':');
+      fs.connectFirestoreEmulator(db, host, Number(port));
+    }
+    const signedIn = new Promise((resolve) => {
+      const stop = authMod.onAuthStateChanged(auth, (u) => { if (u) { stop(); resolve(u); } });
+      authMod.signInAnonymously(auth).catch(() => { /* offline: a cached session still works */ });
+    });
+    return { fs, db, auth, signedIn };
+  })();
+  cloudPromise.catch(() => { cloudPromise = null; });
+  return cloudPromise;
+}
+async function ready(msg = 'Connect to the internet and try again.') {
+  const c = await loadCloud().catch(() => { throw new Error(msg); });
+  await Promise.race([c.signedIn, new Promise((_, no) => setTimeout(() => no(new Error(msg)), 10000))]);
+  return c;
+}
+
+/**
+ * Listens to a shared portfolio. onData({ meta, docs }) on every change; onStatus({ state, message })
+ * with state: connecting | synced | pending (changes waiting to upload) | offline | removed | error.
+ * Returns a function that stops listening.
+ */
+export function listen(pid, onData, onStatus) {
+  let stopped = false;
+  const unsubs = [];
+  let meta, docs, metaInfo, docsInfo;
+  const send = () => {
+    if (meta === undefined || docs === undefined) return;
+    onData({ meta, docs });
+    const pending = metaInfo?.hasPendingWrites || docsInfo?.hasPendingWrites;
+    const cached = metaInfo?.fromCache || docsInfo?.fromCache;
+    onStatus({ state: pending ? 'pending' : cached ? 'offline' : 'synced' });
+  };
+  onStatus({ state: 'connecting' });
+  let retryTimer;
+  const retry = () => { window.removeEventListener('online', retry); clearTimeout(retryTimer); if (!stopped) start(); };
+  const start = () => loadCloud().then(async ({ fs, db, auth, signedIn }) => {
+    await Promise.race([signedIn, new Promise((r) => setTimeout(r, 5000))]);
+    if (stopped) return;
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error('not signed in');
+    const onErr = (err) => onStatus(err.code === 'permission-denied'
+      ? { state: 'removed', message: 'This device is no longer in the shared portfolio. Ask your partner for a new invite link.' }
+      : { state: 'error', message: err.message });
+    let listening = false;
+    unsubs.push(fs.onSnapshot(fs.doc(db, 'portfolios', pid, 'members', uid), (snap) => {
+      if (!snap.exists()) {
+        if (!snap.metadata.fromCache) onStatus({ state: 'removed', message: 'This device is no longer in the shared portfolio. Ask your partner for a new invite link.' });
+        return;
+      }
+      if (listening) return;
+      listening = true;
+      unsubs.push(fs.onSnapshot(fs.doc(db, 'portfolios', pid), { includeMetadataChanges: true }, (s) => { meta = s.data() || {}; metaInfo = s.metadata; send(); }, onErr));
+      unsubs.push(fs.onSnapshot(fs.collection(db, 'portfolios', pid, 'items'), { includeMetadataChanges: true }, (s) => {
+        docs = s.docs.map((d) => ({ ...d.data(), id: d.id }));
+        docsInfo = s.metadata;
+        send();
+      }, onErr));
+    }, onErr));
+  }).catch((err) => {
+    if (stopped) return;
+    onStatus({ state: 'offline', message: `Not connected (${err.message}). Using the copy on this device.` });
+    window.addEventListener('online', retry);
+    retryTimer = setTimeout(retry, 30000);
+  });
+  start();
+  return () => { stopped = true; clearTimeout(retryTimer); window.removeEventListener('online', retry); unsubs.forEach((u) => u()); };
+}
+
+/** Writes a diff (see diffData) to the shared copy, in batches Firestore accepts. */
+export async function push(pid, { sets, deletes, meta }) {
+  if (!sets.length && !deletes.length && !meta) return;
+  const { fs, db } = await loadCloud();
+  const ops = [
+    ...(meta ? [(b) => b.set(fs.doc(db, 'portfolios', pid), { ...meta, at: new Date().toISOString() }, { merge: true })] : []),
+    ...sets.map(({ id, doc }) => (b) => b.set(fs.doc(db, 'portfolios', pid, 'items', id), doc)),
+    ...deletes.map((id) => (b) => b.delete(fs.doc(db, 'portfolios', pid, 'items', id))),
+  ];
+  for (let i = 0; i < ops.length; i += 400) {
+    const b = fs.writeBatch(db);
+    ops.slice(i, i + 400).forEach((op) => op(b));
+    // Don't wait for the server: offline writes are queued and the listener reports them as pending.
+    b.commit().catch((e) => console.warn('Sync write failed', e));
+  }
+}
+
+/** Creates a shared portfolio from this device's data. Returns { pid, code }. */
+export async function create(meta, name) {
+  const { fs, db, auth } = await ready('Connect to the internet to share your portfolio.');
+  const uid = auth.currentUser.uid;
+  const pid = newId(24), code = newId(24), at = new Date().toISOString();
+  // The portfolio, its owner's member entry and the first invite code go in one batch; the rules check them together.
+  const b = fs.writeBatch(db);
+  b.set(fs.doc(db, 'portfolios', pid), { ...meta, owner: uid, at });
+  b.set(fs.doc(db, 'portfolios', pid, 'members', uid), { at, name: String(name || '').slice(0, 60) });
+  b.set(fs.doc(db, 'portfolios', pid, 'invites', code), { at });
+  await b.commit();
+  return { pid, code };
+}
+
+/** Adds this device with an invite code. */
+export async function join(pid, code, name) {
+  const { fs, db, auth } = await ready('Connect to the internet to join.');
+  try {
+    await fs.setDoc(fs.doc(db, 'portfolios', pid, 'members', auth.currentUser.uid), { at: new Date().toISOString(), code, name: String(name || '').slice(0, 60) });
+  } catch (e) {
+    if (e.code === 'permission-denied') throw new Error('That invite link isn\'t valid any more. Ask for a new one.');
+    throw e;
+  }
+}
+
+export async function inviteCode(pid) {
+  const { fs, db } = await ready();
+  const snap = await fs.getDocs(fs.collection(db, 'portfolios', pid, 'invites'));
+  return snap.docs[0]?.id || newInvite(pid);
+}
+/** Replaces the invite code, which cancels the old link. */
+export async function newInvite(pid) {
+  const { fs, db } = await ready();
+  const old = await fs.getDocs(fs.collection(db, 'portfolios', pid, 'invites'));
+  const code = newId(24);
+  const b = fs.writeBatch(db);
+  old.docs.forEach((d) => b.delete(d.ref));
+  b.set(fs.doc(db, 'portfolios', pid, 'invites', code), { at: new Date().toISOString() });
+  await b.commit();
+  return code;
+}
+
+/** Devices in the portfolio: [{ uid, name, at, me }]. */
+export async function members(pid) {
+  const { fs, db, auth } = await ready();
+  const snap = await fs.getDocs(fs.collection(db, 'portfolios', pid, 'members'));
+  return snap.docs.map((d) => ({ uid: d.id, name: d.data().name || '', at: d.data().at || '', me: d.id === auth.currentUser.uid }));
+}
+export async function removeMember(pid, uid) {
+  const { fs, db } = await ready();
+  await fs.deleteDoc(fs.doc(db, 'portfolios', pid, 'members', uid));
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast } from '../../landlord-hub/js/logic.js';
+import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta } from '../../landlord-hub/js/logic.js';
 import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry } from '../../landlord-hub/js/rules.js';
 import { buildEvents, attention, toICS } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
@@ -133,4 +133,43 @@ test('backup round trip and removing a property removes its records', () => {
   removeProperty(back, 'ex-hmo');
   assert.ok(!back.records.some((r) => r.propertyId === 'ex-hmo'));
   assert.ok(!back.insurances.some((i) => (i.propertyIds || []).includes('ex-hmo')));
+});
+
+test('sync: diff lists only what changed, and shared data round-trips', () => {
+  const a = exampleData(T);
+  const b = JSON.parse(JSON.stringify(a));
+  assert.deepEqual(diffData(a, b), { sets: [], deletes: [], meta: null });
+  b.properties[0].rent = 1200;
+  b.records = b.records.filter((r) => r.id !== 'ex-r1');
+  b.settings.warnDays = 30;
+  b.settings.notify = true; // device-only: never shared
+  const d = diffData(a, b);
+  assert.deepEqual(d.sets.map((x) => x.id), ['ex-oak']);
+  assert.equal(d.sets[0].doc._k, 'property');
+  assert.deepEqual(d.deletes, ['ex-r1']);
+  assert.equal(d.meta.settings.warnDays, 30);
+  assert.ok(!('notify' in d.meta.settings));
+  // mortgages and policies have their own `kind` field: it must survive the trip
+  const back = fromShared(sharedMeta(a), Object.values(toDocs(a)), { notify: true });
+  assert.equal(back.mortgages.find((m) => m.id === 'ex-m3').kind, 'hmo');
+  assert.equal(back.insurances.find((i) => i.id === 'ex-i4').kind, 'hmo');
+  assert.equal(back.settings.notify, true);
+  assert.deepEqual(diffData(a, back), { sets: [], deletes: [], meta: null });
+});
+
+test('sync: my edits stay on top of a partner\'s update to something else', () => {
+  const base = exampleData(T);
+  const mine = JSON.parse(JSON.stringify(base));
+  mine.properties.find((p) => p.id === 'ex-flat').tenants = 'New tenant';
+  const theirs = JSON.parse(JSON.stringify(base));
+  theirs.properties.find((p) => p.id === 'ex-oak').rent = 1300;
+  theirs.dates.push({ id: 'new', title: 'Gutters', date: '2027-03-01' });
+  const merged = applyDiff(theirs, diffData(base, mine));
+  assert.equal(merged.properties.find((p) => p.id === 'ex-flat').tenants, 'New tenant');
+  assert.equal(merged.properties.find((p) => p.id === 'ex-oak').rent, 1300);
+  assert.ok(merged.dates.some((x) => x.id === 'new'));
+  // and deleting on one side removes it
+  const del = JSON.parse(JSON.stringify(base));
+  del.costs = [];
+  assert.equal(applyDiff(theirs, diffData(base, del)).costs.length, 0);
 });

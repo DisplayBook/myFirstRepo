@@ -2,8 +2,9 @@
 import {
   uid, dateKey, addMonths, addDays, daysBetween, isDateKey, fmtDate, relDays, fmtMoney, fmtPct, num,
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
-  toCSV, NATIONS, annualise,
+  toCSV, NATIONS, annualise, diffData, applyDiff, fromShared, sharedMeta,
 } from './logic.js';
+import * as cloud from './sync.js';
 import {
   propertyRequirements, landlordRequirements, hmoStatus, insuranceReview, recordExpiry, RECORD_TYPES, recordLabel,
   COVERS, POLICY_KINDS, RULES_CHECKED,
@@ -26,10 +27,73 @@ function load() {
   return defaultData();
 }
 let data = load();
-function save() {
+function saveLocal() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { toast('Could not save. Storage may be full or blocked.'); }
 }
+function save() {
+  saveLocal();
+  if (share.pid) pushChanges();
+}
 navigator.storage?.persist?.().catch(() => {});
+
+// ---------- shared portfolio ----------
+// `base` is the shared copy that `data` was last built from, so diffData(base, data) is exactly what this
+// device changed. Re-sending a change is harmless, so every save sends everything changed since `base`.
+const BASE_KEY = 'landlordhub.base';
+const DIRTY_KEY = 'landlordhub.dirty';
+let share = cloud.getSync();
+let base = (() => { try { return share.pid ? JSON.parse(localStorage.getItem(BASE_KEY)) : null; } catch { return null; } })();
+let syncStatus = { state: share.pid ? 'connecting' : 'local' };
+let stopListen = null;
+let stash = null; // a shared update that arrived while a form was open
+let shareBusy = false;
+
+function setBase(b) { base = b; try { localStorage.setItem(BASE_KEY, JSON.stringify(b)); } catch { /* full: rebuilt on next update */ } }
+function pushChanges() {
+  if (!base) return;
+  const d = diffData(base, data);
+  if (!d.sets.length && !d.deletes.length && !d.meta) return;
+  cloud.push(share.pid, d).catch(() => {
+    // Couldn't reach Firebase (e.g. opened offline): send it all when the connection comes back.
+    localStorage.setItem(DIRTY_KEY, '1');
+    setStatus({ state: 'offline', message: 'Saved on this device. It will sync when you\'re back online.' });
+  });
+}
+function onShared({ meta, docs }) {
+  const remote = fromShared(meta, docs, data.settings);
+  if (localStorage.getItem(DIRTY_KEY)) {
+    // Changes made while offline: send them now, then show the result on the next update.
+    localStorage.removeItem(DIRTY_KEY);
+    cloud.push(share.pid, diffData(base, data)).catch(() => localStorage.setItem(DIRTY_KEY, '1'));
+    return;
+  }
+  if (dlg.open) { stash = remote; return; } // forms edit the objects in `data`, so wait until it closes
+  applyRemote(remote);
+}
+function applyRemote(remote) {
+  const mine = base ? diffData(base, data) : { sets: [], deletes: [], meta: null };
+  const next = applyDiff(remote, mine);
+  setBase(remote);
+  const changed = JSON.stringify(diffData(data, next)) !== JSON.stringify({ sets: [], deletes: [], meta: null });
+  data = next;
+  saveLocal();
+  if (changed) rerender();
+}
+function setStatus(s) {
+  syncStatus = s;
+  $$('[data-sync-status]').forEach((el) => { el.outerHTML = syncPill(); });
+  if (s.state === 'removed' && location.hash.startsWith('#/settings')) rerender();
+}
+function startSync() {
+  stopListen?.();
+  stopListen = share.pid ? cloud.listen(share.pid, onShared, setStatus) : null;
+}
+const SYNC_LABEL = { local: 'This device only', connecting: 'Connecting…', synced: 'Shared · up to date', pending: 'Shared · sending changes…', offline: 'Shared · offline', removed: 'Not shared any more', error: 'Sync problem' };
+function syncPill() {
+  if (!share.pid) return '<span data-sync-status hidden></span>';
+  const s = syncStatus.state;
+  return `<a href="#/settings" class="sync sync-${s}" data-sync-status title="${esc(syncStatus.message || '')}"><i></i>${esc(SYNC_LABEL[s] || s)}</a>`;
+}
 
 const prop = (id) => data.properties.find((p) => p.id === id);
 const ownerLabel = (o) => ({ me: data.settings.people[0]?.name || 'You', partner: data.settings.people[1]?.name || 'Partner', joint: 'Joint', company: 'Company' }[o] || '');
@@ -73,7 +137,8 @@ function route() {
   else if (view === 'insurance') main.innerHTML = insuranceView(t);
   else if (view === 'money') main.innerHTML = moneyView(t);
   else if (view === 'rules') main.innerHTML = rulesView(t);
-  else if (view === 'settings') main.innerHTML = settingsView();
+  else if (view === 'settings') { main.innerHTML = settingsView(); fillShare(); }
+  else if (view === 'join') main.innerHTML = joinView(parts[1], parts[2]);
   else main.innerHTML = homeView(t);
   const target = parts[2] && document.getElementById(`sec-${parts[2]}`);
   if (target) target.scrollIntoView(); else if (!keepScroll) window.scrollTo(0, 0);
@@ -86,7 +151,7 @@ matchMedia('(min-width: 900px)').addEventListener?.('change', () => rerender());
 
 // ---------- home ----------
 function homeView(t) {
-  const head = `<header class="page-head"><h1>Landlord Hub</h1><a class="icon-btn" href="#/settings" aria-label="Settings">⚙︎</a></header>`;
+  const head = `<header class="page-head"><h1>Landlord Hub</h1>${syncPill()}<a class="icon-btn" href="#/settings" aria-label="Settings">⚙︎</a></header>`;
   if (!data.properties.length) {
     return `${head}
     <section class="card hero">
@@ -536,9 +601,11 @@ function settingsView() {
     <button type="button" class="btn btn-block" data-act="ics">📅 Add all dates to my calendar (.ics)</button>
   </section>
 
+  ${shareCard()}
+
   <section class="card">
     <h2>Your data</h2>
-    <p class="muted">Everything is stored on this device only.${s.lastBackup ? ` Last backup ${fmtDate(s.lastBackup)}.` : ''} Back up now and then, and to move to another device, restore the file there.</p>
+    <p class="muted">${share.pid ? 'Shared with your partner\'s devices, with a copy on this device.' : 'Everything is stored on this device only.'}${s.lastBackup ? ` Last backup ${fmtDate(s.lastBackup)}.` : ''} Back up now and then, and to move to another device, restore the file there.</p>
     <div class="btn-col">
       <button type="button" class="btn btn-primary" data-act="backup">Download backup (JSON)</button>
       <label class="btn">Restore from a backup<input type="file" accept="application/json,.json" data-act="restore" hidden></label>
@@ -552,9 +619,94 @@ function settingsView() {
   <p class="muted small center">Landlord Hub · rules checked ${RULES_CHECKED} · not legal, tax or financial advice.</p>`;
 }
 
+// ---------- sharing ----------
+function shareCard() {
+  if (!cloud.cloudConfigured()) return '';
+  if (!share.pid) {
+    return `<section class="card" id="share-card">
+      <h2>Share with your partner</h2>
+      <p class="muted">Keep one portfolio in sync between your phones and computers. Either of you can add and update things, and you both get the same reminders. Only devices that join with your invite link can see it.</p>
+      <label class="field"><span>Name for this device</span><input name="devname" value="${esc(share.name)}" placeholder="e.g. Alex's iPhone"></label>
+      <button type="button" class="btn btn-primary btn-block" data-act="share-create" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Sharing…' : 'Share this portfolio'}</button>
+      <details class="fold"><summary>Join your partner's portfolio</summary>
+        <p class="muted small">Paste the invite link they sent you. ${data.properties.length ? '<b>What\'s on this device will be replaced</b> by the shared portfolio (download a backup first if you need it).' : ''}</p>
+        <label class="field"><span>Invite link</span><input name="invite" placeholder="https://…#/join/…"></label>
+        <button type="button" class="btn btn-block" data-act="share-join-paste">Join</button>
+      </details>
+    </section>`;
+  }
+  const removed = syncStatus.state === 'removed';
+  return `<section class="card" id="share-card">
+    <h2>Shared with your partner</h2>
+    <p>${syncPill()}</p>
+    ${syncStatus.message ? `<p class="muted small">${esc(syncStatus.message)}</p>` : ''}
+    ${removed ? '' : `<label class="field"><span>Invite link <small>send it to your partner; opening it adds their device</small></span>
+      <span class="affix"><input id="invite-link" readonly value="Loading…"><button type="button" class="btn btn-sm" data-act="share-copy">Copy</button></span></label>
+    <button type="button" class="link-btn" data-act="share-newcode">Make a new link (the old one stops working)</button>
+    <h3>Devices</h3><ul class="plain" id="share-members"><li class="muted small">Loading…</li></ul>`}
+    <button type="button" class="btn btn-block" data-act="share-leave">Stop sharing on this device</button>
+    <p class="muted small">On iPhone, add the app to your Home Screen first, then open the invite link and paste it under Settings → Join in the Home Screen app: Safari and the Home Screen app count as different devices.</p>
+  </section>`;
+}
+async function fillShare() {
+  if (!share.pid || syncStatus.state === 'removed' || !$('#invite-link')) return;
+  try {
+    const code = await cloud.inviteCode(share.pid);
+    const el = $('#invite-link');
+    if (el) el.value = cloud.inviteLink(share.pid, code);
+    const list = await cloud.members(share.pid);
+    const ul = $('#share-members');
+    if (ul) ul.innerHTML = list.map((m) => `<li class="member"><span><b>${esc(m.name || 'Unnamed device')}</b>${m.me ? ' <small>(this device)</small>' : ''}<small>joined ${esc(fmtDate(String(m.at).slice(0, 10)))}</small></span>
+      ${m.me ? '' : `<button type="button" class="btn btn-sm" data-act="share-remove" data-id="${esc(m.uid)}">Remove</button>`}</li>`).join('');
+  } catch (e) {
+    const el = $('#invite-link');
+    if (el) el.value = 'Go online to see the invite link';
+    const ul = $('#share-members');
+    if (ul) ul.innerHTML = `<li class="muted small">${esc(e.message)}</li>`;
+  }
+}
+function joinView(pid, code) {
+  const ok = pid && code && /^[0-9A-Za-z]{20,40}$/.test(pid) && /^[0-9A-Za-z]{20,40}$/.test(code);
+  return `<header class="page-head"><h1>Join a shared portfolio</h1></header>
+  <section class="card">
+    ${!ok ? '<p>This invite link isn\'t complete. Ask for it to be sent again.</p>'
+    : share.pid === pid ? '<p>This device is already in this portfolio.</p><a class="btn btn-primary btn-block" href="#/home">Open it</a>'
+      : `<p>You've been invited to share a rental portfolio. Once you join, you'll both see and edit the same properties, certificates, insurance and dates.</p>
+      ${data.properties.length ? '<p class="banner">What\'s on this device now will be replaced by the shared portfolio. Download a backup first if you want to keep it.</p>' : ''}
+      ${share.pid ? '<p class="muted">This device will leave the portfolio it shares now.</p>' : ''}
+      <label class="field"><span>Name for this device</span><input name="devname" value="${esc(share.name)}" placeholder="e.g. Sam's phone"></label>
+      <button type="button" class="btn btn-primary btn-block" data-act="share-join" data-pid="${esc(pid)}" data-code="${esc(code)}" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Joining…' : 'Join'}</button>`}
+  </section>`;
+}
+async function doJoin(pid, code) {
+  const name = $('input[name="devname"]')?.value.trim() || '';
+  shareBusy = true; rerender();
+  try {
+    await cloud.join(pid, code, name);
+    stopListen?.();
+    share = cloud.setSync({ pid, name });
+    const keep = data.settings;
+    data = defaultData();
+    for (const k of ['notify', 'notified', 'lastBackup']) data.settings[k] = keep[k];
+    setBase(JSON.parse(JSON.stringify(data)));
+    localStorage.removeItem(DIRTY_KEY);
+    saveLocal();
+    startSync();
+    location.hash = '#/home';
+    toast('Joined. Your partner\'s portfolio is loading.');
+  } catch (e) { toast(e.message); }
+  shareBusy = false; rerender();
+}
+
 // ---------- forms ----------
 const dlg = $('#form-dialog');
 let formSpec = null;
+dlg.addEventListener('close', () => {
+  if (!stash) return;
+  const remote = stash;
+  stash = null;
+  applyRemote(remote);
+});
 
 function fieldHTML(f, v) {
   const val = v[f.name];
@@ -950,7 +1102,55 @@ document.addEventListener('click', async (e) => {
       toast('Example properties loaded. Erase them in Settings when you\'re ready.');
       break;
     case 'erase':
-      if (confirm('Erase every property, record and setting on this device? Make a backup first if you might need them.')) { data = defaultData(); save(); location.hash = '#/home'; route(); }
+      if (confirm(share.pid
+        ? 'Erase every property, record and setting for BOTH of you? It\'s shared, so this deletes the shared copy too. Make a backup first if you might need them.'
+        : 'Erase every property, record and setting on this device? Make a backup first if you might need them.')) { data = defaultData(); save(); location.hash = '#/home'; route(); }
+      break;
+    case 'share-create': {
+      shareBusy = true;
+      const name = $('input[name="devname"]')?.value.trim() || '';
+      rerender();
+      try {
+        const { pid: p } = await cloud.create(sharedMeta(data), name);
+        share = cloud.setSync({ pid: p, name });
+        setBase(fromShared(sharedMeta(data), [], data.settings));
+        localStorage.removeItem(DIRTY_KEY);
+        save(); // uploads every property, policy, certificate…
+        setBase(JSON.parse(JSON.stringify(data)));
+        startSync();
+        toast('Shared. Copy the invite link and send it to your partner.');
+      } catch (err) { toast(err.message || 'Could not share. Are you online?'); }
+      shareBusy = false; rerender();
+      break;
+    }
+    case 'share-join': doJoin(el.dataset.pid, el.dataset.code); break;
+    case 'share-join-paste': {
+      const inv = cloud.parseInvite($('input[name="invite"]')?.value);
+      if (!inv) { toast('That doesn\'t look like an invite link.'); break; }
+      if (!data.properties.length || confirm('Replace what\'s on this device with the shared portfolio?')) doJoin(inv.pid, inv.code);
+      break;
+    }
+    case 'share-copy': {
+      const v = $('#invite-link')?.value || '';
+      if (!/^https?:/.test(v)) break;
+      try { await navigator.clipboard.writeText(v); toast('Invite link copied.'); } catch { $('#invite-link').select(); toast('Select the link and copy it.'); }
+      break;
+    }
+    case 'share-newcode':
+      if (!confirm('Make a new invite link? The old link stops working (devices already in stay in).')) break;
+      try { await cloud.newInvite(share.pid); fillShare(); toast('New invite link made.'); } catch (err) { toast(err.message); }
+      break;
+    case 'share-remove':
+      if (!confirm('Remove this device? It keeps its own copy but stops seeing changes.')) break;
+      try { await cloud.removeMember(share.pid, id); fillShare(); } catch (err) { toast(err.message); }
+      break;
+    case 'share-leave':
+      if (!confirm('Stop sharing on this device? It keeps a copy of everything as it is now; your partner keeps the shared portfolio.')) break;
+      stopListen?.(); stopListen = null;
+      share = cloud.setSync({ pid: '' });
+      base = null; localStorage.removeItem(BASE_KEY); localStorage.removeItem(DIRTY_KEY);
+      syncStatus = { state: 'local' };
+      saveLocal(); rerender(); toast('This device is on its own now.');
       break;
     default: break;
   }
@@ -992,6 +1192,7 @@ document.addEventListener('submit', (e) => {
 });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { rerender(); notifyDue(); } });
 
+startSync();
 route();
 notifyDue();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
