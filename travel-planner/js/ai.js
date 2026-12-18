@@ -392,7 +392,7 @@ async function searchAndReport(apiKey, { system, prompt, tool, maxSearches = 4, 
 export function flightStatus(apiKey, flight, opts = {}) {
   return searchAndReport(apiKey, {
     ...opts,
-    system: 'You look up live flight status on the web (airline sites, FlightAware, Flightradar24, airport departure boards) and report it. Use local times at each airport. Only report what the sources say for this exact flight and date; if unsure, set found to false.',
+    system: 'You look up live flight status on the web (airline sites, FlightAware, Flightradar24, airport departure boards) and report it. Use local times at each airport. Only report what the sources say for this exact flight and date. If a source lists the flight on that date but has no live updates yet (common a day or more before), that is still found: report status "scheduled" with the scheduled times and terminals. Set found to false only if you cannot find this flight on this date at all.',
     prompt: `Flight ${flight.number}${flight.airline ? ` (${flight.airline})` : ''} from ${flight.from || '?'} to ${flight.to || '?'} on ${flight.date}, scheduled to depart at ${flight.depTime || 'unknown'} local time. Current time for the traveller: ${flight.now}. Find its current status and call report_flight_status.`,
     tool: FLIGHT_STATUS_TOOL,
     maxSearches: 4,

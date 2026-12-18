@@ -862,3 +862,39 @@ export function flightCheckDue(start, now, last = null, nowMs = Date.now()) {
   const every = toGo > 24 * 60 ? 12 * 60 : toGo > 3 * 60 ? 3 * 60 : toGo > 0 ? 30 : 60;
   return nowMs - last.at >= every * 60 * 1000;
 }
+
+const ADB_STATUS = {
+  expected: 'scheduled', scheduled: 'scheduled', checkin: 'scheduled', unknown: 'unknown',
+  boarding: 'boarding', gateclosed: 'boarding', delayed: 'delayed',
+  departed: 'departed', enroute: 'in_air', approaching: 'in_air', arrived: 'landed',
+  canceled: 'cancelled', cancelled: 'cancelled', canceleduncertain: 'cancelled', diverted: 'diverted',
+};
+
+/**
+ * Live status from an airline schedule (AeroDataBox via the trip server) in
+ * the same shape as the AI flight-status report. `f` is one of the server's
+ * flights; `date` the departure date. Null if it isn't that day's flight.
+ */
+export function statusFromSchedule(f, date) {
+  if (!f?.from?.scheduled || datePart(f.from.scheduled) !== date) return null;
+  const hm = (t) => timePart(t);
+  const late = f.from.revised ? diffMinutes(f.from.scheduled, f.from.revised) : 0;
+  let status = ADB_STATUS[String(f.status || '').toLowerCase().replace(/[^a-z]/g, '')] || 'unknown';
+  if (status === 'scheduled' && f.from.revised) status = late >= 15 ? 'delayed' : 'on_time';
+  const arrLate = f.to?.revised && f.to?.scheduled ? diffMinutes(f.to.scheduled, f.to.revised) : 0;
+  return {
+    found: true,
+    status,
+    delayMinutes: Math.max(0, late),
+    depScheduled: hm(f.from.scheduled),
+    depEstimated: f.from.revised ? hm(f.from.revised) : '',
+    arrScheduled: hm(f.to?.scheduled || ''),
+    arrEstimated: f.to?.revised ? hm(f.to.revised) : '',
+    depTerminal: f.from.terminal || '',
+    depGate: f.from.gate || '',
+    arrTerminal: f.to?.terminal || '',
+    baggage: '',
+    note: status === 'landed' && arrLate > 0 ? `Landed ${arrLate} min late.` : '',
+    source: 'Airline schedule (AeroDataBox)',
+  };
+}
