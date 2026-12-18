@@ -104,6 +104,8 @@ async function main() {
       ['#/jobs', 'Shower leaking into kitchen ceiling', '11-jobs'],
       ['#/contacts', 'A1 Gas Services', '12-contacts'],
       ['#/more', 'Contacts', '13-more'],
+      ['#/tenants', 'Room 5 · Max Room-Five', '14-tenants'],
+      ['#/company', 'Annual accounts to Companies House', '15-company'],
     ]) {
       await check(`${hash} renders`, async () => {
         await page.goto(`${BASE}${hash}`);
@@ -158,6 +160,47 @@ async function main() {
       await page.locator('#form-dialog [data-close]').click();
     });
 
+    await check('add a tenant from the tenancy card; Right to Rent asks for their check', async () => {
+      await page.goto(`${BASE}#/p/ex-oak/tenancy`);
+      await page.locator('#sec-tenancy [data-act="add-tenant"]').click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="propertyId"]').inputValue(), 'ex-oak');
+      await f.locator('input[name="name"]').fill('Casey Lodger');
+      await f.locator('input[name="phone"]').fill('07700 900999');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sec-tenancy').getByText('Casey Lodger').waitFor();
+      const row = page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Right to Rent checks for every adult' }) });
+      await row.getByText('Not recorded for Casey Lodger').first().waitFor({ state: 'attached' });
+      await page.locator('#sec-tenancy [data-act="edit-tenant"]', { hasText: 'Casey Lodger' }).click();
+      await f.locator('input[name="r2rChecked"]').fill('2026-12-01');
+      await f.getByRole('button', { name: 'Save' }).click();
+      assert.equal(await page.getByText('Not recorded for Casey Lodger').count(), 0);
+      await page.goto(`${BASE}#/tenants`);
+      await page.locator('[data-tenantq]').fill('casey');
+      await page.getByText('Casey Lodger').waitFor();
+      assert.equal(await page.getByText('Jo Example').count(), 0);
+      await page.locator('[data-tenantq]').fill('');
+    });
+
+    await check('company: tick off the accounts and add a dividend activity', async () => {
+      await page.goto(`${BASE}#/company`);
+      const row = page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Annual accounts to Companies House' }) });
+      await row.locator('summary').click();
+      const before = await row.locator('summary').textContent();
+      await row.getByRole('button', { name: /Mark as filed/ }).click();
+      const after = await page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Annual accounts to Companies House' }) }).locator('summary').textContent();
+      assert.notEqual(before, after);
+      await page.locator('[data-act="add-date"][data-company]').click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="companyId"]').inputValue(), 'ex-co');
+      await f.locator('input[name="title"]').fill('Final dividend');
+      await f.locator('input[name="date"]').fill('2027-04-20');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.getByText('Final dividend').waitFor();
+      await page.goto(`${BASE}#/dates`);
+      await page.getByText('Final dividend').first().waitFor();
+    });
+
     await check('calendar export produces an .ics with alarms', async () => {
       await page.goto(`${BASE}#/dates`);
       const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Add to calendar/ }).click()]);
@@ -166,6 +209,7 @@ async function main() {
       assert.match(text, /BEGIN:VCALENDAR/);
       assert.match(text, /BEGIN:VALARM/);
       assert.match(text, /HMO licence expires/);
+      assert.match(text, /Corporation Tax payment/);
     });
 
     await check('no console errors', async () => assert.deepEqual(errors, []));

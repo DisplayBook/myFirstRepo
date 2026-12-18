@@ -105,7 +105,7 @@ async function main() {
     await check('an update arriving while a form is open waits, and nothing is lost', async () => {
       await phone.goto(`${BASE}#/p/ex-flat`);
       await phone.locator('#sec-tenancy [data-act="edit-tenancy"]').click();
-      await phone.locator('#form-dialog input[name="tenants"]').fill('New Tenant');
+      await phone.locator('#form-dialog input[name="deposit"]').fill('1234');
       // Meanwhile the laptop adds a reminder.
       await laptop.goto(`${BASE}#/dates`);
       await laptop.locator('[data-act="add-date"]').first().click();
@@ -113,11 +113,11 @@ async function main() {
       await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
       await phone.waitForTimeout(1500);
       await phone.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
-      await phone.getByText('New Tenant', { exact: true }).waitFor(T);
+      await phone.locator('#sec-tenancy').getByText(/£1,234/).waitFor(T);
       await phone.goto(`${BASE}#/dates`);
       await phone.getByRole('button', { name: /Gutters cleared/ }).waitFor(T);
       await laptop.goto(`${BASE}#/p/ex-flat`);
-      await laptop.getByText('New Tenant', { exact: true }).waitFor(T);
+      await laptop.locator('#sec-tenancy').getByText(/£1,234/).waitFor(T);
     });
 
     await check('changes made offline sync when back online', async () => {
@@ -151,6 +151,24 @@ async function main() {
       await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
       await phone.goto(`${BASE}#/jobs`);
       await phone.locator('li.job', { hasText: 'Slipped roof tiles' }).getByText(/Roof Co/).waitFor(T);
+    });
+
+    await check('tenants and company activities sync too', async () => {
+      await phone.goto(`${BASE}#/tenants`);
+      await phone.getByText('Max Room-Five').waitFor(T);
+      await phone.locator('[data-act="add-tenant"]').first().click();
+      await phone.locator('#form-dialog select[name="propertyId"]').selectOption('ex-flat');
+      await phone.locator('#form-dialog input[name="name"]').fill('Robin Newcomer');
+      await phone.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await laptop.goto(`${BASE}#/p/ex-flat/tenancy`);
+      await laptop.locator('#sec-tenancy').getByText('Robin Newcomer').waitFor(T);
+      await laptop.goto(`${BASE}#/company`);
+      await laptop.locator('[data-act="add-date"][data-company]').click();
+      await laptop.locator('#form-dialog input[name="title"]').fill('Board meeting');
+      await laptop.locator('#form-dialog input[name="date"]').fill('2027-05-12');
+      await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await phone.goto(`${BASE}#/company`);
+      await phone.getByText('Board meeting').waitFor(T);
     });
 
     await check('the laptop sees both devices and can remove the phone', async () => {

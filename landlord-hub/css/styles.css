@@ -441,3 +441,11 @@ input[type="search"], input[type="tel"], input[type="email"] { -webkit-appearanc
   .jobcols { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tabbar a[data-tab="contacts"] { order: 0; }
 }
+
+/* Tenants & company */
+.tenant { padding: 6px 0; }
+.tenant .row-btns { margin: 4px 0 2px; }
+.filters .check { display: inline-flex; align-items: center; gap: 6px; }
+.company + .company { margin-top: 32px; padding-top: 8px; border-top: 2px solid var(--line); }
+.company > .card:first-child { margin-top: 0; }
+a.rowbtn { color: inherit; text-decoration: none; }

@@ -113,11 +113,13 @@ export function defaultData() {
     costs: [],     // running costs (service charge, ground rent, bills…)
     contacts: [],  // contractors, agents and advisers, with their trades and the properties they work on
     jobs: [],      // maintenance jobs: what, where, who's on it, status
+    tenants: [],   // people living in each property (room, move-in/out, contact, Right to Rent)
+    companies: [], // limited companies that own properties (year end, filing dates)
     done: {},      // one-off portfolio checks ticked off: { ruleId: 'YYYY-MM-DD' }
   };
 }
 
-const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs', 'contacts', 'jobs'];
+const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs', 'contacts', 'jobs', 'tenants', 'companies'];
 export function parseBackup(text) {
   const raw = typeof text === 'string' ? JSON.parse(text) : text;
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.properties)) throw new Error('This file is not a Landlord Hub backup.');
@@ -132,11 +134,19 @@ export function parseBackup(text) {
 /** Removes a property and everything linked to it. */
 export function removeProperty(data, id) {
   data.properties = data.properties.filter((p) => p.id !== id);
-  for (const k of ['mortgages', 'records', 'dates', 'costs', 'jobs']) data[k] = data[k].filter((x) => x.propertyId !== id);
+  for (const k of ['mortgages', 'records', 'dates', 'costs', 'jobs', 'tenants']) data[k] = data[k].filter((x) => x.propertyId !== id);
   for (const i of data.insurances) if (i.propertyIds) i.propertyIds = i.propertyIds.filter((x) => x !== id);
   data.insurances = data.insurances.filter((i) => i.scope === 'portfolio' || (i.propertyIds && i.propertyIds.length));
   for (const c of data.contacts || []) if (c.propertyIds) c.propertyIds = c.propertyIds.filter((x) => x !== id);
 }
+
+// ---------- tenants ----------
+/** Living there on `today`: moved in (or no date) and not yet moved out. */
+export const isCurrentTenant = (t, today) => (!isDateKey(t.moveIn) || t.moveIn <= addDays(today, 30)) && (!isDateKey(t.moveOut) || t.moveOut >= today);
+export const tenantsOf = (data, pid, today) => (data.tenants || []).filter((t) => t.propertyId === pid && isCurrentTenant(t, today))
+  .sort(byRoom);
+/** Room order (Room 2 before Room 10); tenants without a room come last. */
+export const byRoom = (a, b) => (!a.room - !b.room) || String(a.room || '').localeCompare(String(b.room || ''), undefined, { numeric: true }) || String(a.name).localeCompare(String(b.name));
 
 // ---------- maintenance ----------
 export const JOB_STATUS = { reported: 'Reported', booked: 'Booked', progress: 'In progress', done: 'Done' };
@@ -344,7 +354,7 @@ export function toCSV(rows) {
 // ---------- shared portfolio (sync) ----------
 // Each property, mortgage, policy, certificate, date and cost is its own document, so two people editing
 // different things never overwrite each other. `_k` says which list a document belongs to.
-export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost', contacts: 'contact', jobs: 'job' };
+export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost', contacts: 'contact', jobs: 'job', tenants: 'tenant', companies: 'company' };
 /** Settings that belong to this device, not the shared portfolio. */
 export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded'];
 const clean = (o) => JSON.parse(JSON.stringify(o)); // drops undefined, which Firestore refuses

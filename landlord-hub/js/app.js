@@ -1,14 +1,15 @@
-// Landlord Hub: UI. Views: #/home, #/properties, #/p/<id>[/<section>], #/dates, #/insurance, #/money, #/rules, #/settings.
+// Landlord Hub: UI. Views: #/home, #/properties, #/p/<id>[/<section>], #/jobs, #/dates, #/tenants, #/contacts, #/company, #/insurance, #/money, #/rules, #/settings, #/more.
 import {
   uid, dateKey, addMonths, addDays, daysBetween, isDateKey, fmtDate, relDays, fmtMoney, fmtPct, num,
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
   toCSV, NATIONS, annualise, diffData, applyDiff, fromShared, sharedMeta,
+  isCurrentTenant, tenantsOf, byRoom,
   TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
 } from './logic.js';
 import * as cloud from './sync.js';
 import {
   propertyRequirements, landlordRequirements, hmoStatus, insuranceReview, recordExpiry, RECORD_TYPES, recordLabel,
-  COVERS, POLICY_KINDS, RULES_CHECKED,
+  COVERS, POLICY_KINDS, RULES_CHECKED, companyDeadlines,
 } from './rules.js';
 import { buildEvents, attention, complianceScore, toICS } from './agenda.js';
 import { exampleData } from './example.js';
@@ -128,7 +129,7 @@ function route() {
   const tab = { p: 'properties' }[view] || view;
   // On phones the less-used sections sit under More; on a computer each has its own sidebar link.
   const wide = matchMedia('(min-width: 900px)').matches;
-  const current = !wide && ['insurance', 'money', 'contacts', 'rules', 'settings'].includes(tab) ? 'more' : tab;
+  const current = !wide && ['insurance', 'money', 'contacts', 'tenants', 'company', 'rules', 'settings'].includes(tab) ? 'more' : tab;
   $$('.tabbar a').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === current ? 'page' : 'false'));
   const main = $('#main');
   const t = today();
@@ -143,6 +144,8 @@ function route() {
   else if (view === 'jobs') main.innerHTML = jobsView(t);
   else if (view === 'contacts') main.innerHTML = contactsView();
   else if (view === 'more') main.innerHTML = moreView();
+  else if (view === 'tenants') main.innerHTML = tenantsView(t);
+  else if (view === 'company') main.innerHTML = companyView(t);
   else main.innerHTML = homeView(t);
   const target = parts[2] && document.getElementById(`sec-${parts[2]}`);
   if (target) target.scrollIntoView(); else if (!keepScroll) window.scrollTo(0, 0);
@@ -222,10 +225,12 @@ function homeView(t) {
 
 // ---------- rows ----------
 function reqRow(r, { where }) {
-  const due = r.due ? `${r.status === 'overdue' ? 'Expired' : 'Expires'} ${fmtDate(r.due)} (${relDays(r.due, today())})` : '';
+  const due = r.due ? `${r.companyId || r.edit === 'tenants' ? (r.status === 'overdue' ? 'Was due' : 'Due') : r.status === 'overdue' ? 'Expired' : 'Expires'} ${fmtDate(r.due)} (${relDays(r.due, today())})` : '';
   const actions = [];
   if (r.recordType) actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="record" data-pid="${esc(r.propertyId || '')}" data-type="${esc(r.recordType)}">${r.record ? 'Record renewal' : 'Add record'}</button>`);
   if (r.tick && r.propertyId) actions.push(`<button type="button" class="btn btn-sm" data-act="tick-prop" data-pid="${esc(r.propertyId)}" data-field="${esc(r.tick)}">${prop(r.propertyId)?.[r.tick] ? 'Mark not done' : 'Mark as done'}</button>`);
+  if (typeof r.tick === 'string' && r.companyId) actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="tick-ll" data-id="${esc(r.tick)}">${data.done[r.tick] ? 'Undo' : r.id === 'idv' ? 'Mark as done' : 'Mark as filed / paid'}</button>`);
+  if (r.edit === 'tenants') actions.push(`<a class="btn btn-sm" href="#/p/${esc(r.propertyId)}/tenancy">Tenant details</a>`);
   if (r.tick === true) actions.push(`<button type="button" class="btn btn-sm" data-act="tick-ll" data-id="${esc(r.id)}">${data.done[r.id] ? 'Untick' : 'Mark as done'}</button>`);
   if (r.edit === 'tenancy') actions.push(`<button type="button" class="btn btn-sm" data-act="edit-tenancy" data-pid="${esc(r.propertyId)}">Tenancy details</button>`);
   if (r.jobId) actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="edit-job" data-id="${esc(r.jobId)}">Update job</button>`);
@@ -256,12 +261,14 @@ function whoCanDo(r) {
 const contactLink = (c) => `<b>${esc(c.name)}</b>${c.phone ? ` <a href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">${esc(c.phone)}</a>` : ''}`;
 const contactName = (id, fallback = '') => data.contacts.find((c) => c.id === id)?.name || fallback;
 
-const KIND_ICON = { job: '🛠️', compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
+const KIND_ICON = { company: '🏢', job: '🛠️', compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
 function eventRow(e, t, { showProp = true } = {}) {
   const p = e.propertyId ? prop(e.propertyId) : null;
   const d = new Date(`${e.date}T12:00`);
-  const sub = [showProp && p ? p.name : '', relDays(e.date, t), e.repeat ? `every ${e.repeat === 'yearly' ? 'year' : 'month'}` : ''].filter(Boolean).join(' · ');
-  const attrs = e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
+  const coName = e.companyId ? data.companies.find((c) => c.id === e.companyId)?.name || '' : '';
+  const co = coName && !e.title.startsWith(coName) ? coName : '';
+  const sub = [showProp && p ? p.name : co || '', relDays(e.date, t), e.repeat ? `every ${e.repeat === 'yearly' ? 'year' : 'month'}` : ''].filter(Boolean).join(' · ');
+  const attrs = e.tenantId ? `data-act="edit-tenant" data-id="${esc(e.tenantId)}"` : e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.companyId && !e.dateId ? 'data-href="#/company"' : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
   return `<li><button type="button" class="ev st-b-${e.status}" ${attrs}>
     <span class="ev-date"><b>${d.getDate()}</b><small>${d.toLocaleDateString('en-GB', { month: 'short' })}${e.date.slice(0, 4) !== t.slice(0, 4) ? ` ${e.date.slice(2, 4)}` : ''}</small></span>
     <span class="ev-icon" aria-hidden="true">${KIND_ICON[e.kind] || '📌'}</span>
@@ -339,9 +346,10 @@ function propertyView(p, t) {
   </section>
 
   <section id="sec-tenancy" class="card">
-    <div class="card-head"><h2>Tenancy</h2><button type="button" class="link-btn" data-act="edit-tenancy" data-pid="${p.id}">Edit</button></div>
+    <div class="card-head"><h2>Tenancy</h2><span><button type="button" class="link-btn" data-act="add-tenant" data-pid="${p.id}">＋ Tenant</button><button type="button" class="link-btn" data-act="edit-tenancy" data-pid="${p.id}">Edit</button></span></div>
+    ${tenantList(p, t)}
     ${p.occupancy === 'vacant' ? '<p class="muted">Empty at the moment.</p>' : `<dl class="kv">
-      ${kv('Tenants', p.tenants)}${kv('Started', fmtDate(p.tenancyStart))}${kv('Fixed term ends', fmtDate(p.tenancyEnd))}${kv('Next rent review', fmtDate(p.rentReview))}
+      ${tenantsOf(data, p.id, t).length ? '' : kv('Tenants', p.tenants)}${kv('Started', fmtDate(p.tenancyStart))}${kv('Fixed term ends', fmtDate(p.tenancyEnd))}${kv('Next rent review', fmtDate(p.rentReview))}
       ${kv('Rent', p.rent ? `${fmtMoney(p.rent)} a month` : '')}${kv('Deposit', p.deposit ? `${fmtMoney(p.deposit)}${p.depositScheme ? ` · ${p.depositScheme}` : ''}${p.depositProtected ? ` · protected ${fmtDate(p.depositProtected)}` : ' · not protected yet'}` : '')}
       ${kv('Letting agent', [p.agentName, num(p.agentPct) ? `${num(p.agentPct)}%` : ''].filter(Boolean).join(' · '))}
     </dl>`}
@@ -641,7 +649,7 @@ function settingsView() {
     <div class="btn-col">
       <button type="button" class="btn btn-primary" data-act="backup">Download backup (JSON)</button>
       <label class="btn">Restore from a backup<input type="file" accept="application/json,.json" data-act="restore" hidden></label>
-      <button type="button" class="btn" data-act="csv">Export properties, dates, contacts & jobs (CSV)</button>
+      <button type="button" class="btn" data-act="csv">Export everything as a spreadsheet (CSV)</button>
       ${data.properties.length ? '' : '<button type="button" class="btn" data-act="example">Load example properties</button>'}
       <button type="button" class="btn btn-danger" data-act="erase">Erase everything</button>
     </div>
@@ -794,6 +802,152 @@ function editContact(c, pid) {
   });
 }
 
+// ---------- tenants ----------
+function tenantList(p, t) {
+  const now = tenantsOf(data, p.id, t);
+  const past = data.tenants.filter((x) => x.propertyId === p.id && !isCurrentTenant(x, t));
+  if (!now.length && !past.length) return '';
+  const row = (x) => `<li class="member"><button type="button" class="rowbtn" data-act="edit-tenant" data-id="${esc(x.id)}"><span><b>${x.room ? `${esc(x.room)} · ` : ''}${esc(x.name)}</b>
+    <small>${[x.moveIn ? `in ${fmtDate(x.moveIn)}` : '', x.moveOut ? `out ${fmtDate(x.moveOut)}` : '', num(x.rent) ? `${fmtMoney(x.rent)}/m` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></button>
+    ${x.phone ? `<a class="btn btn-sm" href="${telHref(x.phone)}">📞</a>` : ''}</li>`;
+  return `<ul class="plain">${now.map(row).join('')}</ul>
+    ${past.length ? `<details class="fold"><summary>Past tenants <small>${past.length}</small></summary><ul class="plain">${past.map(row).join('')}</ul></details>` : ''}`;
+}
+let tenantQuery = '';
+let showPastTenants = false;
+function tenantsView(t) {
+  const q = tenantQuery.trim().toLowerCase();
+  const match = (x) => !q || [x.name, x.room, x.phone, x.email, x.notes, prop(x.propertyId)?.name].join(' ').toLowerCase().includes(q);
+  const groups = data.properties.map((p) => {
+    const list = data.tenants.filter((x) => x.propertyId === p.id && (showPastTenants || isCurrentTenant(x, t)) && match(x))
+      .sort(byRoom);
+    if (!list.length) return '';
+    return `<section class="card tight"><h3><a href="#/p/${p.id}/tenancy">${esc(p.name)}</a> <small>${list.length}</small></h3><ul class="plain">${list.map((x) => {
+      const cur = isCurrentTenant(x, t);
+      return `<li class="tenant"><button type="button" class="rowbtn" data-act="edit-tenant" data-id="${esc(x.id)}"><span><b>${x.room ? `${esc(x.room)} · ` : ''}${esc(x.name)}${cur ? '' : ' <small>(past)</small>'}</b>
+        <small>${[x.moveIn ? `moved in ${fmtDate(x.moveIn)}` : '', x.moveOut ? `${x.moveOut < t ? 'moved out' : 'moving out'} ${fmtDate(x.moveOut)}` : '', x.emergencyName ? `emergency: ${x.emergencyName}` : ''].filter(Boolean).map(esc).join(' · ')}</small></span><span aria-hidden="true">✎</span></button>
+        <div class="row-btns">${x.phone ? `<a class="btn btn-sm" href="${telHref(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${x.email ? `<a class="btn btn-sm" href="mailto:${esc(x.email)}">✉️ Email</a>` : ''}${x.emergencyPhone ? `<a class="btn btn-sm" href="${telHref(x.emergencyPhone)}">🆘 Emergency contact</a>` : ''}</div></li>`;
+    }).join('')}</ul></section>`;
+  }).join('');
+  return `<header class="page-head"><h1>Tenants</h1><button type="button" class="icon-btn" data-act="add-tenant" aria-label="Add tenant">＋</button></header>
+  <div class="filters"><input type="search" data-tenantq placeholder="Search name, room, phone…" value="${esc(tenantQuery)}" aria-label="Search tenants">
+  <label class="check"><input type="checkbox" data-pasttenants ${showPastTenants ? 'checked' : ''}><span>Include past tenants</span></label></div>
+  ${groups ? `<div class="grid-folds">${groups}</div>` : `<p class="empty">${data.tenants.length ? 'No tenants match.' : 'No tenants recorded yet.'}</p>`}
+  <button type="button" class="btn btn-primary btn-block" data-act="add-tenant">＋ Add a tenant</button>
+  <p class="muted small">Tenants' details are personal data: keep only what you need, and delete them when you no longer need them (for example a while after the deposit is returned). ${share.pid ? 'They are shared with your partner\'s devices.' : ''}</p>`;
+}
+function editTenant(x, pid) {
+  const isNew = !x;
+  if (!data.properties.length) { toast('Add a property first.'); return; }
+  const p0 = prop(pid || x?.propertyId) || data.properties[0];
+  openForm({
+    title: isNew ? 'Add a tenant' : 'Tenant',
+    intro: 'Only what you need to manage the tenancy. Their details stay in this app.',
+    fields: [
+      { name: 'propertyId', label: 'Property', type: 'select', options: () => Object.fromEntries(data.properties.map((q) => [q.id, q.name])) },
+      { name: 'name', label: 'Name', required: true },
+      { name: 'room', label: 'Room', placeholder: 'e.g. Room 3', show: (v) => hmoStatus(prop(v.propertyId) || {}).isHMO },
+      { name: 'phone', label: 'Phone', type: 'tel' },
+      { name: 'email', label: 'Email', type: 'email' },
+      { name: 'moveIn', label: 'Moved in', type: 'date' },
+      { name: 'moveOut', label: 'Moving / moved out', type: 'date', help: 'Leave blank while they live there' },
+      { name: 'rent', label: 'Their rent a month', type: 'number', prefix: '£', show: (v) => hmoStatus(prop(v.propertyId) || {}).isHMO, help: 'For a room let' },
+      { name: 'emergencyName', label: 'Emergency contact' },
+      { name: 'emergencyPhone', label: 'Emergency contact phone', type: 'tel' },
+      { type: 'heading', label: 'Right to Rent', name: 'r2rh', show: (v) => (prop(v.propertyId)?.nation || 'england') === 'england' },
+      { name: 'child', label: 'Under 18 (no check needed)', type: 'check', show: (v) => (prop(v.propertyId)?.nation || 'england') === 'england' },
+      { name: 'r2rChecked', label: 'Checked on', type: 'date', show: (v) => !v.child && (prop(v.propertyId)?.nation || 'england') === 'england' },
+      { name: 'r2rFollowUp', label: 'Follow-up check due', type: 'date', help: 'Only if their right to rent is time-limited', show: (v) => !v.child && (prop(v.propertyId)?.nation || 'england') === 'england' },
+      { name: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+    values: x || { propertyId: p0.id, moveIn: p0.tenancyStart || '' },
+    onSave: (v) => { if (isNew) data.tenants.push({ id: uid(), ...v }); else Object.assign(x, v); },
+    onDelete: x ? () => { data.tenants = data.tenants.filter((q) => q.id !== x.id); } : null,
+    deleteLabel: 'Delete tenant',
+    deleteConfirm: 'Delete this tenant\'s details?',
+  });
+}
+
+// ---------- company ----------
+const companyProps = (c) => data.properties.filter((p) => p.ownership === 'company' && (p.companyId === c.id || (!p.companyId && data.companies.length === 1)));
+function companyView(t) {
+  const head = `<header class="page-head"><h1>Company</h1><button type="button" class="icon-btn" data-act="add-company" aria-label="Add company">＋</button></header>`;
+  if (!data.companies.length) {
+    return `${head}<section class="card hero">
+      <h2>Your property company</h2>
+      <p>Add the limited company that owns your properties. Landlord Hub works out its Companies House and HMRC deadlines (accounts, confirmation statement, Corporation Tax payment and return), reminds you before each one, and keeps your own company activities such as dividends and board meetings on the same timeline.</p>
+      <button type="button" class="btn btn-primary btn-block" data-act="add-company">＋ Add a company</button></section>`;
+  }
+  return head + data.companies.map((c) => {
+    const items = companyDeadlines(c, data, t).map((x) => ({ ...x, companyId: c.id }));
+    const props = companyProps(c);
+    const cfs = props.map((p) => propertyCashflow(p, data, t));
+    const sum = (k) => cfs.reduce((a, x) => a + x[k], 0);
+    const acts = data.dates.filter((d) => d.companyId === c.id);
+    const actEvents = buildEvents(data, t).filter((e) => e.companyId === c.id && e.dateId);
+    const pastActs = acts.filter((d) => d.repeat === 'none' && (d.done || d.date < t)).sort((a, b) => b.date.localeCompare(a.date));
+    const accountant = data.contacts.find((k) => k.id === c.accountantId);
+    return `<section class="company">
+      <div class="card">
+        <div class="card-head"><h2>${esc(c.name)}</h2><button type="button" class="link-btn" data-act="edit-company" data-id="${esc(c.id)}">Edit</button></div>
+        <dl class="kv">${kv('Company number', c.number)}${kv('Incorporated', fmtDate(c.incorporated))}${kv('Year end', c.yearEnd ? fmtDate(`2000-${c.yearEnd}`, 'short') : '')}${kv('Directors', c.directors)}${kv('UTR', c.utr)}${kv('VAT', c.vat)}</dl>
+        ${accountant ? `<p class="small">Accountant: ${contactLink(accountant)}</p>` : ''}
+        ${c.number ? `<p class="small"><a href="https://find-and-update.company-information.service.gov.uk/company/${esc(String(c.number).replace(/\s/g, ''))}" target="_blank" rel="noopener">Companies House record ↗</a></p>` : ''}
+      </div>
+      <div class="cols">
+        <section class="card"><h2>Deadlines</h2>${c.yearEnd || c.incorporated ? '' : '<p class="muted">Add the year end and incorporation date to work out the deadlines.</p>'}<ul class="list">${items.map((r) => reqRow(r, {})).join('')}</ul></section>
+        <div class="col">
+          <section class="card">
+            <div class="card-head"><h2>Activities</h2><button type="button" class="link-btn" data-act="add-date" data-company="${esc(c.id)}">＋ Add</button></div>
+            ${actEvents.length ? `<ul class="list">${actEvents.map((e) => eventRow(e, t, { showProp: true })).join('')}</ul>` : '<p class="muted">Dividends, board meetings, director\'s loan repayments… add them here to be reminded.</p>'}
+            ${pastActs.length ? `<details class="fold"><summary>Done <small>${pastActs.length}</small></summary><ul class="plain">${pastActs.map((d) => `<li><button type="button" class="rowbtn" data-act="edit-date" data-id="${esc(d.id)}"><span><b>${esc(d.title)}</b><small>${esc(fmtDate(d.date))}${d.amount ? ` · ${fmtMoney(d.amount)}` : ''}</small></span></button></li>`).join('')}</ul></details>` : ''}
+          </section>
+          <section class="card">
+            <h2>Properties <small>${props.length}</small></h2>
+            ${props.length ? `<ul class="plain">${props.map((p, i) => `<li><a class="rowbtn" href="#/p/${p.id}"><span><b>${esc(p.name)}</b><small>${fmtMoney(p.value)} · net ${fmtMoney(cfs[i].monthlyNet)}/m</small></span><span aria-hidden="true">›</span></a></li>`).join('')}</ul>
+              <p class="small">Value ${fmtMoney(sum('value'))} · mortgages ${fmtMoney(sum('balance'))} · rent ${fmtMoney(sum('gross'))} a year · cash flow ${fmtMoney(sum('net'))} a year before Corporation Tax.</p>`
+    : '<p class="muted">No properties yet. Set a property\'s owner to this company.</p>'}
+          </section>
+        </div>
+      </div>
+    </section>`;
+  }).join('');
+}
+function editCompany(c) {
+  const isNew = !c;
+  openForm({
+    title: isNew ? 'Add a company' : 'Company',
+    fields: [
+      { name: 'name', label: 'Company name', required: true, placeholder: 'e.g. Example Property Ltd' },
+      { name: 'number', label: 'Company number', placeholder: '8 characters' },
+      { name: 'incorporated', label: 'Incorporated', type: 'date' },
+      { name: 'yearEnd', label: 'Year end (accounting reference date)', type: 'select', options: Object.fromEntries([['', '–'], ...Array.from({ length: 12 }, (_, i) => { const m = String(i + 1).padStart(2, '0'); const last = new Date(Date.UTC(2001, i + 1, 0)).getUTCDate(); return [`${m}-${last}`, new Date(Date.UTC(2001, i, last)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })]; })]), help: 'Usually the last day of the month the company was formed' },
+      { name: 'reviewDate', label: 'Confirmation statement review date', type: 'date', help: 'Blank: the anniversary of incorporation' },
+      { name: 'directors', label: 'Directors' },
+      { name: 'utr', label: 'Corporation Tax UTR' },
+      { name: 'vat', label: 'VAT number' },
+      { name: 'accountantId', label: 'Accountant', type: 'select', options: () => ({ '': '–', ...Object.fromEntries(contactsFor(data, ['accountant']).map((k) => [k.id, k.name])) }) },
+      { name: 'notes', label: 'Notes', type: 'textarea', help: 'Don\'t store passwords or authentication codes here' },
+    ],
+    values: c || { yearEnd: '' },
+    onSave: (v) => {
+      if (isNew) {
+        const nc = { id: uid(), ...v };
+        data.companies.push(nc);
+        // Properties already marked as company-owned belong to the first company.
+        if (data.companies.length === 1) for (const p of data.properties) if (p.ownership === 'company' && !p.companyId) p.companyId = nc.id;
+      } else Object.assign(c, v);
+    },
+    onDelete: c ? () => {
+      data.companies = data.companies.filter((x) => x.id !== c.id);
+      for (const p of data.properties) if (p.companyId === c.id) delete p.companyId;
+      for (const d of data.dates) if (d.companyId === c.id) delete d.companyId;
+    } : null,
+    deleteLabel: 'Delete company',
+    deleteConfirm: 'Delete this company? Its properties and activities stay.',
+  });
+}
+
 // ---------- more (phones) ----------
 function moreView() {
   const link = (href, icon, label, sub) => `<li><a class="rowbtn more-link" href="${href}"><span><b>${icon} ${esc(label)}</b><small>${esc(sub)}</small></span><span aria-hidden="true">›</span></a></li>`;
@@ -801,7 +955,9 @@ function moreView() {
   <ul class="plain card">
     ${link('#/insurance', '🛡️', 'Insurance', 'Policies, cover and gaps')}
     ${link('#/money', '📊', 'Cash flow', 'Income, costs and the next 12 months')}
+    ${link('#/tenants', '👥', 'Tenants', `${data.tenants.filter((x) => isCurrentTenant(x, today())).length} living in your properties`)}
     ${link('#/contacts', '📇', 'Contacts', `${data.contacts.length} contractors, agents and advisers`)}
+    ${link('#/company', '🏢', 'Company', data.companies.length ? data.companies.map((c) => c.name).join(', ') : 'Deadlines and activities for your limited company')}
     ${link('#/rules', '⚖️', 'Regulations', 'What the law asks of each property')}
     ${link('#/settings', '⚙️', 'Settings', 'Sharing, reminders, backup')}
   </ul>`;
@@ -978,6 +1134,7 @@ const propertyFields = () => [
   { name: 'postcode', label: 'Postcode' },
   { name: 'nation', label: 'Where is it?', type: 'select', options: NATIONS, help: 'The rules differ' },
   { name: 'ownership', label: 'Owned by', type: 'select', options: () => ({ me: data.settings.people[0]?.name || 'You', partner: data.settings.people[1]?.name || 'Partner', joint: 'Jointly', company: 'A limited company' }) },
+  { name: 'companyId', label: 'Which company', type: 'select', options: () => Object.fromEntries(data.companies.map((c) => [c.id, c.name])), show: (v) => v.ownership === 'company' && data.companies.length > 0, help: 'Add companies under Company' },
   { name: 'propertyType', label: 'Type', type: 'select', options: { house: 'House', flat: 'Flat / maisonette', bungalow: 'Bungalow', other: 'Other' } },
   { name: 'tenure', label: 'Tenure', type: 'select', options: { freehold: 'Freehold', leasehold: 'Leasehold', share: 'Share of freehold' } },
   { name: 'leaseEnd', label: 'Lease ends', type: 'date', help: 'Reminds you before it drops to 80 years', show: (v) => v.tenure === 'leasehold' },
@@ -1028,7 +1185,7 @@ function editTenancy(p) {
     title: 'Tenancy',
     fields: [
       { name: 'occupancy', label: 'Right now', type: 'select', options: { let: 'Let', vacant: 'Empty' } },
-      { name: 'tenants', label: 'Tenants', placeholder: 'Names', show: (v) => v.occupancy !== 'vacant' },
+      { name: 'tenants', label: 'Tenants (short summary)', placeholder: 'e.g. 6 room lets', help: 'Add each person with ＋ Tenant for contacts and Right to Rent', show: (v) => v.occupancy !== 'vacant' },
       { name: 'tenancyStart', label: 'Tenancy started', type: 'date', show: (v) => v.occupancy !== 'vacant' },
       { name: 'tenancyEnd', label: 'Fixed term ends', type: 'date', help: p.nation === 'england' ? 'England: tenancies are periodic since May 2026' : 'Optional', show: (v) => v.occupancy !== 'vacant' },
       { name: 'rentReview', label: 'Next rent review', type: 'date', show: (v) => v.occupancy !== 'vacant' },
@@ -1175,19 +1332,21 @@ function editCost(c, pid) {
   });
 }
 
-function editDate(d, pid) {
+function editDate(d, pid, companyId) {
   const isNew = !d;
   openForm({
     title: isNew ? 'Add a reminder' : 'Reminder',
     fields: [
-      { name: 'title', label: 'What', required: true, list: ['Company accounts due', 'Confirmation statement due', 'Corporation Tax due', 'Inventory check', 'Property inspection', 'Rent review', 'Gutters cleared', 'Licence condition works', 'Council tax review'] },
+      { name: 'title', label: 'What', required: true, list: ['Dividend', 'Board meeting', 'Director\'s loan repayment', 'Pay accountant', 'VAT return', 'Payroll (RTI)', 'Annual general meeting', 'Company accounts due', 'Confirmation statement due', 'Corporation Tax due', 'Inventory check', 'Property inspection', 'Rent review', 'Gutters cleared', 'Licence condition works', 'Council tax review'] },
       { name: 'date', label: 'Date', type: 'date', required: true },
       { name: 'repeat', label: 'Repeat', type: 'select', options: { none: 'Once', monthly: 'Every month', yearly: 'Every year' } },
       { name: 'propertyId', label: 'Property', type: 'select', options: () => ({ '': 'Portfolio / not one property', ...Object.fromEntries(data.properties.map((x) => [x.id, x.name])) }) },
+      { name: 'companyId', label: 'Company', type: 'select', options: () => ({ '': 'Not a company activity', ...Object.fromEntries(data.companies.map((c) => [c.id, c.name])) }), show: () => data.companies.length > 0 },
+      { name: 'amount', label: 'Amount', type: 'number', prefix: '£', help: 'Optional, e.g. a dividend', show: (v) => !!v.companyId },
       { name: 'done', label: 'Done', type: 'check', show: (v) => v.repeat === 'none' && !isNew },
       { name: 'notes', label: 'Notes', type: 'textarea' },
     ],
-    values: d || { repeat: 'none', propertyId: pid || '', date: addDays(today(), 30) },
+    values: d || { repeat: 'none', propertyId: pid || '', companyId: companyId || '', date: addDays(today(), 30) },
     onSave: (v) => { if (isNew) data.dates.push({ id: uid(), ...v }); else Object.assign(d, v); },
     onDelete: d ? () => { data.dates = data.dates.filter((x) => x.id !== d.id); } : null,
     deleteLabel: 'Delete reminder',
@@ -1223,6 +1382,9 @@ function exportCSV() {
   rows.push([]);
   rows.push(['contact', 'company', 'trades', 'phone', 'email', 'accreditation', 'properties', 'notes']);
   for (const c of data.contacts) rows.push([c.name, c.company, (c.trades || []).map((x) => TRADES[x]).join('; '), c.phone, c.email, c.accreditation, (c.propertyIds || []).map((id) => prop(id)?.name).join('; ') || 'All', c.notes]);
+  rows.push([]);
+  rows.push(['tenant', 'property', 'room', 'phone', 'email', 'moved_in', 'moved_out', 'emergency_contact', 'emergency_phone', 'right_to_rent_checked', 'right_to_rent_follow_up']);
+  for (const x of data.tenants) rows.push([x.name, prop(x.propertyId)?.name || '', x.room, x.phone, x.email, x.moveIn, x.moveOut, x.emergencyName, x.emergencyPhone, x.r2rChecked, x.r2rFollowUp]);
   rows.push([]);
   rows.push(['job', 'property', 'status', 'priority', 'who', 'reported', 'booked', 'done', 'quote', 'cost']);
   for (const j of sortJobs(data.jobs)) rows.push([j.title, prop(j.propertyId)?.name || '', JOB_STATUS[j.status] || '', JOB_PRIORITY[j.priority] || '', contactName(j.contactId, j.by), j.reported, j.booked, j.doneDate, j.quote, j.cost]);
@@ -1284,7 +1446,11 @@ document.addEventListener('click', async (e) => {
     case 'edit-insurance': editInsurance(data.insurances.find((i) => i.id === id)); break;
     case 'add-cost': editCost(null, pid); break;
     case 'edit-cost': editCost(data.costs.find((c) => c.id === id)); break;
-    case 'add-date': editDate(null, pid); break;
+    case 'add-date': editDate(null, pid, el.dataset.company); break;
+    case 'add-tenant': editTenant(null, pid); break;
+    case 'edit-tenant': editTenant(data.tenants.find((x) => x.id === id)); break;
+    case 'add-company': editCompany(); break;
+    case 'edit-company': editCompany(data.companies.find((c) => c.id === id)); break;
     case 'add-job': editJob(null, pid); break;
     case 'edit-job': editJob(data.jobs.find((j) => j.id === id)); break;
     case 'job-next': {
@@ -1375,6 +1541,7 @@ document.addEventListener('change', async (e) => {
   if (el.matches('[data-dateprop]')) { dateProp = el.value; rerender(); return; }
   if (el.matches('[data-jobprop]')) { jobProp = el.value; rerender(); return; }
   if (el.matches('[data-contacttrade]')) { contactTrade = el.value; rerender(); return; }
+  if (el.matches('[data-pasttenants]')) { showPastTenants = el.checked; rerender(); return; }
   if (el.matches('[data-act="restore"]')) {
     const f = el.files?.[0];
     if (!f) return;
@@ -1395,11 +1562,12 @@ document.addEventListener('change', async (e) => {
   }
 });
 document.addEventListener('input', (e) => {
-  if (!e.target.matches('[data-contactq]')) return;
-  contactQuery = e.target.value;
+  const sel = e.target.matches('[data-contactq]') ? '[data-contactq]' : e.target.matches('[data-tenantq]') ? '[data-tenantq]' : null;
+  if (!sel) return;
+  if (sel === '[data-contactq]') contactQuery = e.target.value; else tenantQuery = e.target.value;
   const pos = e.target.selectionStart;
   rerender();
-  const box = $('[data-contactq]');
+  const box = $(sel);
   box.focus(); box.setSelectionRange(pos, pos);
 });
 document.addEventListener('submit', (e) => {

@@ -195,8 +195,20 @@ export function propertyRequirements(p, data, today) {
     });
   }
 
-  // Right to Rent (England only)
-  if (n === 'england' && isLet(p)) {
+  // Right to Rent (England only). With tenants recorded, each adult is checked individually.
+  const people = (data.tenants || []).filter((t) => t.propertyId === p.id && (!isDateKey(t.moveOut) || t.moveOut >= today) && !t.child);
+  if (n === 'england' && isLet(p) && people.length) {
+    const unchecked = people.filter((t) => !isDateKey(t.r2rChecked));
+    const follow = people.filter((t) => isDateKey(t.r2rFollowUp)).sort((a, b) => a.r2rFollowUp.localeCompare(b.r2rFollowUp))[0];
+    add({
+      id: 'right-to-rent', level: 'law', title: 'Right to Rent checks for every adult',
+      summary: 'Before the tenancy starts, check every adult who will live there has the right to rent in the UK, and keep copies. If someone\'s right is time-limited, do a follow-up check before it runs out.',
+      detail: 'Immigration Act 2014. England only. Record each check on the tenant\'s details.',
+      link: L.r2r, due: follow?.r2rFollowUp || null, edit: 'tenants',
+      status: unchecked.length ? 'missing' : follow ? dueStatus(follow.r2rFollowUp, today, warn) : 'ok',
+      note: unchecked.length ? `Not recorded for ${unchecked.map((t) => t.name).join(', ')}.` : follow ? `Follow-up check for ${follow.name}.` : undefined,
+    });
+  } else if (n === 'england' && isLet(p)) {
     const r = latestRecord(data, p.id, 'right-to-rent');
     add({
       id: 'right-to-rent', level: 'law', title: 'Right to Rent checks for every adult',
@@ -490,4 +502,77 @@ export function insuranceReview(p, data, today) {
     if (st === 'overdue' && !i.autoRenew) g('bad', `${i.provider || 'A policy'} passed its renewal date (${i.renewal}). Check it renewed, then update the date.`);
   }
   return { policies, has, gaps };
+}
+
+// ---------- limited companies ----------
+const LC = {
+  accounts: 'https://www.gov.uk/annual-accounts',
+  cs: 'https://www.gov.uk/file-your-confirmation-statement-with-companies-house',
+  ct: 'https://www.gov.uk/corporation-tax',
+  idv: 'https://www.gov.uk/guidance/verifying-your-identity-for-companies-house',
+  psc: 'https://www.gov.uk/guidance/people-with-significant-control-pscs',
+};
+
+/** The latest year end on or before `today`, from a 'MM-DD' year end. */
+function lastYearEnd(md, today) {
+  const y = +today.slice(0, 4);
+  const k = `${y}-${md}`;
+  return k <= today ? k : `${y - 1}-${md}`;
+}
+
+/**
+ * Filing and payment deadlines for a company, each for the oldest period not yet ticked off
+ * (looking back far enough to catch anything recently missed): accounts (9 months after the year end),
+ * Corporation Tax payment (9 months and 1 day), CT600 return (12 months), confirmation statement
+ * (within 14 days of each review date). Ticks live in data.done under each item's key.
+ */
+export function companyDeadlines(c, data, today) {
+  const warn = num(data.settings?.warnDays) || 60;
+  const done = data.done || {};
+  const out = [];
+  const pick = (anchors, makeDue, kind) => {
+    for (const a of anchors) {
+      if (isDateKey(c.incorporated) && a < c.incorporated) continue;
+      const due = makeDue(a);
+      if (due < addMonths(today, -6)) continue; // older than that: assume it was dealt with
+      const key = `co-${c.id}-${kind}-${a}`;
+      if (done[key]) continue;
+      return { key, period: a, due };
+    }
+    return null;
+  };
+  if (/^\d{2}-\d{2}$/.test(c.yearEnd || '')) {
+    const ye = lastYearEnd(c.yearEnd, today);
+    const yes = [addMonths(ye, -24), addMonths(ye, -12), ye, addMonths(ye, 12)];
+    const items = [
+      ['accounts', (a) => addMonths(a, 9), 'Annual accounts to Companies House', 'Private companies file accounts 9 months after the year end (a company\'s first accounts are due 21 months after it was formed). Late filing penalties start at £150.', LC.accounts],
+      ['ct-pay', (a) => addDays(addMonths(a, 9), 1), 'Corporation Tax payment', 'Pay Corporation Tax 9 months and 1 day after the year end (larger companies pay in instalments). Interest runs on late payments.', LC.ct],
+      ['ct600', (a) => addMonths(a, 12), 'Company Tax Return (CT600)', 'File the CT600 with HMRC within 12 months of the year end, even if no tax is due.', LC.ct],
+    ];
+    for (const [kind, f, title, summary, link] of items) {
+      const d = pick(yes, f, kind);
+      if (d) out.push({ id: kind, title, summary, link, ...d, detail: `For the year ending ${d.period}.`, status: dueStatus(d.due, today, warn), level: 'law', tick: d.key });
+    }
+  }
+  const review = isDateKey(c.reviewDate) ? c.reviewDate : c.incorporated;
+  if (isDateKey(review)) {
+    const y = +today.slice(0, 4);
+    const anniv = (yr) => `${yr}-${review.slice(5)}`;
+    const ann = [anniv(y - 2), anniv(y - 1), anniv(y), anniv(y + 1)].filter((a) => a > review);
+    const d = pick(ann, (a) => addDays(a, 14), 'cs');
+    if (d) out.push({ id: 'cs', title: 'Confirmation statement', summary: 'Confirm the company\'s details (officers, shareholders, PSCs, registered office, SIC code) at least once a year, within 14 days of the review date. Costs £50 online.', link: LC.cs, ...d, detail: `Review date ${d.period}.`, status: dueStatus(d.due, today, warn), level: 'law', tick: d.key });
+  }
+  const idv = `co-${c.id}-idv`;
+  out.push({
+    id: 'idv', key: idv, tick: idv, level: 'law', title: 'Directors and PSCs: identity verified',
+    summary: 'Under the Economic Crime and Corporate Transparency Act, every director and person with significant control must verify their identity with Companies House (GOV.UK One Login or an authorised agent). Existing directors had to do it by their company\'s first confirmation statement after 18 November 2025. Tick once everyone has a personal code.',
+    link: LC.idv, status: done[idv] ? 'ok' : 'todo',
+  });
+  out.push({
+    id: 'company-info', level: 'advised', status: 'info', title: 'Keeping the company in order',
+    summary: 'Keep the registers (directors, members, PSCs) up to date and tell Companies House about changes within 14 days. Record board decisions such as dividends with minutes and vouchers; dividends can only be paid from profits. Money you lend the company or take out of it goes through the director\'s loan account: if you owe the company at the year end and don\'t repay within 9 months, it pays extra tax (s455). Companies House plans to require software filing for accounts: check the latest before your next filing.',
+    link: LC.psc,
+  });
+  const order = { overdue: 0, missing: 1, due: 2, todo: 3, ok: 4, info: 5 };
+  return out.sort((a, b) => order[a.status] - order[b.status] || String(a.due || '9').localeCompare(String(b.due || '9')));
 }

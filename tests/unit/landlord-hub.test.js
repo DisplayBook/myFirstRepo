@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta } from '../../landlord-hub/js/logic.js';
-import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry } from '../../landlord-hub/js/rules.js';
+import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf } from '../../landlord-hub/js/logic.js';
+import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry, companyDeadlines } from '../../landlord-hub/js/rules.js';
 import { buildEvents, attention, toICS } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
 
@@ -172,4 +172,61 @@ test('sync: my edits stay on top of a partner\'s update to something else', () =
   const del = JSON.parse(JSON.stringify(base));
   del.costs = [];
   assert.equal(applyDiff(theirs, diffData(base, del)).costs.length, 0);
+});
+
+test('tenants: current list, per-tenant Right to Rent and move-out events', () => {
+  const p = P({ letting: 'hmo', tenancyStart: '2026-01-01' });
+  const d = base({ properties: [p], tenants: [
+    { id: 't1', propertyId: 'p1', name: 'A', room: 'Room 2', r2rChecked: '2025-12-20' },
+    { id: 't2', propertyId: 'p1', name: 'B', room: 'Room 1' },
+    { id: 't3', propertyId: 'p1', name: 'Old', moveOut: '2026-06-01' },
+    { id: 't4', propertyId: 'p1', name: 'Kid', child: true },
+  ] });
+  assert.equal(isCurrentTenant(d.tenants[2], T), false);
+  assert.deepEqual(tenantsOf(d, 'p1', T).map((x) => x.name), ['B', 'A', 'Kid']);
+  let r = req(p, d, 'right-to-rent');
+  assert.equal(r.status, 'missing');
+  assert.match(r.note, /B/);
+  assert.doesNotMatch(r.note, /Kid|Old/);
+  d.tenants[1].r2rChecked = '2025-12-21';
+  d.tenants[1].r2rFollowUp = '2027-01-10';
+  r = req(p, d, 'right-to-rent');
+  assert.equal(r.status, 'due');
+  assert.equal(r.due, '2027-01-10');
+  d.tenants[0].moveOut = '2027-02-01';
+  const ev = buildEvents(d, T);
+  assert.ok(ev.some((e) => e.uid === 'r2r-t2' && e.date === '2027-01-10'));
+  assert.ok(ev.some((e) => e.uid === 'out-t1' && e.tenantId === 't1'));
+  assert.ok(!ev.some((e) => /undefined/.test(e.title)));
+  // removing the property removes its tenants
+  removeProperty(d, 'p1');
+  assert.equal(d.tenants.length, 0);
+});
+
+test('company: statutory deadlines, ticking them off, and events', () => {
+  const c = { id: 'c1', name: 'Co Ltd', yearEnd: '03-31', incorporated: '2021-02-10' };
+  const d = base({ companies: [c] });
+  const by = (id) => companyDeadlines(c, d, T).find((x) => x.id === id);
+  assert.equal(by('accounts').due, '2026-12-31');
+  assert.equal(by('accounts').status, 'due');
+  assert.equal(by('ct-pay').due, '2027-01-01');
+  assert.equal(by('ct600').due, '2027-03-31');
+  assert.equal(by('cs').due, '2027-02-24');
+  assert.equal(by('idv').status, 'todo');
+  d.done[by('accounts').tick] = T;
+  assert.equal(by('accounts').due, '2027-12-31');
+  const ev = buildEvents(d, T).filter((e) => e.companyId === 'c1');
+  assert.ok(ev.some((e) => e.kind === 'company' && e.date === '2027-01-01'));
+  // overdue filing shows on the attention list
+  const late = base({ companies: [{ ...c, yearEnd: '02-28' }] });
+  assert.ok(attention(late, '2026-12-18').some((a) => a.companyId === 'c1'));
+});
+
+test('example data has a company and tenants and no Right to Rent gaps', () => {
+  const d = exampleData(T);
+  assert.equal(d.companies.length, 1);
+  assert.equal(d.properties.find((p) => p.id === 'ex-hmo').companyId, 'ex-co');
+  assert.equal(tenantsOf(d, 'ex-hmo', T).length, 6);
+  for (const p of d.properties) assert.notEqual(req(p, d, 'right-to-rent')?.status, 'missing');
+  assert.equal(parseBackup(JSON.stringify(d)).tenants.length, d.tenants.length);
 });

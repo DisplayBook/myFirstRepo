@@ -219,13 +219,13 @@ service cloud.firestore {
         allow delete: if isPortfolioMember(pid);
       }
 
-      // One document per property, mortgage, policy, certificate, date, running cost, contact or maintenance job.
+      // One document per property, mortgage, policy, certificate, date, running cost, contact, maintenance job, tenant or company.
       match /items/{itemId} {
         allow read, delete: if isPortfolioMember(pid);
         allow create, update: if isPortfolioMember(pid)
           && itemId.size() <= 40
           && request.resource.data.size() < 80
-          && request.resource.data._k in ['property', 'mortgage', 'insurance', 'record', 'date', 'cost', 'contact', 'job'];
+          && request.resource.data._k in ['property', 'mortgage', 'insurance', 'record', 'date', 'cost', 'contact', 'job', 'tenant', 'company'];
       }
     }
   }

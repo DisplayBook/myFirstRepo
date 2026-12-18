@@ -1,7 +1,7 @@
 // Landlord Hub: every date that matters, from certificates, licences, mortgages, insurance, tenancies,
 // leases, tax and your own reminders, plus the calendar (.ics) export.
 import { isDateKey, addMonths, addDays, dueStatus, nextYearly, num } from './logic.js';
-import { propertyRequirements, landlordRequirements, recordLabel, mtdStatus } from './rules.js';
+import { propertyRequirements, landlordRequirements, recordLabel, mtdStatus, companyDeadlines } from './rules.js';
 
 const pname = (data, id) => data.properties.find((p) => p.id === id)?.name || '';
 
@@ -14,7 +14,7 @@ export function buildEvents(data, today, horizonMonths = 24) {
 
   for (const p of data.properties) {
     for (const r of propertyRequirements(p, data, today)) {
-      if (!r.due || r.status === 'info') continue;
+      if (!r.due || r.status === 'info' || r.edit === 'tenants') continue; // per-tenant follow-ups are listed below
       push({
         uid: `req-${p.id}-${r.id}`, date: r.due, propertyId: p.id, kind: 'compliance', reqId: r.id,
         title: r.recordType === 'right-to-rent' ? 'Right to Rent follow-up check' : `${recordLabel(r.recordType)} expires`,
@@ -55,9 +55,23 @@ export function buildEvents(data, today, horizonMonths = 24) {
       const step = d.repeat === 'yearly' ? 12 : 1;
       const lastDone = d.doneUntil || '';
       while ((k < today || k <= lastDone) && g++ < 1000) k = addMonths(d.date, step * g);
-      push({ uid: `date-${d.id}`, date: k, propertyId: d.propertyId || null, kind: 'custom', title: d.title, detail: d.notes, repeat: d.repeat, dateId: d.id, lead: d.lead || data.settings.leadDays });
+      push({ uid: `date-${d.id}`, date: k, propertyId: d.propertyId || null, companyId: d.companyId || null, kind: d.companyId ? 'company' : 'custom', title: d.title, detail: d.notes, repeat: d.repeat, dateId: d.id, lead: d.lead || data.settings.leadDays });
     } else if (!d.done) {
-      push({ uid: `date-${d.id}`, date: d.date, propertyId: d.propertyId || null, kind: 'custom', title: d.title, detail: d.notes, dateId: d.id, lead: d.lead || data.settings.leadDays });
+      push({ uid: `date-${d.id}`, date: d.date, propertyId: d.propertyId || null, companyId: d.companyId || null, kind: d.companyId ? 'company' : 'custom', title: d.title, detail: d.notes, dateId: d.id, lead: d.lead || data.settings.leadDays });
+    }
+  }
+
+  // Tenants moving out, and Right to Rent follow-up checks.
+  for (const t of data.tenants || []) {
+    const where = t.room ? `${t.name} (${t.room})` : t.name;
+    if (isDateKey(t.moveOut) && t.moveOut >= addMonths(today, -1)) push({ uid: `out-${t.id}`, date: t.moveOut, propertyId: t.propertyId, kind: 'tenancy', tenantId: t.id, title: `${where} moves out`, detail: 'Check-out inspection, meter readings, return the deposit within 10 days of agreeing deductions, and re-let.' });
+    if (isDateKey(t.r2rFollowUp)) push({ uid: `r2r-${t.id}`, date: t.r2rFollowUp, propertyId: t.propertyId, kind: 'compliance', tenantId: t.id, title: `Right to Rent follow-up: ${where}`, lead: [60, 28, 7] });
+  }
+
+  // Company filings and payments, and the company's own activities (dates with a companyId).
+  for (const c of data.companies || []) {
+    for (const d of companyDeadlines(c, data, today)) {
+      if (d.due) push({ uid: `co-${c.id}-${d.id}`, date: d.due, kind: 'company', companyId: c.id, title: `${c.name}: ${d.title}`, detail: `${d.summary} ${d.detail || ''}`.trim(), lead: [60, 30, 7] });
     }
   }
 
@@ -104,6 +118,9 @@ export function attention(data, today) {
     }
   }
   for (const r of landlordRequirements(data, today)) if (r.status === 'overdue' || r.status === 'missing') out.push({ ...r, where: 'You as landlord' });
+  for (const c of data.companies || []) {
+    for (const d of companyDeadlines(c, data, today)) if (d.status === 'overdue') out.push({ ...d, id: `co-${c.id}-${d.id}`, where: c.name, companyId: c.id });
+  }
   // Urgent jobs not yet booked, and booked visits whose date has passed without the job being done.
   for (const j of data.jobs || []) {
     if (j.status === 'done') continue;

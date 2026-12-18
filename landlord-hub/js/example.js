@@ -82,8 +82,6 @@ export function exampleData(t) {
   cost('ex-hmo', 'TV licence', 174.5, 'year', m(6));
 
   d.dates = [
-    { id: 'ex-d1', title: 'Company accounts due (Companies House)', date: next('09-30'), repeat: 'yearly', propertyId: '' },
-    { id: 'ex-d2', title: 'Confirmation statement due', date: next('03-14'), repeat: 'yearly', propertyId: '' },
     { id: 'ex-d3', title: 'Mid-tenancy inspection', date: m(1, 10), repeat: 'none', propertyId: 'ex-oak' },
   ];
   d.contacts = [
@@ -94,6 +92,7 @@ export function exampleData(t) {
     { id: 'ex-k5', name: 'Northside Lettings', trades: ['agent', 'inventory'], phone: '0113 000 0005', email: 'lettings@example.com', propertyIds: ['ex-oak'] },
     { id: 'ex-k6', name: 'Riverside Court Management', trades: ['managing'], phone: '0161 000 0006', propertyIds: ['ex-flat'], notes: 'Ask for the block insurance schedule each July.' },
     { id: 'ex-k7', name: 'Dave the handyman', trades: ['builder', 'gardener'], phone: '07700 900007', propertyIds: ['ex-hmo', 'ex-oak'], notes: '£25 an hour. Has keys to Victoria Road.' },
+    { id: 'ex-k9', name: 'Example & Co Accountants', trades: ['accountant'], phone: '0115 000 0009', email: 'tax@example.com', propertyIds: [], notes: 'Company accounts, CT600 and our Self Assessment.' },
     { id: 'ex-k8', name: 'City Council HMO team', trades: ['council'], phone: '0115 000 0008', propertyIds: ['ex-hmo'] },
   ];
   const by = { 'A1 Gas Services': 'ex-k1', 'Bright Sparks Electrical': 'ex-k2', 'SafeFire Assessments': 'ex-k3' };
@@ -107,5 +106,24 @@ export function exampleData(t) {
     { id: 'ex-j4', propertyId: 'ex-hmo', title: 'Replace fire door closer', priority: 'normal', status: 'done', contactId: 'ex-k7', reported: m(-2), booked: m(-2, 4), doneDate: m(-2, 4), cost: 95 },
     { id: 'ex-j5', propertyId: 'ex-oak', title: 'Boiler pressure dropping', priority: 'normal', status: 'done', contactId: 'ex-k1', reported: m(-4), doneDate: m(-4, 3), cost: 140 },
   ];
+
+  // Tenants: the HMO is let room by room; Oak Street to a couple.
+  const T = (propertyId, name, extra) => ({ id: `ex-t${d.tenants.length + 1}`, propertyId, name, ...extra });
+  d.tenants = [];
+  d.tenants.push(T('ex-oak', 'Jo Example', { phone: '07700 900101', email: 'jo@example.com', moveIn: oak.tenancyStart, r2rChecked: addDays(oak.tenancyStart, -7), emergencyName: 'Pat Example', emergencyPhone: '07700 900102' }));
+  d.tenants.push(T('ex-oak', 'Rob Example', { phone: '07700 900103', moveIn: oak.tenancyStart, r2rChecked: addDays(oak.tenancyStart, -7) }));
+  d.tenants.push(T('ex-flat', 'Alex Sample', { phone: '07700 900104', email: 'alex@example.com', moveIn: flat.tenancyStart, r2rChecked: addDays(flat.tenancyStart, -5) }));
+  const rooms = ['Sam Room-One', 'Chris Room-Two', 'Lee Room-Three', 'Kim Room-Four', 'Max Room-Five', 'Ash Room-Six'];
+  rooms.forEach((name, i) => d.tenants.push(T('ex-hmo', name, {
+    room: `Room ${i + 1}`, rent: 550, moveIn: i === 5 ? m(-2) : hmo.tenancyStart, phone: `07700 9002${String(i).padStart(2, '0')}`,
+    r2rChecked: addDays(i === 5 ? m(-2) : hmo.tenancyStart, -3), ...(i === 4 ? { r2rFollowUp: m(4), notes: 'Time-limited visa: check again before it ends.' } : {}),
+  })));
+  d.tenants.push(T('ex-hmo', 'Former Room-Six', { room: 'Room 6', moveIn: m(-14), moveOut: m(-2, -3), r2rChecked: m(-14) }));
+
+  // The limited company that owns the HMO.
+  d.companies = [{ id: 'ex-co', name: 'Example Lettings Ltd', number: '00000000', incorporated: '2021-02-10', yearEnd: '03-31', directors: 'You and your partner', accountantId: d.contacts.find((k) => (k.trades || []).includes('accountant'))?.id || '' }];
+  hmo.companyId = 'ex-co';
+  d.dates.push({ id: 'ex-d-div', propertyId: '', companyId: 'ex-co', title: 'Interim dividend', date: m(1, 5), repeat: 'none', amount: 4000, notes: 'Board minute and dividend vouchers.' });
+  d.dates.push({ id: 'ex-d-dla', propertyId: '', companyId: 'ex-co', title: 'Clear director\'s loan account', date: m(5), repeat: 'yearly', notes: 'Within 9 months of the year end to avoid the s455 charge.' });
   return d;
 }
