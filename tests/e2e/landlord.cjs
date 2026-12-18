@@ -106,6 +106,7 @@ async function main() {
       ['#/more', 'Contacts', '13-more'],
       ['#/tenants', 'Room 5 · Max Room-Five', '14-tenants'],
       ['#/company', 'Annual accounts to Companies House', '15-company'],
+      ['#/remo/ex-m1', 'Revert rate (do nothing)', '16-remortgage'],
     ]) {
       await check(`${hash} renders`, async () => {
         await page.goto(`${BASE}${hash}`);
@@ -199,6 +200,35 @@ async function main() {
       await page.getByText('Final dividend').waitFor();
       await page.goto(`${BASE}#/dates`);
       await page.getByText('Final dividend').first().waitFor();
+    });
+
+    await check('remortgage: add a deal with a fee, choose it, and switch to it', async () => {
+      await page.goto(`${BASE}#/p/ex-oak/mortgage`);
+      await page.locator('#sec-mortgage a[href="#/remo/ex-m1"]').click();
+      await page.getByText('Revert rate (do nothing)').waitFor();
+      await page.locator('[data-act="remo-add-deal"]').click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="lender"]').fill('Cheap Bank');
+      await f.locator('input[name="rate"]').fill('3.9');
+      await f.locator('input[name="fee"]').fill('999');
+      await f.locator('input[name="feeAdded"]').check();
+      await f.getByRole('button', { name: 'Save' }).click();
+      const deal = page.locator('li.deal', { hasText: 'Cheap Bank' });
+      await deal.getByText('Cheapest').waitFor();
+      await deal.getByText('fee added to loan').waitFor();
+      await deal.getByRole('button', { name: 'Choose this deal' }).click();
+      await page.locator('li.deal.chosen', { hasText: 'Cheap Bank' }).waitFor();
+      await page.locator('[data-act="remo-progress"]').click();
+      await f.locator('select[name="reStatus"]').selectOption('offer');
+      await f.locator('input[name="reOfferExpires"]').fill('2027-03-01');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.goto(`${BASE}#/dates`);
+      await page.getByText('mortgage offer expires').first().waitFor();
+      await page.goto(`${BASE}#/remo/ex-m1`);
+      await page.getByRole('button', { name: /New deal has started/ }).click();
+      await page.locator('.card', { hasText: 'Past deals' }).getByText('Example Building Society').waitFor();
+      await page.goto(`${BASE}#/p/ex-oak/mortgage`);
+      await page.locator('#sec-mortgage').getByText('£150,999 at 3.9%').waitFor();
     });
 
     await check('calendar export produces an .ics with alarms', async () => {

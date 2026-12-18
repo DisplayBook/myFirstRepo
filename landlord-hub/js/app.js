@@ -4,6 +4,7 @@ import {
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
   toCSV, NATIONS, annualise, diffData, applyDiff, fromShared, sharedMeta,
   isCurrentTenant, tenantsOf, byRoom,
+  REMO_STATUS, REMO_ROUTE, dealCost, compareDeals, chosenDeal, nextPayment, revertRate, completeRemortgage,
   TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
 } from './logic.js';
 import * as cloud from './sync.js';
@@ -126,7 +127,7 @@ const pTags = (p) => {
 function route() {
   const parts = (location.hash || '#/home').slice(2).split('/');
   const view = parts[0] || 'home';
-  const tab = { p: 'properties' }[view] || view;
+  const tab = { p: 'properties', remo: 'properties' }[view] || view;
   // On phones the less-used sections sit under More; on a computer each has its own sidebar link.
   const wide = matchMedia('(min-width: 900px)').matches;
   const current = !wide && ['insurance', 'money', 'contacts', 'tenants', 'company', 'rules', 'settings'].includes(tab) ? 'more' : tab;
@@ -146,6 +147,7 @@ function route() {
   else if (view === 'more') main.innerHTML = moreView();
   else if (view === 'tenants') main.innerHTML = tenantsView(t);
   else if (view === 'company') main.innerHTML = companyView(t);
+  else if (view === 'remo' && data.mortgages.some((m) => m.id === parts[1])) main.innerHTML = remoView(data.mortgages.find((m) => m.id === parts[1]), t);
   else main.innerHTML = homeView(t);
   const target = parts[2] && document.getElementById(`sec-${parts[2]}`);
   if (target) target.scrollIntoView(); else if (!keepScroll) window.scrollTo(0, 0);
@@ -233,6 +235,7 @@ function reqRow(r, { where }) {
   if (r.edit === 'tenants') actions.push(`<a class="btn btn-sm" href="#/p/${esc(r.propertyId)}/tenancy">Tenant details</a>`);
   if (r.tick === true) actions.push(`<button type="button" class="btn btn-sm" data-act="tick-ll" data-id="${esc(r.id)}">${data.done[r.id] ? 'Untick' : 'Mark as done'}</button>`);
   if (r.edit === 'tenancy') actions.push(`<button type="button" class="btn btn-sm" data-act="edit-tenancy" data-pid="${esc(r.propertyId)}">Tenancy details</button>`);
+  if (r.mortgageId) actions.push(`<a class="btn btn-sm btn-primary" href="#/remo/${esc(r.mortgageId)}">Remortgage plan</a>`);
   if (r.jobId) actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="edit-job" data-id="${esc(r.jobId)}">Update job</button>`);
   if (r.edit === 'property') actions.push(`<button type="button" class="btn btn-sm" data-act="edit-property" data-pid="${esc(r.propertyId)}">Edit property</button>`);
   return `<li><details class="req st-b-${r.status}">
@@ -268,7 +271,7 @@ function eventRow(e, t, { showProp = true } = {}) {
   const coName = e.companyId ? data.companies.find((c) => c.id === e.companyId)?.name || '' : '';
   const co = coName && !e.title.startsWith(coName) ? coName : '';
   const sub = [showProp && p ? p.name : co || '', relDays(e.date, t), e.repeat ? `every ${e.repeat === 'yearly' ? 'year' : 'month'}` : ''].filter(Boolean).join(' · ');
-  const attrs = e.tenantId ? `data-act="edit-tenant" data-id="${esc(e.tenantId)}"` : e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.companyId && !e.dateId ? 'data-href="#/company"' : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
+  const attrs = e.tenantId ? `data-act="edit-tenant" data-id="${esc(e.tenantId)}"` : e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.mortgageId ? `data-href="#/remo/${esc(e.mortgageId)}"` : e.companyId && !e.dateId ? 'data-href="#/company"' : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
   return `<li><button type="button" class="ev st-b-${e.status}" ${attrs}>
     <span class="ev-date"><b>${d.getDate()}</b><small>${d.toLocaleDateString('en-GB', { month: 'short' })}${e.date.slice(0, 4) !== t.slice(0, 4) ? ` ${e.date.slice(2, 4)}` : ''}</small></span>
     <span class="ev-icon" aria-hidden="true">${KIND_ICON[e.kind] || '📌'}</span>
@@ -393,14 +396,119 @@ const kv = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '');
 
 function mortgageRow(m, t) {
   const pay = mortgagePayment(m, t);
-  const after = mortgagePayment(m, t, num(data.settings.refinanceRate));
+  const after = nextPayment(m, t, data.settings);
+  const o = chosenDeal(m);
   const dealSoon = isDateKey(m.dealEnd) && daysBetween(t, m.dealEnd) <= 365;
-  return `<button type="button" class="rowbtn block" data-act="edit-mortgage" data-id="${m.id}">
-    <span><b>${esc(m.lender || 'Mortgage')}</b> <small>${m.type === 'repayment' ? 'Repayment' : 'Interest only'}${m.kind && m.kind !== 'btl' ? ` · ${esc({ residential: 'Residential (consent to let)', hmo: 'HMO / commercial', bridging: 'Bridging' }[m.kind] || '')}` : ''}</small>
+  const plan = o ? `New deal: ${o.lender || m.lender || ''} ${num(o.rate)}%${num(o.fee) ? ` · fee ${fmtMoney(o.fee)}` : ''} · ${REMO_STATUS[m.reStatus || ''] || ''}`
+    : m.reStatus || (m.reOptions || []).length ? `Remortgage: ${REMO_STATUS[m.reStatus || ''] || 'Comparing deals'} · ${(m.reOptions || []).length} deal${(m.reOptions || []).length === 1 ? '' : 's'}` : '';
+  return `<div class="mort"><button type="button" class="rowbtn block" data-act="edit-mortgage" data-id="${m.id}">
+    <span><b>${esc(m.lender || 'Mortgage')}</b> <small>${m.type === 'repayment' ? 'Repayment' : 'Interest only'}${m.kind && m.kind !== 'btl' ? ` · ${esc({ residential: 'Residential (consent to let)', hmo: 'HMO / commercial', bridging: 'Bridging' }[m.kind] || '')}` : ''}${m.product ? ` · ${esc(m.product)}` : ''}</small>
       <small>${fmtMoney(m.balance)} at ${num(m.rate)}% · ${fmtMoney(pay)} a month${num(m.payment) ? '' : ' (estimated)'}</small>
-      ${m.dealEnd ? `<small class="${dealSoon ? 'warn' : ''}">Deal ends ${fmtDate(m.dealEnd)} (${relDays(m.dealEnd, t)})${dealSoon ? ` · at ${data.settings.refinanceRate}% about ${fmtMoney(after)} a month (${after >= pay ? '+' : '−'}${fmtMoney(Math.abs(after - pay))})` : ''}</small>` : ''}
+      ${m.dealEnd ? `<small class="${dealSoon && !o ? 'warn' : ''}">Deal ends ${fmtDate(m.dealEnd)} (${relDays(m.dealEnd, t)})${dealSoon ? ` · then ${o ? `${num(o.rate)}%` : `${revertRate(m, data.settings)}%`} about ${fmtMoney(after)} a month (${after >= pay ? '+' : '−'}${fmtMoney(Math.abs(after - pay))})` : ''}</small>` : ''}
       ${m.termEnd ? `<small>Term ends ${fmtDate(m.termEnd)}</small>` : ''}
-    </span><span aria-hidden="true">›</span></button>`;
+    </span><span aria-hidden="true">›</span></button>
+    <div class="row-btns">${plan ? `<a class="btn btn-sm${o ? '' : ' btn-primary'}" href="#/remo/${m.id}">🔁 ${esc(plan)}</a>` : `<a class="btn btn-sm${dealSoon ? ' btn-primary' : ''}" href="#/remo/${m.id}">🔁 Plan remortgage</a>`}</div></div>`;
+}
+
+// ---------- remortgage ----------
+function remoView(m, t) {
+  const p = prop(m.propertyId);
+  const cmp = compareDeals(m, t, data.settings);
+  const o = chosenDeal(m);
+  const broker = data.contacts.find((k) => k.id === m.reBrokerId);
+  const dealCard = (x, isRevert) => {
+    const d = x.o;
+    const chosen = d.id === m.reChosen;
+    const best = !isRevert && d.id === cmp.cheapest && cmp.list.length > 1;
+    return `<li class="deal${chosen ? ' chosen' : ''}${isRevert ? ' revert' : ''}">
+      <div class="deal-head"><span><b>${esc(d.lender || m.lender || '')}</b> <small>${esc(d.product || '')}</small></span>
+        <span>${chosen ? chip('ok', 'Chosen') : ''}${best ? chip('info', 'Cheapest') : ''}</span></div>
+      <div class="deal-figs">
+        <span><small>Rate</small><b>${num(d.rate)}%</b></span>
+        <span><small>Fees</small><b>${x.fees ? fmtMoney(x.fees) : 'None'}</b>${d.feeAdded && num(d.fee) ? '<small>fee added to loan</small>' : ''}</span>
+        <span><small>Monthly</small><b>${fmtMoney(x.payment)}</b><small class="${x.change > 0 ? 'neg' : 'pos'}">${x.change >= 0 ? '+' : '−'}${fmtMoney(Math.abs(x.change))}</small></span>
+        <span><small>Cost a year</small><b>${fmtMoney(x.perYear)}</b><small>interest + fees</small></span>
+      </div>
+      <small class="muted">${isRevert ? 'If nothing is arranged when the deal ends.' : `${Math.round(x.months / 12 * 10) / 10} years to ${fmtDate(x.end)} · ${fmtMoney(x.total)} over the deal${x.upfront ? ` · ${fmtMoney(x.upfront)} to pay up front` : ''}`}</small>
+      ${isRevert ? '' : `<div class="row-btns">${chosen ? '' : `<button type="button" class="btn btn-sm btn-primary" data-act="remo-choose" data-id="${m.id}" data-opt="${esc(d.id)}">Choose this deal</button>`}
+        <button type="button" class="btn btn-sm" data-act="remo-edit-deal" data-id="${m.id}" data-opt="${esc(d.id)}">Edit</button></div>`}
+    </li>`;
+  };
+  // Is a fee worth it? Compare the cheapest fee deal with the cheapest no-fee deal.
+  const withFee = cmp.list.find((x) => num(x.o.fee) > 0), noFee = cmp.list.find((x) => !num(x.o.fee));
+  const feeNote = withFee && noFee ? (withFee.perYear < noFee.perYear
+    ? `The ${fmtMoney(withFee.o.fee)} fee pays for itself: ${esc(withFee.o.lender || '')} at ${num(withFee.o.rate)}% costs ${fmtMoney(noFee.perYear - withFee.perYear)} a year less than the no-fee deal, fee included.`
+    : `The fee isn't worth it at this balance: the no-fee deal is ${fmtMoney(withFee.perYear - noFee.perYear)} a year cheaper, fee included.`) : '';
+  return `<header class="page-head"><a class="icon-btn" href="#/p/${p?.id || ''}/mortgage" aria-label="Back">‹</a><h1 class="grow">Remortgage</h1></header>
+  <p class="muted">${esc(p?.name || '')} · ${esc(m.lender || 'Mortgage')}</p>
+  <div class="cols">
+  <div class="col">
+    <section class="card">
+      <div class="card-head"><h2>Current deal</h2><button type="button" class="link-btn" data-act="edit-mortgage" data-id="${m.id}">Edit</button></div>
+      <dl class="kv">${kv('Lender', m.lender)}${kv('Product', m.product)}${kv('Balance', fmtMoney(m.balance))}${kv('Rate', `${num(m.rate)}%`)}${kv('Monthly', `${fmtMoney(cmp.now)}${num(m.payment) ? '' : ' (estimated)'}`)}
+      ${kv('Deal ends', m.dealEnd ? `${fmtDate(m.dealEnd)} (${relDays(m.dealEnd, t)})` : 'Not recorded')}${kv('Early repayment charges end', m.ercEnd && m.ercEnd !== m.dealEnd ? fmtDate(m.ercEnd) : '')}
+      ${kv('Revert rate', `${revertRate(m, data.settings)}%${num(m.svr) ? '' : ' (assumed: add the lender\'s rate)'}`)}${kv('Loan to value', prop(m.propertyId)?.value ? fmtPct(num(m.balance) / num(prop(m.propertyId).value), 0) : '')}</dl>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Progress</h2><button type="button" class="link-btn" data-act="remo-progress" data-id="${m.id}">Update</button></div>
+      <ol class="steps">${['', 'looking', 'applied', 'offer'].map((k, i, a) => `<li class="${a.indexOf(m.reStatus || '') >= i ? 'on' : ''}">${esc(REMO_STATUS[k])}</li>`).join('')}<li>New deal started</li></ol>
+      <dl class="kv">${kv('Route', REMO_ROUTE[m.reRoute])}${kv('Offer expires', fmtDate(m.reOfferExpires))}${kv('New deal starts', fmtDate(m.reCompletion))}</dl>
+      ${broker ? `<p class="small">Broker: ${contactLink(broker)}</p>` : ''}
+      ${m.reNotes ? `<p class="pre small">${esc(m.reNotes)}</p>` : ''}
+      ${o ? `<button type="button" class="btn btn-primary btn-block" data-act="remo-complete" data-id="${m.id}">✓ New deal has started</button>
+        <p class="muted small">Moves ${esc(m.lender || 'the current deal')} to past deals and makes ${esc(o.lender || '')} at ${num(o.rate)}% the current deal${o.feeAdded && num(o.fee) ? `, adding the ${fmtMoney(o.fee)} fee to the balance` : ''}.</p>` : '<p class="muted small">Choose a deal below once you\'ve decided.</p>'}
+    </section>
+    ${(m.history || []).length ? `<section class="card"><h2>Past deals</h2><ul class="plain">${[...m.history].reverse().map((h) => `<li><span><b>${esc(h.lender)}</b> ${num(h.rate)}%${h.product ? ` · ${esc(h.product)}` : ''}<br><small class="muted">${h.from ? `${fmtDate(h.from)} – ` : 'until '}${fmtDate(h.to)}</small></span></li>`).join('')}</ul></section>` : ''}
+  </div>
+  <section class="card deals-card">
+    <div class="card-head"><h2>Deals <small>${cmp.list.length}</small></h2><button type="button" class="link-btn" data-act="remo-add-deal" data-id="${m.id}">＋ Add a deal</button></div>
+    ${cmp.list.length ? '' : '<p class="muted">Add the deals you\'re offered: a product transfer from your lender, and remortgage quotes from a broker. Enter the rate and the product fee, and the app works out the monthly payment and the true cost a year, fees included.</p>'}
+    <ul class="deals">${cmp.list.map((x) => dealCard(x)).join('')}${dealCard(cmp.revert, true)}</ul>
+    ${feeNote ? `<p class="tip">${feeNote}</p>` : ''}
+    <p class="muted small">Cost a year is the interest plus all fees, spread over the deal, so deals of different lengths compare fairly. A fee added to the loan still counts, and you pay interest on it. Product transfers can usually be booked 3 to 6 months before your deal ends; a remortgage to a new lender takes 4 to 8 weeks and may need a valuation and a solicitor.</p>
+  </section>
+  </div>`;
+}
+function editRemoDeal(m, o) {
+  const isNew = !o;
+  openForm({
+    title: isNew ? 'Add a deal' : 'Deal',
+    fields: [
+      { name: 'lender', label: 'Lender', required: true, placeholder: m.lender || '' },
+      { name: 'product', label: 'Product', placeholder: 'e.g. 5-year fixed, 75% LTV' },
+      { name: 'rate', label: 'Interest rate', type: 'number', suffix: '%', required: true },
+      { name: 'fee', label: 'Product fee', type: 'number', prefix: '£', help: 'Arrangement or booking fee' },
+      { name: 'feeAdded', label: 'Add the fee to the loan', type: 'check', show: (v) => num(v.fee) > 0 },
+      { name: 'other', label: 'Other costs', type: 'number', prefix: '£', help: 'Broker, valuation and legal fees, less any cashback' },
+      { name: 'years', label: 'Deal length', type: 'select', options: { 2: '2 years', 3: '3 years', 5: '5 years', 10: '10 years', 1: 'Tracker / 1 year' }, show: (v) => !v.dealEnd },
+      { name: 'dealEnd', label: 'Or: deal ends on', type: 'date' },
+      { name: 'ercEnd', label: 'Early repayment charges end', type: 'date', help: 'If different from the deal end' },
+      { name: 'payment', label: 'Monthly payment quoted', type: 'number', prefix: '£', help: 'Blank: worked out' },
+    ],
+    values: o || { lender: m.lender || '', years: '5' },
+    onSave: (v) => {
+      m.reOptions = m.reOptions || [];
+      if (isNew) { const id = uid(); m.reOptions.push({ id, ...v }); if (!m.reStatus) m.reStatus = 'looking'; }
+      else Object.assign(o, v);
+    },
+    onDelete: o ? () => { m.reOptions = m.reOptions.filter((x) => x.id !== o.id); if (m.reChosen === o.id) m.reChosen = ''; } : null,
+    deleteLabel: 'Delete this deal',
+  });
+}
+function editRemoProgress(m) {
+  openForm({
+    title: 'Remortgage progress',
+    fields: [
+      { name: 'reStatus', label: 'Stage', type: 'select', options: REMO_STATUS },
+      { name: 'reRoute', label: 'Route', type: 'select', options: { '': '–', ...REMO_ROUTE } },
+      { name: 'reBrokerId', label: 'Broker', type: 'select', options: () => ({ '': '–', ...Object.fromEntries(contactsFor(data, ['broker'], m.propertyId).map((k) => [k.id, k.name])) }) },
+      { name: 'reOfferExpires', label: 'Mortgage offer expires', type: 'date', show: (v) => v.reStatus === 'offer' || v.reStatus === 'applied' },
+      { name: 'reCompletion', label: 'New deal starts', type: 'date', help: 'Completion date, or when the product transfer switches over' },
+      { name: 'reNotes', label: 'Notes', type: 'textarea', placeholder: 'Application reference, documents sent, valuation date…' },
+    ],
+    values: m,
+    onSave: (v) => Object.assign(m, v),
+  });
 }
 
 function policyRow(i, t) {
@@ -521,7 +629,7 @@ function moneyView(t) {
       <table class="cash"><thead><tr><th>Month</th><th>In</th><th>Out</th><th>Net</th></tr></thead><tbody>
       ${fc.map((m) => `<tr><th>${esc(fmtDate(`${m.month}-01`, 'month'))}${m.events.length ? `<small>${m.events.map(esc).join('<br>')}</small>` : ''}</th><td>${fmtMoney(m.income)}</td><td>${fmtMoney(m.out)}</td><td class="${m.net < 0 ? 'neg' : ''}">${fmtMoney(m.net)}</td></tr>`).join('')}
       </tbody></table></details>
-    <p class="muted small">Annual premiums, certificate renewals and yearly costs show in the month they fall due; mortgage payments move to ${data.settings.refinanceRate}% after a deal ends (change it in Settings).</p>
+    <p class="muted small">Annual premiums, certificate renewals and yearly costs show in the month they fall due; after a deal ends, mortgage payments move to the new deal you've chosen, or else to the lender's revert rate (${data.settings.refinanceRate}% if not recorded; change it in Settings).</p>
   </section>
   <section class="card">
     <h2>By property <small>a month</small></h2>
@@ -540,10 +648,10 @@ function moneyView(t) {
   <section class="card">
     <h2>Mortgage deals ending <small>next 12 months</small></h2>
     ${refi.length ? `<ul class="plain">${refi.map((m) => {
-      const now = mortgagePayment(m, t), after = mortgagePayment(m, t, num(data.settings.refinanceRate));
-      return `<li class="refi"><b>${esc(prop(m.propertyId)?.name || '')}: ${esc(m.lender || '')}</b><small>Ends ${fmtDate(m.dealEnd)} (${relDays(m.dealEnd, t)}) · now ${fmtMoney(now)}/m at ${num(m.rate)}% → about ${fmtMoney(after)}/m at ${data.settings.refinanceRate}% (<span class="${after > now ? 'neg' : 'pos'}">${after >= now ? '+' : '−'}${fmtMoney(Math.abs(after - now))}/m</span>)</small></li>`;
+      const now = mortgagePayment(m, t), after = nextPayment(m, t, data.settings), o = chosenDeal(m);
+      return `<li class="refi"><a class="rowbtn" href="#/remo/${m.id}"><span><b>${esc(prop(m.propertyId)?.name || '')}: ${esc(m.lender || '')}</b><small>Ends ${fmtDate(m.dealEnd)} (${relDays(m.dealEnd, t)}) · now ${fmtMoney(now)}/m at ${num(m.rate)}% → ${fmtMoney(after)}/m at ${o ? `${num(o.rate)}% (${esc(o.lender || '')}, chosen)` : `${revertRate(m, data.settings)}% if nothing is arranged`} (<span class="${after > now ? 'neg' : 'pos'}">${after >= now ? '+' : '−'}${fmtMoney(Math.abs(after - now))}/m</span>)</small><small>${esc(REMO_STATUS[m.reStatus || ''])}${(m.reOptions || []).length ? ` · ${m.reOptions.length} deal${m.reOptions.length === 1 ? '' : 's'} compared` : ''}</small></span><span aria-hidden="true">›</span></a></li>`;
     }).join('')}</ul>
-      <p class="muted small">Cash flow if all of these move to ${data.settings.refinanceRate}%: ${fmtMoney(total.refiNet)} a year (${fmtMoney(total.refiNet / 12)} a month).</p>`
+      <p class="muted small">Cash flow once these deals end (chosen new deals, otherwise the revert rate): ${fmtMoney(total.refiNet)} a year (${fmtMoney(total.refiNet / 12)} a month).</p>`
     : '<p class="muted">None in the next year.</p>'}
     <p class="muted small">Buy-to-let lenders usually want the rent to cover the interest 125% (limited company or basic-rate taxpayer) to 145% (higher-rate) at a stressed rate. Each property's cover at ${data.settings.stressRate}% is on its page.</p>
   </section>
@@ -1263,6 +1371,7 @@ function editMortgage(m, pid) {
     title: isNew ? 'Add mortgage' : 'Mortgage',
     fields: [
       { name: 'lender', label: 'Lender', required: true },
+      { name: 'product', label: 'Product', placeholder: 'e.g. 2-year fixed' },
       { name: 'kind', label: 'Mortgage', type: 'select', options: { btl: 'Buy-to-let', hmo: 'HMO / commercial', residential: 'Residential (consent to let)', bridging: 'Bridging' } },
       { name: 'type', label: 'Type', type: 'select', options: { io: 'Interest only', repayment: 'Repayment' } },
       { name: 'balance', label: 'Balance now', type: 'number', prefix: '£' },
@@ -1270,6 +1379,7 @@ function editMortgage(m, pid) {
       { name: 'payment', label: 'Monthly payment', type: 'number', prefix: '£', help: 'Blank: worked out from the balance and rate' },
       { name: 'dealEnd', label: 'Fixed / deal rate ends', type: 'date' },
       { name: 'ercEnd', label: 'Early repayment charges end', type: 'date', help: 'If different' },
+      { name: 'svr', label: 'Rate after the deal (revert rate)', type: 'number', suffix: '%', help: `The lender's standard variable rate. Blank: ${data.settings.refinanceRate}% from Settings` },
       { name: 'termEnd', label: 'Mortgage term ends', type: 'date' },
       { name: 'ref', label: 'Account number' },
       { name: 'notes', label: 'Notes', type: 'textarea' },
@@ -1442,6 +1552,16 @@ document.addEventListener('click', async (e) => {
     case 'tick-ll': { if (data.done[id]) delete data.done[id]; else data.done[id] = t; save(); rerender(); break; }
     case 'add-mortgage': editMortgage(null, pid); break;
     case 'edit-mortgage': editMortgage(data.mortgages.find((m) => m.id === id)); break;
+    case 'remo-add-deal': editRemoDeal(data.mortgages.find((m) => m.id === id)); break;
+    case 'remo-edit-deal': { const m = data.mortgages.find((x) => x.id === id); editRemoDeal(m, (m?.reOptions || []).find((o) => o.id === el.dataset.opt)); break; }
+    case 'remo-progress': editRemoProgress(data.mortgages.find((m) => m.id === id)); break;
+    case 'remo-choose': { const m = data.mortgages.find((x) => x.id === id); m.reChosen = el.dataset.opt; save(); rerender(); toast('Deal chosen: cash flow now uses its rate.'); break; }
+    case 'remo-complete': {
+      const m = data.mortgages.find((x) => x.id === id);
+      if (!confirm('Has the new deal started? The current deal moves to past deals.')) break;
+      if (completeRemortgage(m, today())) { save(); rerender(); toast('Mortgage updated to the new deal.'); }
+      break;
+    }
     case 'add-insurance': editInsurance(null, pid); break;
     case 'edit-insurance': editInsurance(data.insurances.find((i) => i.id === id)); break;
     case 'add-cost': editCost(null, pid); break;

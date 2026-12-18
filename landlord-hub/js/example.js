@@ -107,6 +107,15 @@ export function exampleData(t) {
     { id: 'ex-j5', propertyId: 'ex-oak', title: 'Boiler pressure dropping', priority: 'normal', status: 'done', contactId: 'ex-k1', reported: m(-4), doneDate: m(-4, 3), cost: 140 },
   ];
 
+  // Oak Street's fixed rate ends in 5 months: two deals being compared.
+  Object.assign(d.mortgages.find((x) => x.id === 'ex-m1'), {
+    svr: 7.99, reStatus: 'looking', reRoute: 'pt', reNotes: 'Lender\'s product transfer offers arrive 4 months before the end.',
+    reOptions: [
+      { id: 'ex-o1', lender: 'Example Building Society', product: '5-year fixed (product transfer)', rate: 4.79, fee: 1999, feeAdded: true, years: '5' },
+      { id: 'ex-o2', lender: 'Another Bank', product: '2-year fixed, no fee', rate: 5.19, other: 500, years: '2' },
+    ],
+  });
+
   // Tenants: the HMO is let room by room; Oak Street to a couple.
   const T = (propertyId, name, extra) => ({ id: `ex-t${d.tenants.length + 1}`, propertyId, name, ...extra });
   d.tenants = [];

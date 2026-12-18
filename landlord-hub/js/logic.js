@@ -84,6 +84,71 @@ export function mortgagePayment(m, today, rateOverride) {
   return r ? (bal * r) / (1 - (1 + r) ** -n) : bal / n;
 }
 
+// ---------- remortgaging ----------
+// Each mortgage can carry a remortgage plan: progress (reStatus…), the deals being compared (reOptions)
+// and the one chosen (reChosen). When the new deal starts, completeRemortgage() moves the old deal into history.
+export const REMO_STATUS = { '': 'Not started', looking: 'Comparing deals', applied: 'Applied', offer: 'Offer received' };
+export const REMO_ROUTE = { pt: 'Product transfer (same lender)', remortgage: 'Remortgage (new lender)' };
+
+/** Interest paid over `months` (repayment mortgages pay the balance down as they go). */
+export function interestOver(balance, ratePct, months, type, monthsLeft = 300) {
+  const r = num(ratePct) / 100 / 12;
+  let bal = num(balance), total = 0;
+  const pay = type === 'repayment' ? (r ? (bal * r) / (1 - (1 + r) ** -Math.max(1, monthsLeft)) : bal / Math.max(1, monthsLeft)) : 0;
+  for (let i = 0; i < months && bal > 0; i++) {
+    const int = bal * r;
+    total += int;
+    if (type === 'repayment') bal -= pay - int;
+  }
+  return total;
+}
+/** When a new deal would start: when the current one ends, or today if it already has. */
+export const remoStart = (m, today) => (isDateKey(m.dealEnd) && m.dealEnd > today ? m.dealEnd : today);
+/** What a deal costs: monthly payment, and interest plus fees over the deal and per year (to compare deals of different lengths). */
+export function dealCost(m, o, today) {
+  const start = remoStart(m, today);
+  const months = isDateKey(o.dealEnd) && o.dealEnd > start ? Math.max(1, monthsBetween(start, o.dealEnd)) : Math.round(num(o.years) * 12) || 24;
+  const fee = num(o.fee), other = num(o.other);
+  const balance = num(m.balance) + (o.feeAdded ? fee : 0);
+  const left = isDateKey(m.termEnd) ? Math.max(1, monthsBetween(start, m.termEnd)) : 300;
+  const payment = num(o.payment) || mortgagePayment({ ...m, balance, rate: o.rate, payment: '' }, start);
+  const interest = interestOver(balance, o.rate, months, m.type, left);
+  // A fee added to the loan still counts: you owe it, and pay interest on it too.
+  const total = interest + fee + other;
+  return { start, months, payment, interest, fees: fee + other, total, perYear: (total / months) * 12, upfront: (o.feeAdded ? 0 : fee) + other, balance, end: isDateKey(o.dealEnd) ? o.dealEnd : addMonths(start, months) };
+}
+export const chosenDeal = (m) => (m.reOptions || []).find((o) => o.id === m.reChosen) || null;
+/** The rate after the current deal ends if nothing is arranged: the lender's revert rate, or the assumption in Settings. */
+export const revertRate = (m, settings) => num(m.svr) || num(settings?.refinanceRate);
+/** The monthly payment once the current deal ends: the chosen new deal, or else the revert rate. */
+export function nextPayment(m, today, settings) {
+  const o = chosenDeal(m);
+  return o ? dealCost(m, o, today).payment : mortgagePayment(m, today, revertRate(m, settings));
+}
+/** Deals being compared, cheapest first, plus "do nothing" (the revert rate for two years). */
+export function compareDeals(m, today, settings) {
+  const now = mortgagePayment(m, today);
+  const list = (m.reOptions || []).map((o) => ({ o, ...dealCost(m, o, today) }));
+  list.sort((a, b) => a.perYear - b.perYear);
+  const revert = { o: { id: 'revert', lender: m.lender, product: 'Revert rate (do nothing)', rate: revertRate(m, settings), years: 2 } };
+  Object.assign(revert, dealCost(m, revert.o, today));
+  for (const x of [...list, revert]) x.change = x.payment - now;
+  return { now, list, revert, cheapest: list[0]?.o.id || null };
+}
+/** The new deal has started: record the old one in history and make the chosen deal the current one. */
+export function completeRemortgage(m, today) {
+  const o = chosenDeal(m);
+  if (!o) return false;
+  const c = dealCost(m, o, today);
+  m.history = [...(m.history || []), { lender: m.lender || '', product: m.product || '', rate: m.rate ?? '', from: m.dealStart || '', to: c.start }];
+  Object.assign(m, {
+    lender: o.lender || m.lender, product: o.product || '', rate: o.rate, payment: num(o.payment) || '', balance: Math.round(c.balance),
+    dealStart: c.start, dealEnd: c.end, ercEnd: isDateKey(o.ercEnd) ? o.ercEnd : '', lastFee: num(o.fee) || '',
+  });
+  for (const k of ['reOptions', 'reChosen', 'reStatus', 'reRoute', 'reBrokerId', 'reOfferExpires', 'reCompletion', 'reNotes']) delete m[k];
+  return true;
+}
+
 // ---------- data ----------
 export const NATIONS = { england: 'England', wales: 'Wales', scotland: 'Scotland', ni: 'Northern Ireland' };
 export const OWNERSHIP = { me: 'Me', partner: 'Partner', joint: 'Joint', company: 'Company' };
@@ -244,7 +309,7 @@ export function propertyCashflow(p, data, today) {
   // Refinance view: what mortgages whose deal ends in the next 12 months would cost at the assumed new rate.
   const refi = morts.reduce((a, m) => {
     const ends = isDateKey(m.dealEnd) && daysBetween(today, m.dealEnd) <= 365;
-    return a + (ends ? mortgagePayment(m, today, num(s.refinanceRate)) : mortgagePayment(m, today)) * 12;
+    return a + (ends ? nextPayment(m, today, s) : mortgagePayment(m, today)) * 12;
   }, 0);
   const interestAtStress = morts.reduce((a, m) => a + num(m.balance) * num(s.stressRate) / 100, 0);
   return {
@@ -305,8 +370,15 @@ export function forecast(data, today, months = 12) {
       row.out += (cf.agent + cf.maintenance) / 12;
       for (const m of data.mortgages.filter((x) => x.propertyId === p.id)) {
         const after = isDateKey(m.dealEnd) && m.dealEnd < m1 && m.dealEnd >= start;
-        row.out += after ? mortgagePayment(m, today, num(data.settings.refinanceRate)) : mortgagePayment(m, today);
-        if (inMonth(m.dealEnd)) row.events.push(`${p.name}: mortgage deal ends`);
+        row.out += after ? nextPayment(m, today, data.settings) : mortgagePayment(m, today);
+        const o = chosenDeal(m);
+        if (inMonth(m.dealEnd)) row.events.push(`${p.name}: mortgage deal ends${o ? ` (new rate ${num(o.rate)}%)` : ''}`);
+        if (o) {
+          // Fees paid up front fall in the month the new deal is arranged.
+          const c = dealCost(m, o, today);
+          const when = isDateKey(m.reCompletion) ? m.reCompletion : c.start;
+          if (c.upfront && (inMonth(when) || (i === 0 && when < m0))) { row.out += c.upfront; row.events.push(`${p.name}: remortgage fees ${fmtMoney(c.upfront)}`); }
+        }
       }
       for (const c of data.costs.filter((x) => x.propertyId === p.id)) {
         if (c.freq === 'month') row.out += num(c.amount);
