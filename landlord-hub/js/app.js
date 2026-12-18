@@ -111,7 +111,7 @@ function toast(msg, action) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (el.hidden = true), action ? 6000 : 2600);
 }
-const STATUS = { overdue: 'Overdue', missing: 'Missing', due: 'Due soon', ok: 'OK', todo: 'To check', info: 'Info' };
+const STATUS = { overdue: 'Overdue', missing: 'Missing', due: 'Due soon', ok: 'OK', todo: 'To check', info: 'Info', na: 'Not required' };
 const chip = (s, label) => `<span class="st st-${s}">${esc(label || STATUS[s] || s)}</span>`;
 const LEVEL = { law: 'Legal requirement', licence: 'Licence', advised: 'Good practice' };
 const tag = (t, cls = '') => `<span class="tag ${cls}">${esc(t)}</span>`;
@@ -243,16 +243,29 @@ function reqRow(r, { where }) {
       ${chip(r.status)}
       <span class="req-main"><b>${esc(r.title)}</b>
         <small>${[where, due, r.record && !r.due && r.record.issued ? `Recorded ${fmtDate(r.record.issued)}` : ''].filter(Boolean).map(esc).join(' · ')}</small>
-        ${r.note ? `<small class="note">${esc(r.note)}</small>` : ''}</span>
+        ${r.note ? `<small class="note">${esc(r.note)}</small>` : ''}${r.status === 'na' ? `<small class="na-reason">${esc(r.na?.reason || '')}</small>` : ''}</span>
     </summary>
     <div class="req-body">
       <p>${esc(r.summary)}</p>
       ${r.detail ? `<p class="muted">${esc(r.detail)}</p>` : ''}
       ${r.recordType && RECORD_TRADES[r.recordType] ? whoCanDo(r) : ''}
       <p class="muted small">${esc(LEVEL[r.level] || '')}${r.link ? ` · <a href="${esc(r.link)}" target="_blank" rel="noopener">Official guidance ↗</a>` : ''}</p>
-      ${actions.length ? `<div class="row-btns">${actions.join('')}</div>` : ''}
+      ${r.status === 'na' || !actions.length ? '' : `<div class="row-btns">${actions.join('')}</div>`}
+      ${naBox(r)}
     </div>
   </details></li>`;
+}
+/** "Not required" tick box for a property's compliance item, with a note of why. */
+function naBox(r) {
+  if (!r.propertyId || r.status === 'info' || r.jobId || r.mortgageId || r.companyId || !prop(r.propertyId)) return '';
+  const on = r.status === 'na';
+  const k = `data-pid="${esc(r.propertyId)}" data-req="${esc(r.id)}"`;
+  return `<div class="na-box${on ? ' on' : ''}">
+    <label class="check"><input type="checkbox" data-na ${k} ${on ? 'checked' : ''}><span>Not required for this property</span></label>
+    ${on ? `<input type="text" data-na-reason ${k} value="${esc(r.na?.reason || '')}" placeholder="Why? e.g. the freeholder covers it" aria-label="Why it isn't required" maxlength="200">
+      ${r.level === 'law' || r.level === 'licence' ? '<small class="warn">This is normally a legal requirement for a property like this. Only mark it if it really doesn\'t apply, and note why.</small>' : ''}
+      <small class="muted">Marked ${esc(fmtDate(r.na?.at))}. No reminders, and it doesn't count towards the paperwork score.</small>` : ''}
+  </div>`;
 }
 
 function whoCanDo(r) {
@@ -310,7 +323,7 @@ function propertiesView(t) {
 
 function propertyView(p, t) {
   const reqs = propertyRequirements(p, data, t);
-  const order = { overdue: 0, missing: 1, due: 2, todo: 3, ok: 4, info: 5 };
+  const order = { overdue: 0, missing: 1, due: 2, todo: 3, ok: 4, info: 5, na: 6 };
   reqs.sort((a, b) => order[a.status] - order[b.status]);
   const cf = propertyCashflow(p, data, t);
   const h = hmoStatus(p);
@@ -1686,6 +1699,23 @@ document.addEventListener('change', async (e) => {
   if (el.matches('[data-jobprop]')) { jobProp = el.value; rerender(); return; }
   if (el.matches('[data-contacttrade]')) { contactTrade = el.value; rerender(); return; }
   if (el.matches('[data-pasttenants]')) { showPastTenants = el.checked; rerender(); return; }
+  if (el.matches('[data-na], [data-na-reason]')) {
+    const p = prop(el.dataset.pid);
+    if (!p) return;
+    const id = el.dataset.req;
+    const na = { ...(p.notRequired || {}) };
+    if (el.matches('[data-na]')) { if (el.checked) na[id] = { at: today(), reason: '' }; else delete na[id]; }
+    else if (na[id]) na[id] = { ...na[id], reason: el.value.trim() };
+    if (Object.keys(na).length) p.notRequired = na; else delete p.notRequired;
+    save();
+    if (el.matches('[data-na-reason]')) { const sm = el.closest('details')?.querySelector('.na-reason'); if (sm) sm.textContent = el.value.trim(); return; }
+    rerender();
+    // Keep the item open so the reason can be typed straight away.
+    const box = document.querySelector(`[data-na][data-pid="${CSS.escape(p.id)}"][data-req="${CSS.escape(id)}"]`)?.closest('details');
+    if (box) { box.open = true; box.scrollIntoView({ block: 'nearest' }); box.querySelector('[data-na-reason]')?.focus(); }
+    toast(el.checked ? 'Marked as not required.' : 'Back on the checklist.');
+    return;
+  }
   if (el.matches('[data-act="restore"]')) {
     const f = el.files?.[0];
     if (!f) return;

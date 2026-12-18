@@ -14,7 +14,7 @@ export function buildEvents(data, today, horizonMonths = 24) {
 
   for (const p of data.properties) {
     for (const r of propertyRequirements(p, data, today)) {
-      if (!r.due || r.status === 'info' || r.edit === 'tenants') continue; // per-tenant follow-ups are listed below
+      if (!r.due || r.status === 'info' || r.status === 'na' || r.edit === 'tenants') continue; // per-tenant follow-ups are listed below
       push({
         uid: `req-${p.id}-${r.id}`, date: r.due, propertyId: p.id, kind: 'compliance', reqId: r.id,
         title: r.recordType === 'right-to-rent' ? 'Right to Rent follow-up check' : `${recordLabel(r.recordType)} expires`,
@@ -147,7 +147,7 @@ export function attention(data, today) {
 
 /** Score 0–100 for how complete a property's paperwork is (legal and licence items only). */
 export function complianceScore(reqs) {
-  const counted = reqs.filter((r) => (r.level === 'law' || r.level === 'licence') && r.status !== 'info');
+  const counted = reqs.filter((r) => (r.level === 'law' || r.level === 'licence') && r.status !== 'info' && r.status !== 'na');
   if (!counted.length) return 100;
   const pts = { ok: 1, due: 0.8, todo: 0.5, missing: 0, overdue: 0 };
   return Math.round(100 * counted.reduce((a, r) => a + (pts[r.status] ?? 0), 0) / counted.length);

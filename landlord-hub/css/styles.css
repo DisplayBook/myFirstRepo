@@ -484,3 +484,12 @@ a.rowbtn { color: inherit; text-decoration: none; }
 .mline > span:first-child { font-size: 1.3rem; }
 .p-mort { display: block; color: var(--text); }
 .p-mort .warn { font-weight: 600; }
+
+/* Not required */
+.st-na { color: var(--muted); background: transparent; border: 1px dashed var(--line); }
+.req.st-b-na { border-left-color: var(--line); box-shadow: none; background: transparent; border: 1px dashed var(--line); border-left-width: 4px; }
+.req.st-b-na > summary b { color: var(--muted); font-weight: 600; }
+.na-box { display: grid; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.na-box input[type="text"] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--card); color: var(--text); }
+.na-box small { font-size: .8rem; }
+.na-reason:empty { display: none; }

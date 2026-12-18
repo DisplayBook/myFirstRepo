@@ -236,6 +236,23 @@ async function main() {
       await page.locator('#sec-mortgage').getByText('£150,999 at 3.9%').waitFor();
     });
 
+    await check('mark the HMO fire risk assessment as not required, with a reason, then undo', async () => {
+      await page.goto(`${BASE}#/p/ex-hmo`);
+      const row = () => page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Fire risk assessment (HMO)' }) });
+      await row().locator('summary').click();
+      await row().locator('[data-na]').check();
+      await row().locator('summary .st', { hasText: 'Not required' }).waitFor();
+      await row().locator('[data-na-reason]').fill('Managing agent arranges it');
+      await row().locator('[data-na-reason]').press('Tab');
+      await page.goto(`${BASE}#/home`);
+      assert.equal(await page.getByText('Fire risk assessment (HMO)').count(), 0);
+      await page.goto(`${BASE}#/p/ex-hmo`);
+      await row().getByText('Managing agent arranges it').first().waitFor();
+      await row().locator('summary').click();
+      await row().locator('[data-na]').uncheck();
+      await row().locator('summary .st', { hasText: 'Overdue' }).waitFor();
+    });
+
     await check('calendar export produces an .ics with alarms', async () => {
       await page.goto(`${BASE}#/dates`);
       const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Add to calendar/ }).click()]);

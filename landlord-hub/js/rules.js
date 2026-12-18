@@ -338,6 +338,13 @@ export function propertyRequirements(p, data, today) {
     });
   }
 
+  // Items the landlord has marked as not required for this property (say, a fire risk assessment the freeholder
+  // already covers). They drop out of reminders, the attention list and the score, but stay visible.
+  const na = p.notRequired || {};
+  for (const it of items) {
+    if (!na[it.id] || it.status === 'info') continue;
+    Object.assign(it, { status: 'na', na: { reason: na[it.id].reason || '', at: na[it.id].at || '' }, due: null, note: undefined });
+  }
   return items;
 }
 
