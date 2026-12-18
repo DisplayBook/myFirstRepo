@@ -680,7 +680,7 @@ function wireDayScroll(days, today) {
   };
   if (daySpy) window.removeEventListener('scroll', daySpy);
   let ticking = false;
-  daySpy = () => { if (!ticking) { ticking = true; requestAnimationFrame(() => { ticking = false; spy(); }); } };
+  daySpy = () => { if (!ticking && !pageLocked()) { ticking = true; requestAnimationFrame(() => { ticking = false; spy(); }); } };
   window.addEventListener('scroll', daySpy, { passive: true });
   if (strip) {
     centerDayStrip(strip);
@@ -2435,11 +2435,30 @@ main.addEventListener('click', (e) => {
 
 // ---------- sheet (dialog) ----------
 
+// While a sheet is open the page behind it stays put (iPhone Safari otherwise
+// scrolls it when you drag on the sheet or the dimmed area).
+let lockedY = null;
+function lockPage() {
+  if (lockedY !== null) return;
+  lockedY = window.scrollY;
+  document.body.style.top = `-${lockedY}px`;
+  document.body.classList.add('page-locked');
+}
+function unlockPage() {
+  if (lockedY === null) return;
+  const y = lockedY;
+  document.body.classList.remove('page-locked');
+  document.body.style.top = '';
+  window.scrollTo(0, y);
+  lockedY = null;
+}
+const pageLocked = () => lockedY !== null;
+
 function openSheet(html, label) {
   sheetBody.className = '';
   sheetBody.innerHTML = html;
   sheet.setAttribute('aria-label', label);
-  if (!sheet.open) sheet.showModal();
+  if (!sheet.open) { lockPage(); sheet.showModal(); }
   sheetBody.scrollTop = 0;
 }
 function closeSheet() { if (sheet.open) sheet.close(); }
@@ -2447,6 +2466,7 @@ sheet.addEventListener('click', (e) => {
   if (e.target === sheet || e.target.closest('[data-close]')) closeSheet();
 });
 sheet.addEventListener('close', () => {
+  unlockPage();
   const wasChat = sheetBody.classList.contains('chat-mode');
   sheetBody.innerHTML = ''; S.onFiles = null; chatAbort?.abort(); chatAbort = null; chatVoiceOff();
   // The Plan tab's planning card shows how far the chat has got.
