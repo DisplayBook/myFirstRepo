@@ -584,6 +584,14 @@ body[data-view="map"] .fab { bottom: calc(var(--tabbar-h) + env(safe-area-inset-
 
 /* ---------- Today: all days, one after another ---------- */
 .today-head { position: sticky; top: var(--head-top, 0px); z-index: 15; background: var(--bg); margin: 0 -16px; padding: 6px 16px 0; border-bottom: 1px solid var(--line); }
+/* Wide screens: the strip is centred, and the line under it is as wide as the content. */
+@media (min-width: 600px) {
+  .today-head { border-bottom: 0; }
+  .today-head::after { content: ''; display: block; height: 1px; background: var(--line); }
+  .today-head .daystrip a:first-child { margin-left: auto; }
+  .today-head .daystrip a:last-child { margin-right: auto; }
+}
+.today-head + .countdown, .today-head ~ .countdown { margin-top: 14px; }
 .today-head .day-label { font-size: .85rem; font-weight: 600; color: var(--muted); margin: 2px 0 0; text-align: center; }
 .today-head .daystrip { padding-top: 8px; padding-bottom: 8px; }
 .day { padding: 4px 0 10px; }
@@ -670,6 +678,8 @@ details.safety[open] > summary { margin-bottom: 10px; }
 .countdown { background: linear-gradient(135deg, var(--accent, #1f6feb), #6a4cd8); color: #fff; border-radius: 16px; padding: 14px 16px 12px; text-align: center; margin-bottom: 12px; }
 .cd-label { margin: 0 0 8px; font-weight: 600; opacity: .95; }
 .cd-units { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cd-units.no-days { grid-template-columns: repeat(3, 1fr); }
+.cd-units.no-days .cd-unit:first-child { display: none; }
 .cd-unit { background: rgba(255, 255, 255, .16); border-radius: 12px; padding: 8px 2px 6px; display: grid; }
 .cd-unit b { font-size: 1.9rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .cd-unit small { font-size: .75rem; opacity: .9; text-transform: uppercase; letter-spacing: .04em; }
