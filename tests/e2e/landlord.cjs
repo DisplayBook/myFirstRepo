@@ -60,8 +60,9 @@ async function main() {
       await page.locator('details.req', { hasText: 'Gas safety check every 12 months' }).locator('.st-ok').waitFor();
     });
 
-    await check('add a mortgage with a deal end', async () => {
-      await page.locator('[data-act="add-mortgage"]').click();
+    await check('add a mortgage with a deal end; it shows at the top of the property and on its card', async () => {
+      await page.locator('.mstrip').getByText('No mortgage recorded').waitFor();
+      await page.locator('.mstrip [data-act="add-mortgage"]').click();
       const f = page.locator('#form-dialog');
       await f.locator('input[name="lender"]').fill('Test Bank');
       await f.locator('input[name="balance"]').fill('200000');
@@ -70,6 +71,10 @@ async function main() {
       await f.getByRole('button', { name: 'Save' }).click();
       await page.getByText(/Deal ends 30 Jun 2027/).waitFor();
       await page.getByText(/£667 a month \(estimated\)/).waitFor();
+      await page.locator('.mstrip .mline', { hasText: 'Test Bank' }).getByText(/deal ends 30 Jun 2027/).waitFor();
+      await page.goto(`${BASE}#/properties`);
+      await page.locator('.pcard .p-mort', { hasText: 'Test Bank' }).waitFor();
+      await page.goBack();
     });
 
     await check('add a landlord insurance policy; liability gap goes away', async () => {

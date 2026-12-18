@@ -281,6 +281,14 @@ function eventRow(e, t, { showProp = true } = {}) {
 }
 
 // ---------- properties ----------
+function mortSummary(p, t) {
+  const morts = data.mortgages.filter((m) => m.propertyId === p.id);
+  if (!morts.length) return '<span class="muted">🏦 No mortgage</span>';
+  const bal = morts.reduce((a, m) => a + num(m.balance), 0);
+  const next = morts.filter((m) => isDateKey(m.dealEnd)).sort((a, b) => a.dealEnd.localeCompare(b.dealEnd))[0];
+  const soon = next && daysBetween(t, next.dealEnd) <= 180 && !chosenDeal(next);
+  return `🏦 ${esc(morts.length === 1 ? morts[0].lender || 'Mortgage' : `${morts.length} mortgages`)} · ${fmtMoney(bal)}${morts.length === 1 ? ` at ${num(morts[0].rate)}%` : ''}${next ? ` · <span class="${soon ? 'warn' : ''}">deal ends ${esc(fmtDate(next.dealEnd, 'month'))}</span>` : ''}`;
+}
 function propertiesView(t) {
   const cards = data.properties.map((p) => {
     const reqs = propertyRequirements(p, data, t);
@@ -291,6 +299,7 @@ function propertiesView(t) {
       <span class="p-top"><b>${esc(p.name)}</b>${bad ? chip('overdue', `${bad} to fix`) : count('due') ? chip('due', `${count('due')} due soon`) : chip('ok', 'In order')}</span>
       <span class="muted small">${esc([p.address, p.postcode].filter(Boolean).join(', '))}</span>
       <span class="tags">${pTags(p)}</span>
+      <span class="p-mort small">${mortSummary(p, t)}</span>
       <span class="p-nums"><span>Rent <b>${fmtMoney(p.rent)}</b>/m</span><span>Net <b class="${cf.net < 0 ? 'neg' : ''}">${fmtMoney(cf.monthlyNet)}</b>/m</span><span>Paperwork <b>${complianceScore(reqs)}%</b></span></span>
     </a></li>`;
   }).join('');
@@ -314,7 +323,7 @@ function propertyView(p, t) {
   const pContacts = data.contacts.filter((c) => (c.propertyIds || []).includes(p.id))
     .concat(data.contacts.filter((c) => !(c.propertyIds || []).length && (c.trades || []).some((x) => ['agent', 'managing'].includes(x))));
   const spent = jobSpend(pJobs, t);
-  const nav = [['compliance', 'Compliance'], ['jobs', 'Maintenance'], ['tenancy', 'Tenancy'], ['contacts', 'Contacts'], ['mortgage', 'Mortgage'], ['insurance', 'Insurance'], ['money', 'Cash flow'], ['dates', 'Dates']];
+  const nav = [['compliance', 'Compliance'], ['jobs', 'Maintenance'], ['tenancy', 'Tenancy'], ['mortgage', 'Mortgage'], ['contacts', 'Contacts'], ['insurance', 'Insurance'], ['money', 'Cash flow'], ['dates', 'Dates']];
   const hmoLine = h.isHMO ? `${h.mandatory ? 'Needs a mandatory HMO licence' : h.additional ? 'HMO in an additional-licensing area' : 'HMO (no mandatory licence on these numbers; check for a council scheme)'} · ${num(p.occupants)} people, ${num(p.households)} households` : h.selective ? 'Single let in a selective-licensing area' : 'Single let';
 
   return `<header class="page-head"><a class="icon-btn" href="#/properties" aria-label="Back">‹</a><h1 class="grow">${esc(p.name)}</h1>
@@ -329,6 +338,7 @@ function propertyView(p, t) {
     ${stat('Rent', fmtMoney(p.rent), 'a month')}
     ${stat('Net', fmtMoney(cf.monthlyNet), 'a month, before tax', cf.net < 0 ? 'neg' : '')}
   </section>
+  ${mortgageStrip(p, morts, t)}
 
   <div class="cols wide-left">
   <div class="col">
@@ -358,14 +368,14 @@ function propertyView(p, t) {
     </dl>`}
   </section>
 
-  <section id="sec-contacts" class="card">
-    <div class="card-head"><h2>Contacts</h2><button type="button" class="link-btn" data-act="add-contact" data-pid="${p.id}">＋ Add</button></div>
-    ${pContacts.length ? `<ul class="plain">${pContacts.map((c) => `<li class="member"><span><b>${esc(c.name)}</b><small>${esc((c.trades || []).map((x) => TRADES[x]).join(', '))}${(c.propertyIds || []).length ? '' : ' · all properties'}</small></span>${c.phone ? `<a class="btn btn-sm" href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">📞 Call</a>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No contacts linked to this property.</p>'}
-  </section>
-
   <section id="sec-mortgage" class="card">
     <div class="card-head"><h2>Mortgage</h2><button type="button" class="link-btn" data-act="add-mortgage" data-pid="${p.id}">＋ Add</button></div>
     ${morts.length ? morts.map((m) => mortgageRow(m, t)).join('') : '<p class="muted">No mortgage recorded.</p>'}
+  </section>
+
+  <section id="sec-contacts" class="card">
+    <div class="card-head"><h2>Contacts</h2><button type="button" class="link-btn" data-act="add-contact" data-pid="${p.id}">＋ Add</button></div>
+    ${pContacts.length ? `<ul class="plain">${pContacts.map((c) => `<li class="member"><span><b>${esc(c.name)}</b><small>${esc((c.trades || []).map((x) => TRADES[x]).join(', '))}${(c.propertyIds || []).length ? '' : ' · all properties'}</small></span>${c.phone ? `<a class="btn btn-sm" href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">📞 Call</a>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No contacts linked to this property.</p>'}
   </section>
 
   <section id="sec-insurance" class="card">
@@ -393,6 +403,20 @@ function propertyView(p, t) {
   <button type="button" class="btn btn-danger btn-block" data-act="delete-property" data-pid="${p.id}">Delete this property</button>`;
 }
 const kv = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '');
+
+/** One line per mortgage near the top of a property page, so the finance is visible without scrolling. */
+function mortgageStrip(p, morts, t) {
+  if (!morts.length) {
+    return `<section class="mstrip"><span class="mline"><span aria-hidden="true">🏦</span><span><b>No mortgage recorded</b><small>Add it to track the deal end, equity and cash flow</small></span></span>
+      <button type="button" class="btn btn-sm" data-act="add-mortgage" data-pid="${p.id}">＋ Add mortgage</button></section>`;
+  }
+  return `<section class="mstrip">${morts.map((m) => {
+    const soon = isDateKey(m.dealEnd) && daysBetween(t, m.dealEnd) <= 180;
+    const o = chosenDeal(m);
+    return `<a class="mline" href="#/p/${p.id}/mortgage"><span aria-hidden="true">🏦</span><span><b>${esc(m.lender || 'Mortgage')}${m.product ? ` <small>${esc(m.product)}</small>` : ''}</b>
+      <small>${fmtMoney(m.balance)} at ${num(m.rate)}% · ${fmtMoney(mortgagePayment(m, t))} a month${m.dealEnd ? ` · <span class="${soon && !o ? 'warn' : ''}">deal ends ${esc(fmtDate(m.dealEnd))} (${esc(relDays(m.dealEnd, t))})</span>` : ''}${o ? ` · next: ${num(o.rate)}%` : ''}</small></span><span aria-hidden="true">›</span></a>`;
+  }).join('')}</section>`;
+}
 
 function mortgageRow(m, t) {
   const pay = mortgagePayment(m, t);
