@@ -3734,8 +3734,18 @@ setInterval(() => {
   lastMinute = m;
   render({ fromData: true });
 }, 10000);
+// Coming back to the app after a while (or the next day), Today goes to today:
+// the day you were reading is saved in the address, and iPhone keeps it.
+const AWAY_MS = 30 * 60 * 1000;
+let away = null;
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && S.trip && (parseRoute().name || 'today') === 'today' && !sheet.open) { lastMinute = localDateTime(); render({ fromData: true }); }
+  if (document.visibilityState === 'hidden') { away = { at: Date.now(), date: localDate(), hash: location.hash }; return; }
+  const onToday = S.trip && (parseRoute().name || 'today') === 'today' && !sheet.open;
+  const longAway = away && (Date.now() - away.at >= AWAY_MS || localDate() !== away.date);
+  // Not if something (a reminder) opened a different day meanwhile.
+  if (onToday && longAway && location.hash === away.hash && parseRoute().arg) { away = null; lastMinute = localDateTime(); go('#/today'); return; }
+  away = null;
+  if (onToday) { lastMinute = localDateTime(); render({ fromData: true }); }
 });
 
 for (const ev of ['online', 'offline']) {
@@ -3758,6 +3768,8 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:' && !navigator.
       if (reloaded) return;
       if (document.visibilityState === 'hidden' || (!sheet.open && Date.now() - lastTouch > 5000)) {
         reloaded = true;
+        // In the background: open the new version on today, not the day last read.
+        if (document.visibilityState === 'hidden' && /^#\/today\/\d{4}-\d{2}-\d{2}$/.test(location.hash)) history.replaceState(null, '', `${location.pathname}${location.search}#/today`);
         location.reload();
         return;
       }
