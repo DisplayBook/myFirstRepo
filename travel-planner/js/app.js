@@ -549,7 +549,7 @@ function countdownHtml({ at, item }) {
   const what = item ? `${t?.icon || '📌'} ${esc(itemTitle(item))} · ${esc(fmtDate(datePart(at)))}, ${esc(timePart(at))}` : `${esc(fmtDate(datePart(at)))}`;
   return `<section class="countdown" data-countdown="${esc(at)}" role="timer" aria-live="off">
     <p class="cd-label">${esc(S.meta.name || 'Your trip')} starts in</p>
-    <div class="cd-units">${CD_UNITS.map(([u, one, many]) => `<span class="cd-unit"><b data-u="${u}">${cdValue(u, parts[u])}</b><small data-l="${u}">${parts[u] === 1 ? one : many}</small></span>`).join('')}</div>
+    <div class="cd-units${parts.d === 0 ? ' no-days' : ''}">${CD_UNITS.map(([u, one, many]) => `<span class="cd-unit"><b data-u="${u}">${cdValue(u, parts[u])}</b><small data-l="${u}">${parts[u] === 1 ? one : many}</small></span>`).join('')}</div>
     <p class="cd-sub small">${what}</p>
   </section>`;
 }
@@ -560,6 +560,7 @@ function tickCountdown() {
   const left = new Date(box.dataset.countdown).getTime() - Date.now();
   if (left <= 0) { render({ fromData: true }); return; }
   const parts = splitDuration(left);
+  $('.cd-units', box).classList.toggle('no-days', parts.d === 0);
   for (const [u, one, many] of CD_UNITS) {
     const b = $(`[data-u="${u}"]`, box);
     const v = cdValue(u, parts[u]);
