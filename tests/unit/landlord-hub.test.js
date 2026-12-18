@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf } from '../../landlord-hub/js/logic.js';
+import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
 import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry, companyDeadlines } from '../../landlord-hub/js/rules.js';
 import { buildEvents, attention, toICS } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
@@ -229,4 +229,59 @@ test('example data has a company and tenants and no Right to Rent gaps', () => {
   assert.equal(tenantsOf(d, 'ex-hmo', T).length, 6);
   for (const p of d.properties) assert.notEqual(req(p, d, 'right-to-rent')?.status, 'missing');
   assert.equal(parseBackup(JSON.stringify(d)).tenants.length, d.tenants.length);
+});
+
+test('remortgage: deal costs include fees and rank deals fairly', () => {
+  const m = { id: 'm1', propertyId: 'p1', lender: 'Old Bank', type: 'io', balance: 150000, rate: 2.89, dealEnd: '2027-05-18', svr: 7.99 };
+  const feeDeal = { id: 'a', lender: 'Old Bank', rate: 4.79, fee: 1999, feeAdded: true, years: '5' };
+  const noFee = { id: 'b', lender: 'New Bank', rate: 5.19, other: 500, years: '2' };
+  const a = dealCost(m, feeDeal, T);
+  assert.equal(a.start, '2027-05-18');
+  assert.equal(a.months, 60);
+  assert.equal(a.end, '2032-05-18');
+  assert.equal(Math.round(a.payment), Math.round(151999 * 0.0479 / 12)); // fee added: interest on it too
+  assert.equal(a.upfront, 0);
+  assert.equal(Math.round(a.perYear), Math.round(151999 * 0.0479 + 1999 / 5));
+  const b = dealCost(m, noFee, T);
+  assert.equal(b.upfront, 500);
+  m.reOptions = [noFee, feeDeal];
+  const cmp = compareDeals(m, T, { refinanceRate: 5.5 });
+  assert.equal(cmp.cheapest, 'a');
+  assert.equal(Math.round(cmp.revert.payment), Math.round(150000 * 0.0799 / 12));
+  // repayment: interest falls as the balance is paid down
+  assert.ok(interestOver(100000, 5, 24, 'repayment', 240) < 100000 * 0.05 * 2);
+  // nothing chosen: the revert rate; chosen: the new deal
+  assert.equal(Math.round(nextPayment(m, T, { refinanceRate: 5.5 })), Math.round(150000 * 0.0799 / 12));
+  m.reChosen = 'b';
+  assert.equal(Math.round(nextPayment(m, T, { refinanceRate: 5.5 })), Math.round(150000 * 0.0519 / 12));
+});
+
+test('remortgage: cash flow, reminders and switching to the new deal', () => {
+  const p = P({ rent: 1200, value: 250000 });
+  const m = { id: 'm1', propertyId: 'p1', lender: 'Old Bank', type: 'io', balance: 150000, rate: 2.89, dealEnd: '2027-02-18', product: '2-year fixed',
+    reOptions: [{ id: 'a', lender: 'New Bank', rate: 4.5, fee: 999, years: '5' }], reChosen: 'a', reStatus: 'offer', reOfferExpires: '2027-03-01', reCompletion: '2027-02-18' };
+  const d = base({ properties: [p], mortgages: [m] });
+  const fc = forecast(d, T, 6);
+  const feb = fc.find((x) => x.month === '2027-02');
+  assert.ok(feb.events.some((e) => /remortgage fees/.test(e)));
+  const mar = fc.find((x) => x.month === '2027-03');
+  const jan = fc.find((x) => x.month === '2027-01');
+  assert.ok(mar.out - jan.out > 150000 * (0.045 - 0.0289) / 12 - 1);
+  const ev = buildEvents(d, T);
+  assert.ok(ev.some((e) => e.uid === 'remo-offer-m1' && e.mortgageId === 'm1'));
+  assert.ok(ev.some((e) => e.uid === 'remo-start-m1'));
+  assert.ok(!attention(d, T).some((a) => a.mortgageId === 'm1')); // arranged
+  // not arranged and ending within 3 months → needs attention
+  const d2 = base({ properties: [p], mortgages: [{ ...m, reOptions: [], reChosen: '', reStatus: '' }] });
+  assert.ok(attention(d2, T).some((a) => a.mortgageId === 'm1' && a.status === 'missing'));
+  // switch over
+  assert.equal(completeRemortgage(m, '2027-02-18'), true);
+  assert.equal(m.lender, 'New Bank');
+  assert.equal(m.rate, 4.5);
+  assert.equal(m.dealEnd, '2032-02-18');
+  assert.equal(m.balance, 150000);
+  assert.equal(m.history.length, 1);
+  assert.equal(m.history[0].lender, 'Old Bank');
+  assert.equal(m.reOptions, undefined);
+  assert.equal(completeRemortgage(m, T), false);
 });

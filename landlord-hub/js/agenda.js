@@ -1,6 +1,6 @@
 // Landlord Hub: every date that matters, from certificates, licences, mortgages, insurance, tenancies,
 // leases, tax and your own reminders, plus the calendar (.ics) export.
-import { isDateKey, addMonths, addDays, dueStatus, nextYearly, num } from './logic.js';
+import { isDateKey, addMonths, addDays, daysBetween, dueStatus, nextYearly, num, chosenDeal } from './logic.js';
 import { propertyRequirements, landlordRequirements, recordLabel, mtdStatus, companyDeadlines } from './rules.js';
 
 const pname = (data, id) => data.properties.find((p) => p.id === id)?.name || '';
@@ -32,7 +32,10 @@ export function buildEvents(data, today, horizonMonths = 24) {
 
   for (const m of data.mortgages) {
     const name = `${m.lender || 'Mortgage'}`;
-    if (isDateKey(m.dealEnd)) push({ uid: `deal-${m.id}`, date: m.dealEnd, propertyId: m.propertyId, kind: 'mortgage', title: `${name}: fixed/deal rate ends`, detail: 'Start comparing a product transfer or remortgage about 6 months before, so you don\'t roll onto the lender\'s standard variable rate.', lead: [180, 90, 30] });
+    const chosen = chosenDeal(m);
+    if (isDateKey(m.dealEnd)) push({ uid: `deal-${m.id}`, date: m.dealEnd, propertyId: m.propertyId, kind: 'mortgage', mortgageId: m.id, title: `${name}: fixed/deal rate ends`, detail: chosen ? `New deal arranged: ${chosen.lender || name} at ${num(chosen.rate)}%.` : 'Start comparing a product transfer or remortgage about 6 months before, so you don\'t roll onto the lender\'s standard variable rate.', lead: [180, 90, 30] });
+    if (isDateKey(m.reOfferExpires)) push({ uid: `remo-offer-${m.id}`, date: m.reOfferExpires, propertyId: m.propertyId, kind: 'mortgage', mortgageId: m.id, title: `${name}: mortgage offer expires`, detail: 'Complete before the offer runs out, or ask the lender to extend it.', lead: [30, 7] });
+    if (isDateKey(m.reCompletion)) push({ uid: `remo-start-${m.id}`, date: m.reCompletion, propertyId: m.propertyId, kind: 'mortgage', mortgageId: m.id, title: `${chosen?.lender || name}: new mortgage deal starts`, detail: 'Once it has gone through, mark the new deal as started so the rate, payment and deal end update.', lead: [7] });
     if (isDateKey(m.ercEnd) && m.ercEnd !== m.dealEnd) push({ uid: `erc-${m.id}`, date: m.ercEnd, propertyId: m.propertyId, kind: 'mortgage', title: `${name}: early repayment charges end` });
     if (isDateKey(m.termEnd)) push({ uid: `term-${m.id}`, date: m.termEnd, propertyId: m.propertyId, kind: 'mortgage', title: `${name}: mortgage term ends`, detail: m.type === 'repayment' ? 'The mortgage should be paid off by now.' : 'Interest-only: the full balance is due. Plan how you\'ll repay (sale, refinance or savings).', lead: [730, 365, 90] });
   }
@@ -127,6 +130,16 @@ export function attention(data, today) {
     const where = data.properties.find((p) => p.id === j.propertyId)?.name || '';
     if (j.priority === 'urgent' && j.status === 'reported') out.push({ id: `job-${j.id}`, jobId: j.id, propertyId: j.propertyId, where, status: 'overdue', level: 'law', title: `Urgent repair not booked: ${j.title}`, summary: 'Urgent repairs (no heating or hot water, leaks, electrical danger, security) should be fixed quickly: landlords must keep the structure, heating, water, gas and electrics in repair.' });
     else if (isDateKey(j.booked) && j.booked < today) out.push({ id: `job-${j.id}`, jobId: j.id, propertyId: j.propertyId, where, status: 'missing', level: 'advised', title: `Was this done? ${j.title}`, summary: `Booked for ${j.booked}. Update the job when it's finished.` });
+  }
+  // Mortgage deals ending soon with nothing arranged.
+  for (const m of data.mortgages || []) {
+    if (!isDateKey(m.dealEnd)) continue;
+    const days = daysBetween(today, m.dealEnd);
+    const where = data.properties.find((p) => p.id === m.propertyId)?.name || '';
+    const arranged = chosenDeal(m) && (m.reStatus === 'applied' || m.reStatus === 'offer');
+    if (days < 0 && days >= -365 && chosenDeal(m)) out.push({ id: `remo-${m.id}`, mortgageId: m.id, propertyId: m.propertyId, where, status: 'missing', level: 'advised', title: `Has the new mortgage deal started? ${m.lender || ''}`.trim(), summary: `The deal ended ${m.dealEnd}. Mark the new deal as started so the rate and payments update.` });
+    else if (days < 0 && days >= -365) out.push({ id: `remo-${m.id}`, mortgageId: m.id, propertyId: m.propertyId, where, status: 'overdue', level: 'advised', title: `Mortgage deal has ended: ${m.lender || 'mortgage'}`, summary: 'You may be paying the lender\'s revert rate. Arrange a new deal, or update the mortgage if you already have.' });
+    else if (days >= 0 && days <= 90 && !arranged) out.push({ id: `remo-${m.id}`, mortgageId: m.id, propertyId: m.propertyId, where, status: 'missing', level: 'advised', title: `Remortgage not arranged: ${m.lender || 'mortgage'}`, due: m.dealEnd, summary: 'The deal ends within 3 months. A product transfer can usually be booked 3 to 6 months ahead; a remortgage takes 4 to 8 weeks.' });
   }
   const rank = { overdue: 0, missing: 1 };
   return out.sort((a, b) => rank[a.status] - rank[b.status] || (a.level === 'law' ? -1 : 1));
