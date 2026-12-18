@@ -980,6 +980,25 @@ async function main() {
     });
 
     await check('tapping a tile shows the booking read only; Edit changes it and comes back to the details', async () => {
+      // The page behind an open sheet doesn't scroll, and is where it was after closing.
+      await page.goto(`${BASE}#/today/2026-12-03`);
+      await page.locator('#day-2026-12-03').waitFor();
+      await page.waitForTimeout(300);
+      const tile3 = page.locator('#day-2026-12-03 .ev').first();
+      const y0 = await page.evaluate(() => window.scrollY);
+      assert.ok(y0 > 100, `scrolled down to day 3 (${y0})`);
+      const top0 = await tile3.evaluate((el) => el.getBoundingClientRect().top);
+      await tile3.locator('.ev-btn').click();
+      await page.locator('.item-view').waitFor();
+      await page.mouse.move(200, 120); // over the dimmed page
+      await page.mouse.wheel(0, 900);
+      await page.waitForTimeout(300);
+      assert.equal(await tile3.evaluate((el) => el.getBoundingClientRect().top), top0, 'the page behind stays put');
+      await page.locator('#sheet').getByRole('button', { name: 'Close' }).first().click();
+      await page.waitForTimeout(200);
+      assert.equal(await page.evaluate(() => window.scrollY), y0, 'back where it was');
+      assert.equal(await page.locator('.daystrip a.sel').getAttribute('data-day'), '2026-12-03', 'still on day 3');
+
       await page.goto(`${BASE}#/today/2026-12-01`);
       await page.locator('.ev', { hasText: 'Check in · Hotel Penn' }).locator('.ev-btn').click();
       const v = page.locator('.item-view');

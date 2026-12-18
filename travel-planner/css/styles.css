@@ -728,3 +728,7 @@ body.locked main, body.locked .topbar, body.locked .tabbar, body.locked #fab { v
 .view-notes { white-space: pre-wrap; }
 .view-h { margin: 16px 0 6px; font-size: 1rem; }
 @media (max-width: 360px) { .view-row { grid-template-columns: 1fr; gap: 2px; } }
+
+/* The page behind an open sheet doesn't scroll (see lockPage). */
+body.page-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: hidden; }
+.sheet { overscroll-behavior: contain; }
