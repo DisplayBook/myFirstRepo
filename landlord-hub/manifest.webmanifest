@@ -1,0 +1,18 @@
+{
+  "name": "Landlord Hub: rental property records and reminders",
+  "short_name": "Landlord Hub",
+  "description": "Certificates, licences, HMO rules, mortgages, insurance, key dates with reminders, and cash flow for your rental properties. Data stays on your device.",
+  "id": "./",
+  "start_url": "./#/home",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f6f2",
+  "theme_color": "#1f6f50",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

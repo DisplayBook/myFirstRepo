@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Security rules for the Trip Planner and Family Finance (one Firebase project). Paste into Firebase console → Firestore → Rules.
+// Security rules for the Trip Planner, Family Finance and Landlord Hub (one Firebase project). Paste into Firebase console → Firestore → Rules.
 //
 // Access model
 // - A trip id is a long random code. The VIEW link contains only the trip id:
@@ -169,6 +169,63 @@ service cloud.firestore {
           && recId.size() <= 40
           && request.resource.data.size() < 60
           && request.resource.data.kind in ['account', 'pension', 'liability', 'policy', 'property', 'bucket'];
+      }
+    }
+  
+
+    // ---------- Landlord Hub (landlord-hub/) ----------
+    // A rental portfolio is private: only member devices can read or write.
+    // - The device that shares a portfolio is its owner and first member.
+    // - The invite link holds a secret code (portfolios/{pid}/invites/{code},
+    //   readable only by members). A device that knows a valid code can add
+    //   itself as a member. A new code cancels the old link.
+    // - Nobody can list portfolios.
+    function isPortfolioMember(pid) {
+      return signedIn() && exists(/databases/$(database)/documents/portfolios/$(pid)/members/$(request.auth.uid));
+    }
+
+    match /portfolios/{pid} {
+      allow get: if isPortfolioMember(pid);
+      allow list: if false;
+      allow create: if signedIn() && validHouseId(pid)
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.keys().hasOnly(['owner', 'settings', 'done', 'at'])
+        && existsAfter(/databases/$(database)/documents/portfolios/$(pid)/members/$(request.auth.uid));
+      allow update: if isPortfolioMember(pid)
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.keys().hasOnly(['owner', 'settings', 'done', 'at']);
+      allow delete: if false;
+
+      match /members/{uid} {
+        allow get: if signedIn() && (request.auth.uid == uid || isPortfolioMember(pid));
+        allow list: if isPortfolioMember(pid);
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['at', 'code', 'name'])
+          && (getAfter(/databases/$(database)/documents/portfolios/$(pid)).data.owner == uid
+              || ('code' in request.resource.data
+                  && request.resource.data.code is string
+                  && request.resource.data.code.size() >= 20
+                  && exists(/databases/$(database)/documents/portfolios/$(pid)/invites/$(request.resource.data.code))));
+        allow update: if false;
+        allow delete: if isPortfolioMember(pid);
+      }
+
+      match /invites/{code} {
+        allow read: if isPortfolioMember(pid);
+        allow create: if signedIn()
+          && existsAfter(/databases/$(database)/documents/portfolios/$(pid)/members/$(request.auth.uid))
+          && code.size() >= 20 && request.resource.data.keys().hasOnly(['at']);
+        allow update: if false;
+        allow delete: if isPortfolioMember(pid);
+      }
+
+      // One document per property, mortgage, policy, certificate, date, running cost, contact, maintenance job, tenant or company.
+      match /items/{itemId} {
+        allow read, delete: if isPortfolioMember(pid);
+        allow create, update: if isPortfolioMember(pid)
+          && itemId.size() <= 40
+          && request.resource.data.size() < 80
+          && request.resource.data._k in ['property', 'mortgage', 'insurance', 'record', 'date', 'cost', 'contact', 'job', 'tenant', 'company'];
       }
     }
   }

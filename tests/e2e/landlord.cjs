@@ -1,0 +1,223 @@
+/**
+ * End-to-end check of Landlord Hub in headless Chromium at phone size.
+ *
+ *   node tests/e2e/landlord.cjs            # run checks
+ *   SHOTS=dir node tests/e2e/landlord.cjs  # also save screenshots into dir
+ */
+const { chromium, devices } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const assert = require('assert/strict');
+
+const PORT = 8767;
+const BASE = `http://localhost:${PORT}/landlord-hub/`;
+const SHOTS = process.env.SHOTS;
+
+async function main() {
+  const server = spawn(process.execPath, [path.join(__dirname, '../../scripts/serve.mjs'), String(PORT)], { stdio: 'ignore' });
+  await new Promise((r) => setTimeout(r, 600));
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('dialog', (d) => d.accept());
+  const shot = async (name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); };
+  const results = [];
+  const check = async (name, fn) => {
+    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n')[0]]); }
+  };
+
+  try {
+    await page.goto(BASE);
+    await check('first run offers to add a property', async () => {
+      await page.getByText('Add your first property').waitFor();
+      await shot('01-welcome');
+    });
+
+    await check('add an HMO property and see the licence requirement', async () => {
+      await page.getByText('Add your first property').click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="name"]').fill('5 Test Lane');
+      await f.locator('select[name="letting"]').selectOption('hmo');
+      await f.locator('input[name="occupants"]').fill('5');
+      await f.locator('input[name="households"]').fill('5');
+      await f.locator('input[name="rent"]').fill('2500');
+      await f.locator('input[name="value"]').fill('300000');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.waitForURL(/#\/p\//);
+      await page.getByText('HMO licence', { exact: true }).waitFor();
+      await page.getByText('Fire risk assessment (HMO)').waitFor();
+      assert.ok(await page.getByText('Right to Rent checks for every adult').isVisible());
+    });
+
+    await check('record a gas certificate and it becomes OK', async () => {
+      const row = page.locator('details.req', { hasText: 'Gas safety check every 12 months' });
+      await row.locator('summary').click();
+      await row.getByRole('button', { name: 'Add record' }).click();
+      await page.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await page.locator('details.req', { hasText: 'Gas safety check every 12 months' }).locator('.st-ok').waitFor();
+    });
+
+    await check('add a mortgage with a deal end', async () => {
+      await page.locator('[data-act="add-mortgage"]').click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="lender"]').fill('Test Bank');
+      await f.locator('input[name="balance"]').fill('200000');
+      await f.locator('input[name="rate"]').fill('4');
+      await f.locator('input[name="dealEnd"]').fill('2027-06-30');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.getByText(/Deal ends 30 Jun 2027/).waitFor();
+      await page.getByText(/£667 a month \(estimated\)/).waitFor();
+    });
+
+    await check('add a landlord insurance policy; liability gap goes away', async () => {
+      await page.locator('[data-act="add-insurance"]').first().click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="provider"]').fill('Test Insurer');
+      await f.locator('input[name="premium"]').fill('900');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sec-insurance').getByText('Test Insurer').waitFor();
+      assert.equal(await page.locator('#sec-insurance .gap-bad', { hasText: 'liability' }).count(), 0);
+      await shot('02-property');
+    });
+
+    await check('erase and load the example portfolio', async () => {
+      await page.goto(`${BASE}#/settings`);
+      await page.getByRole('button', { name: 'Erase everything' }).click();
+      await page.goto(`${BASE}#/home`);
+      await page.getByText('Try it with example properties').click();
+      await page.getByText('Needs attention').waitFor();
+      await page.getByText('Fire risk assessment (HMO)').first().waitFor();
+      await shot('03-home');
+    });
+
+    for (const [hash, text, name] of [
+      ['#/properties', '27 Victoria Road (HMO)', '04-properties'],
+      ['#/p/ex-hmo', 'HMO licence', '05-hmo'],
+      ['#/dates', 'Add to calendar (.ics)', '06-dates'],
+      ['#/insurance', 'Who\'s covered for what', '07-insurance'],
+      ['#/money', 'Next 12 months', '08-money'],
+      ['#/rules', 'Is it an HMO?', '09-rules'],
+      ['#/settings', 'Download backup (JSON)', '10-settings'],
+      ['#/jobs', 'Shower leaking into kitchen ceiling', '11-jobs'],
+      ['#/contacts', 'A1 Gas Services', '12-contacts'],
+      ['#/more', 'Contacts', '13-more'],
+      ['#/tenants', 'Room 5 · Max Room-Five', '14-tenants'],
+      ['#/company', 'Annual accounts to Companies House', '15-company'],
+    ]) {
+      await check(`${hash} renders`, async () => {
+        await page.goto(`${BASE}${hash}`);
+        await page.getByText(text, { exact: false }).first().waitFor();
+        await shot(name);
+      });
+    }
+
+    await check('move a job along: reported → booked, and it shows in Booked', async () => {
+      await page.goto(`${BASE}#/jobs`);
+      const job = page.locator('li.job', { hasText: 'Back gate' });
+      await job.getByRole('button', { name: 'Mark booked' }).click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="status"]').inputValue(), 'booked');
+      await f.locator('input[name="booked"]').fill('2027-01-05');
+      await f.locator('select[name="contactId"]').selectOption('ex-k7');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('.jobcol', { hasText: 'Booked' }).locator('li.job', { hasText: 'Back gate' }).getByText(/Dave the handyman/).waitFor();
+      await page.goto(`${BASE}#/dates`);
+      await page.getByText(/Back gate won't latch \(Dave the handyman\)/).waitFor();
+    });
+
+    await check('report a job from a property page', async () => {
+      await page.goto(`${BASE}#/p/ex-flat`);
+      await page.locator('#sec-jobs [data-act="add-job"]').click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="propertyId"]').inputValue(), 'ex-flat');
+      await f.locator('input[name="title"]').fill('Dripping tap');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sec-jobs').getByText('Dripping tap').waitFor();
+    });
+
+    await check('add a contact, find it by trade search, and pick them on a certificate', async () => {
+      await page.goto(`${BASE}#/contacts`);
+      await page.locator('[data-act="add-contact"]').first().click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="name"]').fill('Pat Plumbing');
+      await f.locator('input[name="trades"][value="plumber"]').check();
+      await f.locator('input[name="phone"]').fill('07700 900123');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('[data-contactq]').fill('plumb');
+      await page.getByText('Pat Plumbing').waitFor();
+      assert.equal(await page.getByText('Bright Sparks Electrical').count(), 0);
+      await page.locator('[data-contactq]').fill('');
+      await page.goto(`${BASE}#/p/ex-hmo`);
+      const row = page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Gas safety check every 12 months' }) });
+      await row.locator('summary').click();
+      await row.getByText('Last done by').waitFor();
+      await row.getByRole('button', { name: 'Record renewal' }).click();
+      const first = await page.locator('#form-dialog select[name="contactId"] option').nth(1).textContent();
+      assert.match(first, /A1 Gas Services/);
+      await page.locator('#form-dialog [data-close]').click();
+    });
+
+    await check('add a tenant from the tenancy card; Right to Rent asks for their check', async () => {
+      await page.goto(`${BASE}#/p/ex-oak/tenancy`);
+      await page.locator('#sec-tenancy [data-act="add-tenant"]').click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="propertyId"]').inputValue(), 'ex-oak');
+      await f.locator('input[name="name"]').fill('Casey Lodger');
+      await f.locator('input[name="phone"]').fill('07700 900999');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sec-tenancy').getByText('Casey Lodger').waitFor();
+      const row = page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Right to Rent checks for every adult' }) });
+      await row.getByText('Not recorded for Casey Lodger').first().waitFor({ state: 'attached' });
+      await page.locator('#sec-tenancy [data-act="edit-tenant"]', { hasText: 'Casey Lodger' }).click();
+      await f.locator('input[name="r2rChecked"]').fill('2026-12-01');
+      await f.getByRole('button', { name: 'Save' }).click();
+      assert.equal(await page.getByText('Not recorded for Casey Lodger').count(), 0);
+      await page.goto(`${BASE}#/tenants`);
+      await page.locator('[data-tenantq]').fill('casey');
+      await page.getByText('Casey Lodger').waitFor();
+      assert.equal(await page.getByText('Jo Example').count(), 0);
+      await page.locator('[data-tenantq]').fill('');
+    });
+
+    await check('company: tick off the accounts and add a dividend activity', async () => {
+      await page.goto(`${BASE}#/company`);
+      const row = page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Annual accounts to Companies House' }) });
+      await row.locator('summary').click();
+      const before = await row.locator('summary').textContent();
+      await row.getByRole('button', { name: /Mark as filed/ }).click();
+      const after = await page.locator('details.req').filter({ has: page.locator('summary', { hasText: 'Annual accounts to Companies House' }) }).locator('summary').textContent();
+      assert.notEqual(before, after);
+      await page.locator('[data-act="add-date"][data-company]').click();
+      const f = page.locator('#form-dialog');
+      assert.equal(await f.locator('select[name="companyId"]').inputValue(), 'ex-co');
+      await f.locator('input[name="title"]').fill('Final dividend');
+      await f.locator('input[name="date"]').fill('2027-04-20');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.getByText('Final dividend').waitFor();
+      await page.goto(`${BASE}#/dates`);
+      await page.getByText('Final dividend').first().waitFor();
+    });
+
+    await check('calendar export produces an .ics with alarms', async () => {
+      await page.goto(`${BASE}#/dates`);
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Add to calendar/ }).click()]);
+      const fs = require('fs');
+      const text = fs.readFileSync(await dl.path(), 'utf8');
+      assert.match(text, /BEGIN:VCALENDAR/);
+      assert.match(text, /BEGIN:VALARM/);
+      assert.match(text, /HMO licence expires/);
+      assert.match(text, /Corporation Tax payment/);
+    });
+
+    await check('no console errors', async () => assert.deepEqual(errors, []));
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+  for (const r of results) console.log(r.join('  '));
+  if (results.some((r) => r[0] === 'FAIL')) process.exit(1);
+}
+main().catch((e) => { console.error(e); process.exit(1); });
