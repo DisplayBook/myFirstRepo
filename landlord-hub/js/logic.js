@@ -1,0 +1,274 @@
+// Landlord Hub: pure helpers (dates, money, cash flow, backup). No DOM here, so it can be unit-tested in Node.
+
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+// ---------- dates (stored as 'YYYY-MM-DD' strings, local calendar days) ----------
+const pad = (n) => String(n).padStart(2, '0');
+export const isDateKey = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+export function dateKey(d = new Date()) {
+  const x = d instanceof Date ? d : new Date(d);
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+}
+const toUTC = (key) => { const [y, m, d] = key.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+export function addDays(key, n) {
+  const d = new Date(toUTC(key) + n * 86400000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+/** Adds calendar months; the 31st becomes the last day of a shorter month. */
+export function addMonths(key, n) {
+  const [y, m, d] = key.split('-').map(Number);
+  const total = (y * 12 + (m - 1)) + n;
+  const ny = Math.floor(total / 12), nm = total % 12;
+  const last = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return `${ny}-${pad(nm + 1)}-${pad(Math.min(d, last))}`;
+}
+export const daysBetween = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 86400000);
+export function monthsBetween(a, b) {
+  const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number);
+  return (by - ay) * 12 + (bm - am);
+}
+export function fmtDate(key, style = 'medium') {
+  if (!isDateKey(key)) return '';
+  const d = new Date(`${key}T12:00`);
+  if (style === 'short') return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  if (style === 'month') return d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+/** "in 12 days", "today", "3 days ago", "in 4 months". */
+export function relDays(key, today) {
+  const n = daysBetween(today, key);
+  if (n === 0) return 'today';
+  if (n === 1) return 'tomorrow';
+  if (n === -1) return 'yesterday';
+  const abs = Math.abs(n);
+  const unit = abs >= 60 ? `${Math.round(abs / 30.44)} months` : abs >= 14 ? `${Math.round(abs / 7)} weeks` : `${abs} days`;
+  return n > 0 ? `in ${unit}` : `${unit} ago`;
+}
+/** 'overdue' | 'due' (within warnDays) | 'ok'. */
+export function dueStatus(dueKey, today, warnDays = 60) {
+  if (!isDateKey(dueKey)) return 'missing';
+  const n = daysBetween(today, dueKey);
+  if (n < 0) return 'overdue';
+  if (n <= warnDays) return 'due';
+  return 'ok';
+}
+/** Next occurrence on/after `today` of a yearly date (e.g. a renewal that repeats). */
+export function nextYearly(key, today) {
+  if (!isDateKey(key)) return null;
+  let k = key;
+  let guard = 0;
+  while (k < today && guard++ < 200) k = addMonths(k, 12);
+  return k;
+}
+
+// ---------- money ----------
+export const num = (v) => { const n = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(/[£,\s]/g, '')); return Number.isFinite(n) ? n : 0; };
+export function fmtMoney(n, dp = 0) {
+  const v = num(n);
+  const s = Math.abs(v).toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+  return `${v < 0 ? '−' : ''}£${s}`;
+}
+export const fmtPct = (x, dp = 1) => `${(num(x) * 100).toFixed(dp)}%`;
+const PER_YEAR = { week: 52, month: 12, quarter: 4, year: 1, once: 0 };
+export const annualise = (amount, freq = 'year') => num(amount) * (PER_YEAR[freq] ?? 1);
+
+/** Monthly mortgage payment: the figure entered, else worked out from balance, rate and type. */
+export function mortgagePayment(m, today, rateOverride) {
+  const rate = (rateOverride ?? num(m.rate)) / 100;
+  if (rateOverride == null && num(m.payment) > 0) return num(m.payment);
+  const bal = num(m.balance);
+  if (!bal) return 0;
+  if (m.type !== 'repayment') return (bal * rate) / 12;
+  const n = isDateKey(m.termEnd) ? Math.max(1, monthsBetween(today, m.termEnd)) : 300;
+  const r = rate / 12;
+  return r ? (bal * r) / (1 - (1 + r) ** -n) : bal / n;
+}
+
+// ---------- data ----------
+export const NATIONS = { england: 'England', wales: 'Wales', scotland: 'Scotland', ni: 'Northern Ireland' };
+export const OWNERSHIP = { me: 'Me', partner: 'Partner', joint: 'Joint', company: 'Company' };
+
+export function defaultData() {
+  return {
+    version: 1,
+    settings: {
+      people: [{ name: 'You', otherIncome: 0 }, { name: 'Partner', otherIncome: 0 }],
+      defaultNation: 'england',
+      warnDays: 60,
+      leadDays: [90, 30, 7],
+      voidPct: 4,
+      maintPct: 8,
+      refinanceRate: 5.5,
+      stressRate: 5.5,
+      notify: false,
+      notified: {},
+      lastBackup: null,
+      onboarded: false,
+    },
+    properties: [],
+    mortgages: [],
+    insurances: [],
+    records: [],   // certificates, licences, checks (gas, EICR, EPC, HMO licence…)
+    dates: [],     // your own key dates and reminders
+    costs: [],     // running costs (service charge, ground rent, bills…)
+    done: {},      // one-off portfolio checks ticked off: { ruleId: 'YYYY-MM-DD' }
+  };
+}
+
+const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs'];
+export function parseBackup(text) {
+  const raw = typeof text === 'string' ? JSON.parse(text) : text;
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.properties)) throw new Error('This file is not a Landlord Hub backup.');
+  const base = defaultData();
+  const out = { ...base, ...raw, settings: { ...base.settings, ...(raw.settings || {}) } };
+  for (const k of LISTS) out[k] = Array.isArray(raw[k]) ? raw[k].filter((x) => x && typeof x === 'object' && x.id) : [];
+  out.done = raw.done && typeof raw.done === 'object' ? raw.done : {};
+  if (!Array.isArray(out.settings.leadDays) || !out.settings.leadDays.length) out.settings.leadDays = base.settings.leadDays;
+  return out;
+}
+
+/** Removes a property and everything linked to it. */
+export function removeProperty(data, id) {
+  data.properties = data.properties.filter((p) => p.id !== id);
+  for (const k of ['mortgages', 'records', 'dates', 'costs']) data[k] = data[k].filter((x) => x.propertyId !== id);
+  for (const i of data.insurances) if (i.propertyIds) i.propertyIds = i.propertyIds.filter((x) => x !== id);
+  data.insurances = data.insurances.filter((i) => i.scope === 'portfolio' || (i.propertyIds && i.propertyIds.length));
+}
+
+export const insurancesFor = (data, pid) => data.insurances.filter((i) => i.scope !== 'portfolio' && (i.propertyIds || []).includes(pid));
+
+// ---------- cash flow ----------
+/**
+ * Yearly cash flow for one property, before tax. High level: rent less an allowance for empty periods,
+ * agent fees, maintenance, mortgage payments, insurance, certificates and other running costs.
+ */
+export function propertyCashflow(p, data, today) {
+  const s = data.settings;
+  const gross = num(p.rent) * 12;
+  const voidPct = p.voidPct === '' || p.voidPct == null ? num(s.voidPct) : num(p.voidPct);
+  const maintPct = p.maintPct === '' || p.maintPct == null ? num(s.maintPct) : num(p.maintPct);
+  const voids = gross * voidPct / 100;
+  const income = gross - voids;
+  const agent = income * num(p.agentPct) / 100;
+  const maintenance = gross * maintPct / 100;
+  const morts = data.mortgages.filter((m) => m.propertyId === p.id);
+  const mortgage = morts.reduce((a, m) => a + mortgagePayment(m, today) * 12, 0);
+  const balance = morts.reduce((a, m) => a + num(m.balance), 0);
+  // Policies covering several properties are shared equally between them.
+  const insurance = data.insurances.filter((i) => i.scope !== 'portfolio' && (i.propertyIds || []).includes(p.id))
+    .reduce((a, i) => a + num(i.premium) / Math.max(1, (i.propertyIds || []).length), 0);
+  // Certificates and licences: the last cost spread over how long it lasts.
+  const compliance = complianceYearly(data.records.filter((r) => r.propertyId === p.id));
+  const other = data.costs.filter((c) => c.propertyId === p.id).reduce((a, c) => a + annualise(c.amount, c.freq), 0);
+  const costs = agent + maintenance + mortgage + insurance + compliance + other;
+  const net = income - costs;
+  const value = num(p.value);
+  // Refinance view: what mortgages whose deal ends in the next 12 months would cost at the assumed new rate.
+  const refi = morts.reduce((a, m) => {
+    const ends = isDateKey(m.dealEnd) && daysBetween(today, m.dealEnd) <= 365;
+    return a + (ends ? mortgagePayment(m, today, num(s.refinanceRate)) : mortgagePayment(m, today)) * 12;
+  }, 0);
+  const interestAtStress = morts.reduce((a, m) => a + num(m.balance) * num(s.stressRate) / 100, 0);
+  return {
+    gross, voids, income, agent, maintenance, mortgage, insurance, compliance, other, costs, net,
+    monthlyNet: net / 12, value, balance, equity: value - balance,
+    ltv: value ? balance / value : 0,
+    grossYield: value ? gross / value : 0,
+    netYield: value ? (net + mortgage) / value : 0, // before finance costs
+    refiNet: net + mortgage - refi,
+    refiChange: refi - mortgage,
+    icr: interestAtStress ? gross / interestAtStress : null,
+  };
+}
+
+const RECORD_MONTHS = { gas: 12, eicr: 60, epc: 120, 'hmo-licence': 60, 'selective-licence': 60, 'additional-licence': 60, legionella: 24, 'fire-risk': 12, 'fire-alarm': 6, 'emergency-lighting': 12, pat: 12, boiler: 12, chimney: 12 };
+export function complianceYearly(records) {
+  const latest = {};
+  for (const r of records) if (num(r.cost) > 0 && (!latest[r.type] || (r.issued || '') > (latest[r.type].issued || ''))) latest[r.type] = r;
+  return Object.values(latest).reduce((a, r) => {
+    let months = RECORD_MONTHS[r.type] || 12;
+    if (isDateKey(r.issued) && isDateKey(r.expires)) months = Math.max(1, monthsBetween(r.issued, r.expires));
+    return a + num(r.cost) * 12 / months;
+  }, 0);
+}
+
+export function portfolioCashflow(data, today) {
+  const rows = data.properties.map((p) => ({ p, cf: propertyCashflow(p, data, today) }));
+  const sum = (k) => rows.reduce((a, r) => a + r.cf[k], 0);
+  const portfolioInsurance = data.insurances.filter((i) => i.scope === 'portfolio').reduce((a, i) => a + num(i.premium), 0);
+  const t = {};
+  for (const k of ['gross', 'voids', 'income', 'agent', 'maintenance', 'mortgage', 'insurance', 'compliance', 'other', 'costs', 'net', 'value', 'balance', 'equity', 'refiNet']) t[k] = sum(k);
+  t.insurance += portfolioInsurance;
+  t.costs += portfolioInsurance;
+  t.net -= portfolioInsurance;
+  t.refiNet -= portfolioInsurance;
+  t.portfolioInsurance = portfolioInsurance;
+  t.monthlyNet = t.net / 12;
+  t.ltv = t.value ? t.balance / t.value : 0;
+  t.grossYield = t.value ? t.gross / t.value : 0;
+  return { rows, total: t };
+}
+
+/**
+ * Month-by-month outlook for the next `months` months: rent in, steady costs out, and the lumps
+ * (annual premiums at renewal, certificates when they expire, yearly costs) in the month they fall.
+ * Mortgage payments switch to the assumed new rate after a deal ends.
+ */
+export function forecast(data, today, months = 12) {
+  const start = `${today.slice(0, 7)}-01`;
+  const out = [];
+  for (let i = 0; i < months; i++) {
+    const m0 = addMonths(start, i), m1 = addMonths(start, i + 1);
+    const inMonth = (k) => isDateKey(k) && k >= m0 && k < m1;
+    const row = { month: m0.slice(0, 7), income: 0, out: 0, net: 0, events: [] };
+    for (const p of data.properties) {
+      const cf = propertyCashflow(p, data, today);
+      row.income += cf.income / 12;
+      row.out += (cf.agent + cf.maintenance) / 12;
+      for (const m of data.mortgages.filter((x) => x.propertyId === p.id)) {
+        const after = isDateKey(m.dealEnd) && m.dealEnd < m1 && m.dealEnd >= start;
+        row.out += after ? mortgagePayment(m, today, num(data.settings.refinanceRate)) : mortgagePayment(m, today);
+        if (inMonth(m.dealEnd)) row.events.push(`${p.name}: mortgage deal ends`);
+      }
+      for (const c of data.costs.filter((x) => x.propertyId === p.id)) {
+        if (c.freq === 'month') row.out += num(c.amount);
+        else if (c.freq === 'week') row.out += num(c.amount) * 52 / 12;
+        else if (c.freq === 'quarter' || c.freq === 'year') {
+          const step = c.freq === 'quarter' ? 3 : 12;
+          if (!isDateKey(c.due)) row.out += annualise(c.amount, c.freq) / 12;
+          else {
+            let k = c.due, g = 0;
+            while (k < m0 && g++ < 400) k = addMonths(k, step);
+            if (inMonth(k)) { row.out += num(c.amount); row.events.push(`${p.name}: ${c.label || 'cost'}`); }
+          }
+        }
+      }
+    }
+    for (const ins of data.insurances) {
+      const due = nextYearly(ins.renewal, m0);
+      if (ins.paid === 'monthly') row.out += num(ins.premium) / 12;
+      else if (inMonth(due)) { row.out += num(ins.premium); row.events.push(`${ins.provider || 'Insurance'} renewal`); }
+      else if (!isDateKey(ins.renewal)) row.out += num(ins.premium) / 12;
+    }
+    // Certificates: the next one costs about what the last one did, paid when the current one runs out.
+    const latest = {};
+    for (const r of data.records) {
+      const k = `${r.propertyId}|${r.type}`;
+      if (!latest[k] || (r.issued || '') > (latest[k].issued || '')) latest[k] = r;
+    }
+    for (const r of Object.values(latest)) if (num(r.cost) > 0 && inMonth(r.expires)) {
+      row.out += num(r.cost);
+      const p = data.properties.find((x) => x.id === r.propertyId);
+      row.events.push(`${p ? `${p.name}: ` : ''}${r.type.toUpperCase()} renewal`);
+    }
+    row.net = row.income - row.out;
+    out.push(row);
+  }
+  return out;
+}
+
+// ---------- CSV ----------
+export function toCSV(rows) {
+  const q = (v) => { const s = String(v ?? ''); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return rows.map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
+}

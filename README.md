@@ -311,3 +311,28 @@ The Adviser tab uses the same Cloudflare Worker as the Trip Planner's shared AI 
 A household kept on one device only can't use the worker; the Adviser tab then asks for an Anthropic API key, saved on that device only. Your figures (not policy numbers, phone numbers or addresses) are sent to Anthropic with each question.
 
 Tests: `npm test` (calculations), `npm run test:rules` (security rules), `npm run test:e2e:finance` (two devices syncing through the Firebase emulators). After changing files, bump `VERSION` in `family-finance/sw.js`.
+
+---
+
+# Landlord Hub (in `landlord-hub/`)
+
+A fifth, separate app for **running your rental properties at a high level**: what's due, what the law asks of each property (HMOs included), your insurance, mortgage deal ends, and cash flow. It doesn't record individual rent or mortgage payments. Plain HTML/CSS/JS, installable, works offline, **no accounts and no network requests**. Data is kept on the device (back it up from Settings).
+
+| Tab | What it does |
+|---|---|
+| **Home** | Equity, LTV, monthly cash flow and a paperwork score. Below that, **Needs attention** (anything overdue or missing, e.g. an expired fire risk assessment, missing Right to Rent checks, a lease under 80 years), **Coming up** for the next 90 days, and your obligations as a landlord. |
+| **Properties** | Each property's nation (England, Wales, Scotland or Northern Ireland), ownership (you, partner, joint or company), how it's let (single let or HMO, number of people and households), gas, solid fuel, furnished, bills included, council licensing areas, tenure and lease end. **Compliance** works out which checks apply and shows the status of each: gas safety (12 months), EICR (5 years), EPC (10 years, with the minimum E and the planned C by 2030), smoke/CO alarms tested at the start of each tenancy, deposit protected on time with prescribed information, Right to Rent (England), written terms, legionella, HMO / additional / selective licences, fire risk assessment, fire alarm and emergency lighting servicing, HMO management duties, PAT, boiler and chimney, the PRS Database (England), lease length and lender consent. Each item explains the rule in plain English and links to the official guidance; **Record** stores the certificate (date, expiry, EPC rating, reference, who did it, cost). There are also sections for the tenancy, mortgages, insurance, running costs and dates. |
+| **Dates** | Every date in one list: certificate and licence expiries, mortgage deal, ERC and term ends, insurance renewals, fixed-term ends, rent reviews, the date the lease drops to 80 years, Self Assessment and MTD deadlines, ATED, and your own one-off, monthly or yearly reminders. **Add to calendar (.ics)** exports them with alerts at 9am before each date (90/30/7 days by default; mortgage deals 6 months ahead, licences 6 months, insurance 45 days). |
+| **Insurance** | Total premiums, a matrix of which property has buildings, contents, liability, loss of rent, rent guarantee and legal expenses cover, and **things to check**: no buildings cover (or the freeholder's block policy for flats), no liability on an HMO, furnished but no contents, empty property, a sum insured below the rebuild cost, renewals that have passed. |
+| **Cash flow** | Rent less empty periods, agent, repairs allowance, mortgage, insurance, certificates and running costs, per property and for the portfolio. A **12-month outlook** with annual premiums, certificates and yearly bills in the month they fall due, mortgages moved to an assumed rate after their deal ends, and the rise in payments for deals ending within a year. All figures are before tax. |
+| **Regulations** (from Home) | Landlord-level duties: the Renters' Rights Act changes and information sheet (England), Rent Smart Wales, landlord registration in Scotland and NI, **Making Tax Digital** (estimated from your rent and any self-employed income: £50k from April 2026, £30k from 2027, £20k from 2028), Section 24, company filings, ATED for company-owned homes over £500k, the ICO fee. Also explains what counts as an HMO in each nation. |
+
+Rules were checked in December 2026 and are a checklist to keep you on track, not legal advice. Councils run their own licensing schemes, and dates for planned changes (EPC C, the PRS Database, Decent Homes) can move. The rules are in [`landlord-hub/js/rules.js`](landlord-hub/js/rules.js).
+
+**Screens:** on a phone it's one column with tabs at the bottom. On a computer it fills the window: a sidebar (with Regulations and Settings), the dashboard and cash flow side by side, compliance next to the mortgage, insurance and cash flow on each property page, and dates laid out by month in columns.
+
+**Reminders:** notifications appear when you open the app (turn them on in Settings). For reminders that work even when the app is closed, use the calendar export and download it again after changes; events keep the same IDs, so your calendar updates them rather than duplicating them. **Try it** with **Try it with example properties** on first run (erase in Settings).
+
+URL once GitHub Pages is on: `https://<user>.github.io/<repo>/landlord-hub/`
+
+Tests: `npm test` (includes `tests/unit/landlord-hub.test.js`) and `npm run test:e2e:landlord`. Icons: `npm run icons:landlord`. After changing files, bump `VERSION` in `landlord-hub/sw.js`.

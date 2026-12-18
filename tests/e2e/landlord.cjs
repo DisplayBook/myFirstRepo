@@ -1,0 +1,130 @@
+/**
+ * End-to-end check of Landlord Hub in headless Chromium at phone size.
+ *
+ *   node tests/e2e/landlord.cjs            # run checks
+ *   SHOTS=dir node tests/e2e/landlord.cjs  # also save screenshots into dir
+ */
+const { chromium, devices } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const assert = require('assert/strict');
+
+const PORT = 8767;
+const BASE = `http://localhost:${PORT}/landlord-hub/`;
+const SHOTS = process.env.SHOTS;
+
+async function main() {
+  const server = spawn(process.execPath, [path.join(__dirname, '../../scripts/serve.mjs'), String(PORT)], { stdio: 'ignore' });
+  await new Promise((r) => setTimeout(r, 600));
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('dialog', (d) => d.accept());
+  const shot = async (name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }); };
+  const results = [];
+  const check = async (name, fn) => {
+    try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message.split('\n')[0]]); }
+  };
+
+  try {
+    await page.goto(BASE);
+    await check('first run offers to add a property', async () => {
+      await page.getByText('Add your first property').waitFor();
+      await shot('01-welcome');
+    });
+
+    await check('add an HMO property and see the licence requirement', async () => {
+      await page.getByText('Add your first property').click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="name"]').fill('5 Test Lane');
+      await f.locator('select[name="letting"]').selectOption('hmo');
+      await f.locator('input[name="occupants"]').fill('5');
+      await f.locator('input[name="households"]').fill('5');
+      await f.locator('input[name="rent"]').fill('2500');
+      await f.locator('input[name="value"]').fill('300000');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.waitForURL(/#\/p\//);
+      await page.getByText('HMO licence', { exact: true }).waitFor();
+      await page.getByText('Fire risk assessment (HMO)').waitFor();
+      assert.ok(await page.getByText('Right to Rent checks for every adult').isVisible());
+    });
+
+    await check('record a gas certificate and it becomes OK', async () => {
+      const row = page.locator('details.req', { hasText: 'Gas safety check every 12 months' });
+      await row.locator('summary').click();
+      await row.getByRole('button', { name: 'Add record' }).click();
+      await page.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await page.locator('details.req', { hasText: 'Gas safety check every 12 months' }).locator('.st-ok').waitFor();
+    });
+
+    await check('add a mortgage with a deal end', async () => {
+      await page.locator('[data-act="add-mortgage"]').click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="lender"]').fill('Test Bank');
+      await f.locator('input[name="balance"]').fill('200000');
+      await f.locator('input[name="rate"]').fill('4');
+      await f.locator('input[name="dealEnd"]').fill('2027-06-30');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.getByText(/Deal ends 30 Jun 2027/).waitFor();
+      await page.getByText(/£667 a month \(estimated\)/).waitFor();
+    });
+
+    await check('add a landlord insurance policy; liability gap goes away', async () => {
+      await page.locator('[data-act="add-insurance"]').first().click();
+      const f = page.locator('#form-dialog');
+      await f.locator('input[name="provider"]').fill('Test Insurer');
+      await f.locator('input[name="premium"]').fill('900');
+      await f.getByRole('button', { name: 'Save' }).click();
+      await page.locator('#sec-insurance').getByText('Test Insurer').waitFor();
+      assert.equal(await page.locator('#sec-insurance .gap-bad', { hasText: 'liability' }).count(), 0);
+      await shot('02-property');
+    });
+
+    await check('erase and load the example portfolio', async () => {
+      await page.goto(`${BASE}#/settings`);
+      await page.getByRole('button', { name: 'Erase everything' }).click();
+      await page.goto(`${BASE}#/home`);
+      await page.getByText('Try it with example properties').click();
+      await page.getByText('Needs attention').waitFor();
+      await page.getByText('Fire risk assessment (HMO)').first().waitFor();
+      await shot('03-home');
+    });
+
+    for (const [hash, text, name] of [
+      ['#/properties', '27 Victoria Road (HMO)', '04-properties'],
+      ['#/p/ex-hmo', 'HMO licence', '05-hmo'],
+      ['#/dates', 'Add to calendar (.ics)', '06-dates'],
+      ['#/insurance', 'Who\'s covered for what', '07-insurance'],
+      ['#/money', 'Next 12 months', '08-money'],
+      ['#/rules', 'Is it an HMO?', '09-rules'],
+      ['#/settings', 'Download backup (JSON)', '10-settings'],
+    ]) {
+      await check(`${hash} renders`, async () => {
+        await page.goto(`${BASE}${hash}`);
+        await page.getByText(text, { exact: false }).first().waitFor();
+        await shot(name);
+      });
+    }
+
+    await check('calendar export produces an .ics with alarms', async () => {
+      await page.goto(`${BASE}#/dates`);
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Add to calendar/ }).click()]);
+      const fs = require('fs');
+      const text = fs.readFileSync(await dl.path(), 'utf8');
+      assert.match(text, /BEGIN:VCALENDAR/);
+      assert.match(text, /BEGIN:VALARM/);
+      assert.match(text, /HMO licence expires/);
+    });
+
+    await check('no console errors', async () => assert.deepEqual(errors, []));
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+  for (const r of results) console.log(r.join('  '));
+  if (results.some((r) => r[0] === 'FAIL')) process.exit(1);
+}
+main().catch((e) => { console.error(e); process.exit(1); });
