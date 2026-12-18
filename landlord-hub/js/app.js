@@ -3,7 +3,7 @@ import {
   uid, dateKey, addMonths, addDays, daysBetween, isDateKey, fmtDate, relDays, fmtMoney, fmtPct, num,
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
   toCSV, NATIONS, annualise, diffData, applyDiff, fromShared, sharedMeta,
-  isCurrentTenant, tenantsOf, byRoom,
+  isCurrentTenant, tenantsOf, byRoom, waFor, waLink,
   REMO_STATUS, REMO_ROUTE, dealCost, compareDeals, chosenDeal, nextPayment, revertRate, completeRemortgage,
   TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
 } from './logic.js';
@@ -274,7 +274,21 @@ function whoCanDo(r) {
   if (!last && !list.length) return '';
   return `<p class="small who">${last ? `Last done by ${contactLink(last)}. ` : ''}${list.length ? `${last ? 'Others' : 'Who can do it'}: ${list.map(contactLink).join(', ')}` : ''}</p>`;
 }
-const contactLink = (c) => `<b>${esc(c.name)}</b>${c.phone ? ` <a href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">${esc(c.phone)}</a>` : ''}`;
+const contactLink = (c) => `<b>${esc(c.name)}</b>${c.phone ? ` <a href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">${esc(c.phone)}</a>` : ''}${waFor(c) ? ` · <a href="${esc(waLink(waFor(c), greet(c)))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}`;
+const firstName = (c) => String(c?.name || '').trim().split(/\s+/)[0] || '';
+const greet = (c) => (firstName(c) ? `Hi ${firstName(c)}, ` : '');
+/** A WhatsApp button: opens a chat in the app on a phone, or WhatsApp Desktop / Web on a computer. */
+const waBtn = (c, label = 'WhatsApp', text = greet(c)) => (waFor(c) ? `<a class="btn btn-sm btn-wa" href="${esc(waLink(waFor(c), text))}" target="_blank" rel="noopener" title="Message on WhatsApp">💬${label ? ` ${esc(label)}` : ''}</a>` : '');
+/** What to send a contractor about a job: a request, or a check-in once it's booked. */
+function jobMessage(j, c) {
+  const p = prop(j.propertyId);
+  const where = p ? [p.address || p.name, p.address && p.postcode && !String(p.address).includes(p.postcode) ? p.postcode : ''].filter(Boolean).join(', ') : '';
+  const booked = (j.status === 'booked' || j.status === 'progress') && isDateKey(j.booked);
+  const lines = booked
+    ? [`${greet(c).trim()}`, '', `Just checking in about the job${where ? ` at ${where}` : ''}: ${j.title}${j.status === 'booked' ? ` (booked for ${fmtDate(j.booked)})` : ''}.`]
+    : [`${greet(c).trim()}`, '', `Could you take a look at a job for us${where ? ` at ${where}` : ''}?`, '', `${j.title}${j.priority === 'urgent' ? ' (urgent)' : ''}`, j.details || ''];
+  return [...lines, '', 'Thanks'].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 const contactName = (id, fallback = '') => data.contacts.find((c) => c.id === id)?.name || fallback;
 
 const KIND_ICON = { company: '🏢', job: '🛠️', compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
@@ -388,7 +402,7 @@ function propertyView(p, t) {
 
   <section id="sec-contacts" class="card">
     <div class="card-head"><h2>Contacts</h2><button type="button" class="link-btn" data-act="add-contact" data-pid="${p.id}">＋ Add</button></div>
-    ${pContacts.length ? `<ul class="plain">${pContacts.map((c) => `<li class="member"><span><b>${esc(c.name)}</b><small>${esc((c.trades || []).map((x) => TRADES[x]).join(', '))}${(c.propertyIds || []).length ? '' : ' · all properties'}</small></span>${c.phone ? `<a class="btn btn-sm" href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">📞 Call</a>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No contacts linked to this property.</p>'}
+    ${pContacts.length ? `<ul class="plain">${pContacts.map((c) => `<li class="member"><span><b>${esc(c.name)}</b><small>${esc((c.trades || []).map((x) => TRADES[x]).join(', '))}${(c.propertyIds || []).length ? '' : ' · all properties'}</small></span><span class="row-btns tight-btns">${c.phone ? `<a class="btn btn-sm" href="tel:${esc(String(c.phone).replace(/[^+\d]/g, ''))}">📞 Call</a>` : ''}${waBtn(c, '')}</span></li>`).join('')}</ul>` : '<p class="muted">No contacts linked to this property.</p>'}
   </section>
 
   <section id="sec-insurance" class="card">
@@ -819,7 +833,7 @@ function jobRow(j, t, { showProp = true } = {}) {
       <small>${[showProp && p ? p.name : '', c ? c.name : j.by, when, num(j.cost) ? fmtMoney(j.cost) : num(j.quote) ? `quote ${fmtMoney(j.quote)}` : ''].filter(Boolean).map(esc).join(' · ')}</small></span>
       <span class="st st-job-${esc(j.status || 'reported')}">${esc(JOB_STATUS[j.status || 'reported'])}</span>
     </button>
-    ${isOpenJob(j) ? `<div class="row-btns job-btns">${c?.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.name.split(' ')[0])}</a>` : ''}${next ? `<button type="button" class="btn btn-sm" data-act="job-next" data-id="${esc(j.id)}">${next[1]}</button>` : ''}</div>` : ''}
+    ${isOpenJob(j) ? `<div class="row-btns job-btns">${c?.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.name.split(' ')[0])}</a>` : ''}${c ? waBtn(c, 'Message', jobMessage(j, c)) : ''}${next ? `<button type="button" class="btn btn-sm" data-act="job-next" data-id="${esc(j.id)}">${next[1]}</button>` : ''}</div>` : ''}
   </li>`;
 }
 function homeJobs() {
@@ -913,7 +927,7 @@ function contactsView() {
       <div class="tags">${(c.trades || []).map((x) => tag(TRADES[x] || x, 'hmo')).join('')}</div>
       ${c.accreditation ? `<small class="muted">${esc(c.accreditation)}</small>` : ''}
       <small class="muted">${props.length ? esc(props.join(', ')) : 'All properties'}${jobs.length ? ` · ${jobs.length} job${jobs.length === 1 ? '' : 's'}${open ? ` (${open} open)` : ''}` : ''}</small>
-      <div class="row-btns">${c.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.phone)}</a>` : ''}${c.email ? `<a class="btn btn-sm" href="mailto:${esc(c.email)}">✉️ Email</a>` : ''}${c.website ? `<a class="btn btn-sm" href="${esc(/^https?:/.test(c.website) ? c.website : `https://${c.website}`)}" target="_blank" rel="noopener">Website ↗</a>` : ''}</div>
+      <div class="row-btns">${c.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.phone)}</a>` : ''}${waBtn(c)}${c.email ? `<a class="btn btn-sm" href="mailto:${esc(c.email)}">✉️ Email</a>` : ''}${c.website ? `<a class="btn btn-sm" href="${esc(/^https?:/.test(c.website) ? c.website : `https://${c.website}`)}" target="_blank" rel="noopener">Website ↗</a>` : ''}</div>
     </div></li>`;
   };
   return `<header class="page-head"><h1>Contacts</h1><button type="button" class="icon-btn" data-act="add-contact" aria-label="Add contact">＋</button></header>
@@ -933,6 +947,8 @@ function editContact(c, pid) {
       { name: 'company', label: 'Company' },
       { name: 'trades', label: 'What they do', type: 'checks', options: TRADES },
       { name: 'phone', label: 'Phone', type: 'tel' },
+      { name: 'whatsapp', label: 'WhatsApp number', type: 'tel', help: 'Only if different: a mobile number is used automatically', show: (v) => !v.noWa },
+      { name: 'noWa', label: 'Not on WhatsApp', type: 'check' },
       { name: 'email', label: 'Email', type: 'email' },
       { name: 'website', label: 'Website' },
       { name: 'accreditation', label: 'Registration / accreditation', placeholder: 'e.g. Gas Safe 123456, NICEIC' },
@@ -954,7 +970,7 @@ function tenantList(p, t) {
   if (!now.length && !past.length) return '';
   const row = (x) => `<li class="member"><button type="button" class="rowbtn" data-act="edit-tenant" data-id="${esc(x.id)}"><span><b>${x.room ? `${esc(x.room)} · ` : ''}${esc(x.name)}</b>
     <small>${[x.moveIn ? `in ${fmtDate(x.moveIn)}` : '', x.moveOut ? `out ${fmtDate(x.moveOut)}` : '', num(x.rent) ? `${fmtMoney(x.rent)}/m` : ''].filter(Boolean).map(esc).join(' · ')}</small></span></button>
-    ${x.phone ? `<a class="btn btn-sm" href="${telHref(x.phone)}">📞</a>` : ''}</li>`;
+    <span class="row-btns tight-btns">${x.phone ? `<a class="btn btn-sm" href="${telHref(x.phone)}" aria-label="Call ${esc(x.name)}">📞</a>` : ''}${waBtn(x, '')}</span></li>`;
   return `<ul class="plain">${now.map(row).join('')}</ul>
     ${past.length ? `<details class="fold"><summary>Past tenants <small>${past.length}</small></summary><ul class="plain">${past.map(row).join('')}</ul></details>` : ''}`;
 }
@@ -971,7 +987,7 @@ function tenantsView(t) {
       const cur = isCurrentTenant(x, t);
       return `<li class="tenant"><button type="button" class="rowbtn" data-act="edit-tenant" data-id="${esc(x.id)}"><span><b>${x.room ? `${esc(x.room)} · ` : ''}${esc(x.name)}${cur ? '' : ' <small>(past)</small>'}</b>
         <small>${[x.moveIn ? `moved in ${fmtDate(x.moveIn)}` : '', x.moveOut ? `${x.moveOut < t ? 'moved out' : 'moving out'} ${fmtDate(x.moveOut)}` : '', x.emergencyName ? `emergency: ${x.emergencyName}` : ''].filter(Boolean).map(esc).join(' · ')}</small></span><span aria-hidden="true">✎</span></button>
-        <div class="row-btns">${x.phone ? `<a class="btn btn-sm" href="${telHref(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${x.email ? `<a class="btn btn-sm" href="mailto:${esc(x.email)}">✉️ Email</a>` : ''}${x.emergencyPhone ? `<a class="btn btn-sm" href="${telHref(x.emergencyPhone)}">🆘 Emergency contact</a>` : ''}</div></li>`;
+        <div class="row-btns">${x.phone ? `<a class="btn btn-sm" href="${telHref(x.phone)}">📞 ${esc(x.phone)}</a>` : ''}${waBtn(x)}${x.email ? `<a class="btn btn-sm" href="mailto:${esc(x.email)}">✉️ Email</a>` : ''}${x.emergencyPhone ? `<a class="btn btn-sm" href="${telHref(x.emergencyPhone)}">🆘 Emergency contact</a>` : ''}</div></li>`;
     }).join('')}</ul></section>`;
   }).join('');
   return `<header class="page-head"><h1>Tenants</h1><button type="button" class="icon-btn" data-act="add-tenant" aria-label="Add tenant">＋</button></header>

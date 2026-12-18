@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
+import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, waNumber, waCapable, waFor, waLink, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
 import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry, companyDeadlines } from '../../landlord-hub/js/rules.js';
 import { buildEvents, attention, toICS, complianceScore } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
@@ -303,4 +303,19 @@ test('not required: an item marked for a property drops out of reminders, attent
   assert.ok(complianceScore(propertyRequirements(p, d, T)) > score0);
   // other properties are unaffected, and it survives a backup round trip
   assert.equal(parseBackup(JSON.stringify(d)).properties.find((x) => x.id === 'ex-hmo').notRequired['fire-risk'].reason, 'Freeholder does it');
+});
+
+test('WhatsApp: UK numbers become international, landlines are skipped, overrides win', () => {
+  assert.equal(waNumber('07700 900123'), '447700900123');
+  assert.equal(waNumber('+44 (0)7700 900123'), '447700900123');
+  assert.equal(waNumber('0044 7700 900123'), '447700900123');
+  assert.equal(waNumber('+33 6 12 34 56 78'), '33612345678');
+  assert.equal(waNumber('123'), '');
+  assert.equal(waCapable('07700 900123'), true);
+  assert.equal(waCapable('0113 000 0001'), false);
+  assert.equal(waFor({ phone: '0113 000 0001' }), '');
+  assert.equal(waFor({ phone: '0113 000 0001', whatsapp: '07700 900555' }), '447700900555');
+  assert.equal(waFor({ phone: '07700 900123', noWa: true }), '');
+  assert.equal(waLink('447700900123', 'Hi Dave, gate & lock'), 'https://wa.me/447700900123?text=Hi%20Dave%2C%20gate%20%26%20lock');
+  assert.equal(waLink('', 'x'), '');
 });

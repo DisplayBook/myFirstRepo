@@ -253,6 +253,27 @@ async function main() {
       await row().locator('summary .st', { hasText: 'Overdue' }).waitFor();
     });
 
+    await check('WhatsApp buttons: mobiles get one, landlines don\'t, jobs prefill the details', async () => {
+      await page.goto(`${BASE}#/contacts`);
+      const dave = page.locator('.ccard', { hasText: 'Dave the handyman' });
+      assert.equal(await dave.locator('a.btn-wa').getAttribute('href'), 'https://wa.me/447700900007?text=Hi%20Dave%2C%20');
+      assert.equal(await page.locator('.ccard', { hasText: 'A1 Gas Services' }).locator('a.btn-wa').count(), 0);
+      await page.goto(`${BASE}#/jobs`);
+      const job = page.locator('li.job', { hasText: 'Damp patch in bedroom' });
+      const href = await job.locator('a.btn-wa').getAttribute('href');
+      const text = decodeURIComponent(href.split('?text=')[1]);
+      assert.match(text, /^Hi Dave,/);
+      assert.match(text, /Damp patch in bedroom/);
+      assert.match(text, /Riverside Court/);
+      assert.equal(await job.locator('a.btn-wa').getAttribute('target'), '_blank');
+      // a landline contact can be given a separate WhatsApp number
+      await page.goto(`${BASE}#/contacts`);
+      await page.locator('.ccard', { hasText: 'A1 Gas Services' }).locator('[data-act="edit-contact"]').click();
+      await page.locator('#form-dialog input[name="whatsapp"]').fill('07700 900111');
+      await page.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      assert.match(await page.locator('.ccard', { hasText: 'A1 Gas Services' }).locator('a.btn-wa').getAttribute('href'), /wa\.me\/447700900111/);
+    });
+
     await check('calendar export produces an .ics with alarms', async () => {
       await page.goto(`${BASE}#/dates`);
       const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Add to calendar/ }).click()]);

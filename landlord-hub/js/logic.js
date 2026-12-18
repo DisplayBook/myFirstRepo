@@ -213,6 +213,27 @@ export const tenantsOf = (data, pid, today) => (data.tenants || []).filter((t) =
 /** Room order (Room 2 before Room 10); tenants without a room come last. */
 export const byRoom = (a, b) => (!a.room - !b.room) || String(a.room || '').localeCompare(String(b.room || ''), undefined, { numeric: true }) || String(a.name).localeCompare(String(b.name));
 
+// ---------- WhatsApp ----------
+/** A phone number in the international digits-only form WhatsApp's click-to-chat links use (UK numbers by default), or ''. */
+export function waNumber(phone) {
+  const raw = String(phone || '').replace(/\(0\)/g, '').replace(/[^\d+]/g, '');
+  let d;
+  if (raw.startsWith('+')) d = raw.slice(1).replace(/\D/g, '');
+  else if (raw.startsWith('00')) d = raw.slice(2);
+  else if (raw.startsWith('0')) d = `44${raw.slice(1)}`;
+  else d = raw;
+  return d.length >= 10 && d.length <= 15 ? d : '';
+}
+/** UK landlines usually can't use WhatsApp: only offer it for mobiles (07…) and numbers outside the UK. */
+export const waCapable = (phone) => { const d = waNumber(phone); return !!d && (!d.startsWith('44') || /^447\d{9}$/.test(d)); };
+/** The number to WhatsApp a contact or tenant on: their WhatsApp number if given, else their phone if it's a mobile. */
+export function waFor(c) {
+  if (!c || c.noWa) return '';
+  if (c.whatsapp && waNumber(c.whatsapp)) return waNumber(c.whatsapp);
+  return waCapable(c.phone) ? waNumber(c.phone) : '';
+}
+export const waLink = (num, text) => (num ? `https://wa.me/${num}${text ? `?text=${encodeURIComponent(text)}` : ''}` : '');
+
 // ---------- maintenance ----------
 export const JOB_STATUS = { reported: 'Reported', booked: 'Booked', progress: 'In progress', done: 'Done' };
 export const JOB_PRIORITY = { urgent: 'Urgent', normal: 'Normal', low: 'When convenient' };
