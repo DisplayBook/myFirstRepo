@@ -137,7 +137,7 @@ async function main() {
     const page = await context.newPage();
     page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
     page.on('console', (m) => {
-      if (m.type() === 'error' && !/favicon|ERR_|Failed to load resource/.test(m.text())) errors.push(`${name}: ${m.text()}`);
+      if (m.type() === 'error' && !/favicon|ERR_|Failed to load resource|update time that is in the future/.test(m.text())) errors.push(`${name}: ${m.text()}`);
     });
     page.shot = (n) => SHOTS && page.screenshot({ path: path.join(SHOTS, `cloud-${n}.png`) });
     return page;
@@ -210,6 +210,20 @@ async function main() {
       await alice.goto(`${BASE}#/today`);
       await addActivity(alice, 'Vatican Museums', '2026-12-03T09:00');
       await viewer.getByText('Vatican Museums').waitFor({ timeout: 15000 });
+    });
+
+    await check('Today opens on today while the shared trip is still loading', async () => {
+      await viewer.clock.setFixedTime(new Date(2026, 11, 3, 10, 0, 0));
+      // No saved copy: the trip has to load before the days can be shown.
+      await viewer.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('tp:snap')).forEach((k) => localStorage.removeItem(k)));
+      await viewer.goto(`${BASE}#/today`);
+      await viewer.reload();
+      await viewer.waitForFunction(() => document.querySelector('.daystrip a.sel')?.dataset.day === '2026-12-03', null, { timeout: 20000 });
+      await viewer.waitForTimeout(500);
+      const top = await viewer.locator('#day-2026-12-03').evaluate((el) => el.getBoundingClientRect().top);
+      const head = await viewer.evaluate(() => document.querySelector('.topbar').offsetHeight + document.querySelector('.today-head').offsetHeight);
+      assert.ok(Math.abs(top - head) < 40, `today's heading is at the top (${top} vs ${head})`);
+      await viewer.clock.setFixedTime(new Date());
     });
 
     await check('the admin link (pasted in the app) makes another phone an admin', async () => {
