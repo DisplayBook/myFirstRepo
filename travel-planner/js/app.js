@@ -4,7 +4,7 @@ import {
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, countdownTarget, splitDuration, driveMinutes, itemEnd, validateItem,
   cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule, bendLine, placesOffMap,
-  flightCheckDue, LIVE_FLIGHT_DAYS,
+  flightCheckDue, LIVE_FLIGHT_DAYS, statusFromSchedule,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -916,6 +916,13 @@ async function checkLive(kind, itemId) {
   refreshLive(kind, itemId);
   try {
     if (kind === 'flight') {
+      // Airline schedule data first (real status, cheap); the AI web search if that can't say.
+      if (flightDataOn() && /[A-Za-z]/.test(it.number)) {
+        const fromSchedule = await fetchFlightSchedule(it.number, datePart(it.start))
+          .then((list) => list.map((f) => statusFromSchedule(f, datePart(it.start))).find(Boolean))
+          .catch(() => null);
+        if (fromSchedule && fromSchedule.status !== 'unknown') { liveSet(k, fromSchedule); return; }
+      }
       const data = await flightStatus(await aiAuth(), {
         // "117" + airline "BA" → "BA 117", so the search finds the right flight.
         number: /[A-Za-z]/.test(it.number) ? it.number : `${it.provider || ''} ${it.number}`.trim(),

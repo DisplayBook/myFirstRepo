@@ -768,3 +768,27 @@ test('live flight status: checked automatically from 2 days before, more often a
   assert.equal(flightCheckDue(dep, '2026-12-20T02:00', { at: T - 5 * H, status: 'in_air' }, T), false, '18 h after departure: stop');
   assert.equal(flightCheckDue('', '2026-12-19T06:00', null, T), false);
 });
+
+test('live flight status from the airline schedule (AeroDataBox)', async () => {
+  const { statusFromSchedule } = await import('../../travel-planner/js/logic.js');
+  const f = (status, depRevised = '', arrRevised = '') => ({
+    number: 'BA 2582', status,
+    from: { iata: 'LGW', terminal: 'S', gate: '', scheduled: '2026-12-19T07:20', revised: depRevised },
+    to: { iata: 'LYS', terminal: '1', scheduled: '2026-12-19T09:55', revised: arrRevised },
+  });
+  const s = statusFromSchedule(f('Expected'), '2026-12-19');
+  assert.equal(s.found, true, 'listed the day before: found, scheduled');
+  assert.equal(s.status, 'scheduled');
+  assert.deepEqual([s.depScheduled, s.arrScheduled, s.depTerminal, s.arrTerminal, s.delayMinutes], ['07:20', '09:55', 'S', '1', 0]);
+  assert.match(s.source, /AeroDataBox/);
+  assert.equal(statusFromSchedule(f('Expected', '2026-12-19T07:25'), '2026-12-19').status, 'on_time', 'small change: on time');
+  const late = statusFromSchedule(f('Expected', '2026-12-19T08:05'), '2026-12-19');
+  assert.deepEqual([late.status, late.delayMinutes, late.depEstimated], ['delayed', 45, '08:05']);
+  assert.equal(statusFromSchedule({ ...f('Boarding'), from: { ...f('Boarding').from, gate: '55' } }, '2026-12-19').depGate, '55');
+  assert.equal(statusFromSchedule(f('EnRoute'), '2026-12-19').status, 'in_air');
+  assert.equal(statusFromSchedule(f('Arrived', '', '2026-12-19T10:10'), '2026-12-19').note, 'Landed 15 min late.');
+  assert.equal(statusFromSchedule(f('Canceled'), '2026-12-19').status, 'cancelled');
+  assert.equal(statusFromSchedule(f('Something new'), '2026-12-19').status, 'unknown');
+  assert.equal(statusFromSchedule(f('Expected'), '2026-12-20'), null, 'another day\'s flight');
+  assert.equal(statusFromSchedule(null, '2026-12-19'), null);
+});
