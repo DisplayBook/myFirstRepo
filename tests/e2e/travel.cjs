@@ -1184,6 +1184,27 @@ async function main() {
       assert.equal(await sel(), '2026-12-02');
       await shot(page, '27-scroll-today');
       await page.setViewportSize(size);
+      // Back in the app after a while: Today goes to today, not the day last read.
+      const visibility = (state) => page.evaluate((v) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+      await page.goto(`${BASE}#/today/2026-12-04`);
+      await page.waitForFunction(() => document.querySelector('.daystrip a.sel')?.dataset.day === '2026-12-04');
+      await visibility('hidden');
+      await page.clock.setFixedTime(new Date(2026, 11, 2, 9, 5, 0));
+      await visibility('visible');
+      await page.waitForTimeout(300);
+      assert.notEqual(await sel(), '2026-12-02', 'a short break: still where you were');
+      assert.notEqual(await page.evaluate(() => location.hash), '#/today');
+      await visibility('hidden');
+      await page.clock.setFixedTime(new Date(2026, 11, 2, 9, 40, 0));
+      await visibility('visible');
+      await page.waitForFunction(() => location.hash === '#/today' || location.hash === '#/today/2026-12-02');
+      await page.waitForFunction(() => document.querySelector('.daystrip a.sel')?.dataset.day === '2026-12-02');
+      await page.evaluate(() => { delete document.visibilityState; });
+      await page.clock.setFixedTime(new Date(2026, 11, 2, 9, 0, 0));
+      await page.clock.resume();
     });
 
     await check('Plan: a checklist of what\'s booked and missing, with booking links using the trip basics', async () => {
