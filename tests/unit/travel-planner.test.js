@@ -792,3 +792,34 @@ test('live flight status from the airline schedule (AeroDataBox)', async () => {
   assert.equal(statusFromSchedule(f('Expected'), '2026-12-20'), null, 'another day\'s flight');
   assert.equal(statusFromSchedule(null, '2026-12-19'), null);
 });
+
+test('flight length and progress allow for the time difference between the airports', async () => {
+  const { localToMs, journeyMinutes, nowAndNext, flightFromSchedule } = await import('../../travel-planner/js/logic.js');
+  assert.equal(new Date(localToMs('2026-12-19T10:25', 'Europe/Paris')).toISOString(), '2026-12-19T09:25:00.000Z');
+  assert.equal(new Date(localToMs('2026-07-01T12:00', 'America/New_York')).toISOString(), '2026-07-01T16:00:00.000Z', 'summer time');
+  assert.equal(localToMs('2026-12-19T10:25', ''), null);
+  assert.equal(localToMs('2026-12-19T10:25', 'Not/AZone'), null);
+  const ba = {
+    id: 'f', type: 'flight', number: 'BA 2582', start: '2026-12-19T07:20', end: '2026-12-19T10:25',
+    from: { name: 'London Gatwick (LGW)', tz: 'Europe/London' }, to: { name: 'Lyon (LYS)', tz: 'Europe/Paris' },
+  };
+  assert.equal(journeyMinutes(ba), 125, '2 h 5 min, not 3 h 5 min');
+  assert.equal(journeyMinutes({ ...ba, to: { name: 'Lyon' } }), null, 'zones unknown');
+  assert.equal(journeyMinutes({ ...ba, start: '2026-12-01T19:00', end: '2026-12-02T07:05', from: { tz: 'America/New_York' }, to: { tz: 'Europe/London' } }), 425, 'overnight, 5 hours behind');
+  // A phone still on London time, an hour into the flight.
+  const at = (iso) => new Date(iso).getTime();
+  let nn = nowAndNext([ba], '2026-12-19T08:20', 0, at('2026-12-19T08:20:00Z'));
+  assert.equal(nn.current.length, 1);
+  assert.equal(nn.current[0].left, 65, '65 min to go (lands 09:25 London time)');
+  assert.equal(nn.current[0].pct, 48);
+  // 09:30 London: it has landed (10:25 is Lyon time).
+  nn = nowAndNext([ba], '2026-12-19T09:30', 0, at('2026-12-19T09:30:00Z'));
+  assert.equal(nn.current.length, 0);
+  // Without zones it falls back to the clock times as typed.
+  nn = nowAndNext([{ ...ba, from: { name: 'LGW' }, to: { name: 'LYS' } }], '2026-12-19T09:30', 0, at('2026-12-19T09:30:00Z'));
+  assert.equal(nn.current[0].left, 55);
+  // Find flight keeps the airports' zones.
+  const f = flightFromSchedule({ number: 'BA 2582', from: { iata: 'LGW', name: 'London Gatwick', lat: 51.15, lon: -0.19, tz: 'Europe/London', scheduled: '2026-12-19T07:20' }, to: { iata: 'LYS', name: 'Lyon', tz: 'Europe/Paris', scheduled: '2026-12-19T10:25' } });
+  assert.equal(f.from.tz, 'Europe/London');
+  assert.equal(f.to.tz, 'Europe/Paris');
+});

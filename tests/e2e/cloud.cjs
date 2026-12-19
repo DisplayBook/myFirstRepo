@@ -54,8 +54,8 @@ async function getProxy() {
       if (String(url).startsWith('https://aerodatabox.p.rapidapi.com/flights/number/BA2582/2026-12-19')) {
         flightLookups++;
         return Response.json([{ number: 'BA 2582', status: 'Expected', codeshareStatus: 'IsOperator', airline: { name: 'British Airways' }, aircraft: { model: 'Airbus A320' },
-          departure: { airport: { iata: 'LGW', name: 'London Gatwick', municipalityName: 'London', location: { lat: 51.1481, lon: -0.1903 } }, scheduledTime: { local: '2026-12-19 07:20+00:00' }, revisedTime: { local: '2026-12-19 07:50+00:00' }, terminal: 'S', gate: '' },
-          arrival: { airport: { iata: 'INN', name: 'Innsbruck', municipalityName: 'Innsbruck', location: { lat: 47.2602, lon: 11.344 } }, scheduledTime: { local: '2026-12-19 10:25+01:00' } } }]);
+          departure: { airport: { iata: 'LGW', name: 'London Gatwick', municipalityName: 'London', timeZone: 'Europe/London', location: { lat: 51.1481, lon: -0.1903 } }, scheduledTime: { local: '2026-12-19 07:20+00:00' }, revisedTime: { local: '2026-12-19 07:50+00:00' }, terminal: 'S', gate: '' },
+          arrival: { airport: { iata: 'INN', name: 'Innsbruck', municipalityName: 'Innsbruck', timeZone: 'Europe/Vienna', location: { lat: 47.2602, lon: 11.344 } }, scheduledTime: { local: '2026-12-19 10:25+01:00' } } }]);
       }
       if (String(url).startsWith('https://places.googleapis.com/')) {
         placeCalls.push(JSON.parse(init.body));
@@ -472,6 +472,8 @@ async function main() {
       const tile = alice.locator('#day-2026-12-19 .ev', { hasText: /Fly London Gatwick/ });
       await tile.getByText(/Delayed 30 min · departs 07:50/).waitFor({ timeout: 15000 });
       await tile.getByText(/Airline schedule \(AeroDataBox\)/).waitFor();
+      // 07:20 London → 10:25 Innsbruck (an hour ahead): a 2 h 5 min flight.
+      await tile.getByText(/arrives 10:25 · 2 h 5 min flight/).waitFor();
       assert.equal(flightLookups, looked + 1, 'one schedule look-up, by itself');
       assert.equal(upstreamCalls.length, ai, 'no AI web search');
       await alice.clock.resume();
