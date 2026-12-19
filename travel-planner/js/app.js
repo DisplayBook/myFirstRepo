@@ -4,7 +4,7 @@ import {
   fmtDate, fmtTime, fmtDuration, fmtDistance, fmtUntil, diffMinutes, addMinutes, hasCoords, shortName,
   haversineKm, greatCircle, decodePolyline, knownPlaces, itemTitle, countdownTarget, splitDuration, driveMinutes, itemEnd, validateItem,
   cleanItem, eventsForItem, dayAgenda, tripSpan, defaultDay, driveLegs, hotelForNight, toICS, formatFlightNo, eventSpan, nowAndNext, flightFromSchedule, bendLine, placesOffMap,
-  flightCheckDue, LIVE_FLIGHT_DAYS, statusFromSchedule,
+  flightCheckDue, LIVE_FLIGHT_DAYS, statusFromSchedule, journeyMs, journeyMinutes,
 } from './logic.js';
 import * as store from './store.js';
 import { aiProxyUrl } from './config.js';
@@ -361,7 +361,8 @@ function eventMeta(ev) {
   } else if (placeName && !ev.label.includes(placeName)) bits.push(placeName);
   if (ev.kind === 'depart' && it.end) {
     const sameDay = datePart(it.end) === datePart(it.start);
-    bits.push(`arrives ${t12(timePart(it.end))}${sameDay ? '' : ` (${fmtDate(datePart(it.end))})`}`);
+    const long = journeyMinutes(withZones(it)); // allows for the time difference
+    bits.push(`arrives ${t12(timePart(it.end))}${sameDay ? '' : ` (${fmtDate(datePart(it.end))})`}${long ? ` · ${fmtDuration(long)} flight` : ''}`);
   }
   if (ev.kind === 'checkin' && it.end) {
     const n = daysBetween(datePart(it.start), datePart(it.end));
@@ -524,7 +525,9 @@ function daySection(d, { today, now, nn, days, wx, ski }) {
   const nowKeys = new Set((isToday ? nn?.current || [] : []).map((c) => evKey(c.ev)));
   let rows = '';
   for (const ev of ag.events) {
-    const state = d < today ? 'past' : !isToday ? '' : nowKeys.has(evKey(ev)) ? 'now' : eventSpan(ev)[1] <= now ? 'past' : '';
+    const exact = ev.kind === 'depart' ? journeyMs(withZones(ev.item)) : null;
+    const over = exact ? Date.now() >= exact[1] : eventSpan(ev)[1] <= now;
+    const state = d < today ? 'past' : !isToday ? '' : nowKeys.has(evKey(ev)) ? 'now' : over ? 'past' : '';
     rows += eventRow(ev, { live: true, state });
   }
   return `<section class="day ${isToday ? 'is-today' : ''} ${d < today ? 'is-past' : ''}" id="day-${d}" data-day="${d}">
@@ -581,7 +584,7 @@ function renderToday(arg) {
   const shown = days.includes(focus) || !focus ? days : [...days, focus].sort();
   S.viewDay = focus;
   const now = localDateTime();
-  const nn = shown.includes(today) ? nowAndNext(S.items, now, bufferPct()) : null;
+  const nn = shown.includes(today) ? nowAndNext(S.items.map(withZones), now, bufferPct(), Date.now()) : null;
   const ski = isSkiTrip(S.meta, S.items, S.packing);
   const wxPlaces = weatherPlaces(S.items, shown, tripDestination(S.meta, S.items));
   const wx = cachedWeather(wxPlaces);
@@ -757,6 +760,17 @@ const ago = (t) => {
 const liveKey = (kind, it) => (kind === 'flight'
   ? `flight:${it.id}:${it.number}:${it.start}`
   : `road:${it.id}:${it.start}:${it.from?.lat},${it.from?.lon}>${it.to?.lat},${it.to?.lon}`);
+
+/**
+ * A flight with its airports' time zones: saved on the booking (Find flight,
+ * or added by a live check), else from the last airline-schedule status.
+ */
+function withZones(it) {
+  if (it.type !== 'flight' || (it.from?.tz && it.to?.tz)) return it;
+  const d = liveGet(liveKey('flight', it))?.data;
+  if (!d?.depTz || !d?.arrTz) return it;
+  return { ...it, from: { ...it.from, tz: it.from?.tz || d.depTz }, to: { ...it.to, tz: it.to?.tz || d.arrTz } };
+}
 
 /** Live box under a flight or drive tile on the Today screen. */
 function liveHtml(ev) {
@@ -940,6 +954,11 @@ async function checkLive(kind, itemId) {
         const fromSchedule = await fetchFlightSchedule(it.number, datePart(it.start))
           .then((list) => list.map((f) => statusFromSchedule(f, datePart(it.start))).find(Boolean))
           .catch(() => null);
+        // Keep the airports' time zones on the booking, so flight times allow for the time difference.
+        if (fromSchedule?.depTz && fromSchedule.arrTz && (!it.from?.tz || !it.to?.tz) && canEdit() && it.from && it.to) {
+          const withTz = cleanItem({ ...it, from: { ...it.from, tz: it.from.tz || fromSchedule.depTz }, to: { ...it.to, tz: it.to.tz || fromSchedule.arrTz } });
+          write((b, id) => b.saveItem(id, withTz)).catch(() => {});
+        }
         if (fromSchedule && fromSchedule.status !== 'unknown') { liveSet(k, fromSchedule); return; }
       }
       const data = await flightStatus(await aiAuth(), {

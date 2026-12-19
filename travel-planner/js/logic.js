@@ -620,17 +620,66 @@ export function eventSpan(ev) {
 }
 
 /**
+ * A local time ("YYYY-MM-DDTHH:MM") in an IANA time zone ("Europe/Paris") as
+ * milliseconds since 1970, or null if either is missing or unknown.
+ */
+export function localToMs(local, tz) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(local || '');
+  if (!m || !tz) return null;
+  let fmt;
+  try { fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return null; }
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  // The zone's offset at a moment: what its clock shows, minus UTC.
+  const offsetAt = (ms) => {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - Math.floor(ms / 60000) * 60000;
+  };
+  let ms = wall - offsetAt(wall);
+  ms = wall - offsetAt(ms); // again, in case the first guess was across a clock change
+  return ms;
+}
+
+/**
+ * A flight's (or train's) departure and arrival as moments, using each end's
+ * time zone (`from.tz`, `to.tz`): times are stored as local clock times, so
+ * a 07:20 London → 10:25 Lyon flight is 2 h 5 min, not 3 h 5 min. Null when
+ * the zones aren't known.
+ */
+export function journeyMs(it) {
+  if (!it?.start || !it?.end) return null;
+  const a = localToMs(it.start, it.from?.tz);
+  const b = localToMs(it.end, it.to?.tz);
+  return a !== null && b !== null && b > a ? [a, b] : null;
+}
+
+/** How long a flight takes, in minutes, allowing for the time difference (null if the zones aren't known). */
+export function journeyMinutes(it) {
+  const ms = journeyMs(it);
+  return ms ? Math.round((ms[1] - ms[0]) / 60000) : null;
+}
+
+/**
  * What's on at `now` ("YYYY-MM-DDTHH:MM") and what's next. Looks across days,
  * so a flight that left last night still shows as in progress.
  * Returns { current: [{ ev, start, end, left, pct }], next: ev | null }.
+ * With `nowMs`, flights whose airports' time zones are known are timed exactly
+ * (the phone's clock and the two airports' clocks can all differ).
  */
-export function nowAndNext(items, now, bufferPct = 0) {
+export function nowAndNext(items, now, bufferPct = 0, nowMs = null) {
   const evs = [];
   for (const it of items) for (const e of eventsForItem(it, bufferPct)) evs.push(e);
   sortEvents(evs);
   const current = [];
   for (const ev of evs) {
     const [start, end] = eventSpan(ev);
+    const exact = nowMs !== null && ev.kind === 'depart' ? journeyMs(ev.item) : null;
+    if (exact) {
+      if (exact[0] <= nowMs && nowMs < exact[1]) {
+        const total = Math.max(1, exact[1] - exact[0]);
+        current.push({ ev, start, end, left: Math.max(1, Math.round((exact[1] - nowMs) / 60000)), pct: Math.min(100, Math.max(0, Math.round(((nowMs - exact[0]) / total) * 100))) });
+      }
+      continue;
+    }
     if (start <= now && now < end) {
       const total = Math.max(1, diffMinutes(start, end));
       current.push({ ev, start, end, left: diffMinutes(now, end), pct: Math.min(100, Math.max(0, Math.round((diffMinutes(start, now) / total) * 100))) });
@@ -822,9 +871,10 @@ export function flightFromSchedule(f, typedNumber = '') {
     const base = e.name ? (e.iata && !e.name.includes(`(${e.iata})`) ? `${e.name} (${e.iata})` : e.name) : e.iata;
     if (!base) return undefined;
     const name = (e.city && !base.toLowerCase().includes(e.city.toLowerCase()) ? `${base}, ${e.city}` : base).slice(0, 200);
+    const tz = e.tz ? { tz: e.tz } : {};
     return isFinite(e.lat) && isFinite(e.lon) && e.lat !== null && e.lon !== null
-      ? { name, lat: +(+e.lat).toFixed(6), lon: +(+e.lon).toFixed(6) }
-      : { name, search: `${e.name || e.iata} airport${e.city ? `, ${e.city}` : ''}` };
+      ? { name, lat: +(+e.lat).toFixed(6), lon: +(+e.lon).toFixed(6), ...tz }
+      : { name, search: `${e.name || e.iata} airport${e.city ? `, ${e.city}` : ''}`, ...tz };
   };
   const ok = (t) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(t || '');
   const out = {};
@@ -896,5 +946,7 @@ export function statusFromSchedule(f, date) {
     baggage: '',
     note: status === 'landed' && arrLate > 0 ? `Landed ${arrLate} min late.` : '',
     source: 'Airline schedule (AeroDataBox)',
+    depTz: f.from.tz || '',
+    arrTz: f.to?.tz || '',
   };
 }
