@@ -2018,7 +2018,7 @@ function spendingCardHtml(b) {
   }
   return `<section class="card spending" id="spending">
     <div class="row"><h2 class="grow">Spending</h2><button type="button" class="btn small" data-spend-add>＋ Add spending</button></div>
-    ${groups.length ? groups.map((g) => `<h3 class="spend-day"><span>${g.date ? esc(fmtDate(g.date)) : 'No date'}</span><span class="muted">${esc(fmtMoney(g.sum, home))}${g.missing ? ' +' : ''}</span></h3>
+    ${groups.length ? groups.map((g) => `<h3 class="spend-day"><span>${g.date ? esc(fmtDate(g.date)) : 'No date'}</span><span class="muted">${esc(fmtMoney(g.sum, home))}${g.missing ? ' + uncounted' : ''}</span></h3>
       <ul class="costs">${g.rows.map((r) => {
         const c = spendCat(r.cat);
         return `<li><button type="button" class="cost-row" data-spend-edit="${esc(r.ex.id)}">
@@ -2093,7 +2093,9 @@ function openSpend(ex) {
     });
     writeExpense((b, id) => b.saveExpense(id, entry));
     closeSheet();
-    if (!ex) toast(`Added ${fmtMoney(amount, currency)}`);
+    const noRate = currency !== home && !(Number(S.meta.rates?.[currency]) > 0);
+    if (noRate) toast(`${ex ? 'Saved' : 'Added'} ${fmtMoney(amount, currency)} · not in the totals until a ${currency} exchange rate is set${canEdit() ? ' (Budget settings, below)' : ' by a trip admin'}`);
+    else if (!ex) toast(`Added ${fmtMoney(amount, currency)}`);
   };
   $('#spend-del')?.addEventListener('click', () => {
     if (!confirm(`Delete "${ex.text}"?`)) return;

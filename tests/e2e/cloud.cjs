@@ -357,6 +357,39 @@ async function main() {
       await alice.locator('.small-kpis', { hasText: 'Spent on the trip' }).waitFor();
     });
 
+    await check('spending appears without a restart once the rules are published', async () => {
+      const fsRules = async (content) => {
+        const r = await fetch('http://127.0.0.1:8085/emulator/v1/projects/demo-trips:securityRules', {
+          method: 'PUT', body: JSON.stringify({ rules: { files: [{ name: 'firestore.rules', content }] } }),
+        });
+        assert.ok(r.ok, `rules update ${r.status}`);
+      };
+      const full = fs.readFileSync(path.join(__dirname, '../../travel-planner/firestore.rules'), 'utf8');
+      const start = full.indexOf('      match /expenses/');
+      const end = full.indexOf('      match /items/');
+      try {
+        // The old rules (no spending): the app opens with an empty, refused list.
+        await fsRules(full.slice(0, start) + full.slice(end));
+        await alice.goto(`${BASE}#/today`);
+        await alice.reload();
+        await alice.goto(`${BASE}#/budget`);
+        await alice.getByRole('heading', { name: 'Budget', level: 1 }).waitFor({ timeout: 15000 });
+        await alice.locator('#spending').getByText(/anything that isn't a booking/).waitFor({ timeout: 15000 });
+        await alice.waitForTimeout(3000);
+        assert.equal(await alice.locator('#spending .cost-row', { hasText: 'Gelato' }).count(), 0, 'the old rules should hide spending');
+      } finally {
+        await fsRules(full);
+      }
+      // The rules are published; someone else logs spending; it shows up here by itself.
+      await viewer.goto(`${BASE}#/budget`);
+      await viewer.getByRole('button', { name: '＋ Add spending' }).click();
+      await viewer.locator('#spend-form').getByLabel('Amount').fill('64');
+      await viewer.locator('#spend-form').getByLabel('What for').fill('Fondue night');
+      await viewer.locator('#spend-form').getByRole('button', { name: 'Save' }).click();
+      await viewer.locator('#spending .cost-row', { hasText: 'Fondue night' }).waitFor({ timeout: 15000 });
+      await alice.locator('#spending .cost-row', { hasText: 'Fondue night' }).waitFor({ timeout: 90000 });
+    });
+
     await check('reminders: a phone turns them on, the server gets the plan\'s reminders and sends them when due', async () => {
       const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
       await alice.goto(`${BASE}#/today`);
