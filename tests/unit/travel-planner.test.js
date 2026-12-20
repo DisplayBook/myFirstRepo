@@ -223,7 +223,7 @@ test('documents: names, sizes and icons', () => {
 });
 
 // ---------- costs & budget ----------
-import { toHome, spreadCost, budgetSummary, parseAmount, guessCurrency, fmtMoney, payment } from '../../travel-planner/js/budget.js';
+import { toHome, spreadCost, budgetSummary, parseAmount, guessCurrency, fmtMoney, payment, spendingRows } from '../../travel-planner/js/budget.js';
 
 test('budget: amounts parse in common formats', () => {
   assert.equal(parseAmount('1,234.50'), 1234.5);
@@ -268,6 +268,31 @@ test('budget: summary totals, paid, by type and day, missing rates', () => {
   assert.deepEqual(b.uncosted.map((i) => i.id), ['c1', 'd1']);
   assert.equal(b.rows.length, 3);
   assert.equal(budgetSummary([], {}).budget, null);
+});
+
+test('budget: spending without a booking counts as spent on its day', () => {
+  const meta = { currency: 'GBP', budget: 1000, rates: { EUR: 0.85 } };
+  const expenses = [
+    { id: 'x1', text: 'Lunch', amount: 40, currency: 'EUR', cat: 'food', date: '2026-12-20', at: '2026-12-20T13:00' },
+    { id: 'x2', text: 'Lift passes', amount: 300, cat: 'activity', date: '2026-12-20', at: '2026-12-20T09:00' },
+    { id: 'x3', text: 'Taxi', amount: 20, currency: 'CHF', cat: 'transport', date: '2026-12-21' },
+    { id: 'x4', text: 'Odd', amount: 5, cat: 'nonsense', date: '2026-12-19' },
+  ];
+  const b = budgetSummary([{ id: 'f', type: 'flight', start: '2026-12-19T07:20', cost: 500, paid: true }], meta, '2026-12-20', expenses);
+  assert.equal(b.spent, 34 + 300 + 5);
+  assert.equal(b.total, 500 + 339);
+  assert.equal(b.paid, 500 + 339);
+  assert.equal(b.unpaid, 0);
+  assert.equal(b.remaining, 1000 - 839);
+  assert.equal(b.byCat.food, 34);
+  assert.equal(b.byCat.activity, 300);
+  assert.equal(b.byCat.other, 5);
+  assert.equal(b.byDay['2026-12-20'], 334);
+  assert.deepEqual(b.missingRates, ['CHF']);
+  // Newest first; same day by time logged.
+  assert.deepEqual(b.spending.map((r) => r.ex.id), ['x3', 'x1', 'x2', 'x4']);
+  assert.equal(spendingRows([{ id: 'y', text: 'x', amount: 'abc' }]).length, 0);
+  assert.equal(budgetSummary([], meta).spent, 0);
 });
 
 // ---------- scanning ----------

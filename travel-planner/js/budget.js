@@ -76,8 +76,35 @@ export function payment(it) {
   return { status: 'none', paid: 0, due: cost, balanceDue: it.balanceDue || '' };
 }
 
-/** Everything the Budget screen shows. Amounts are in the home currency. */
-export function budgetSummary(items, meta = {}, today = '') {
+/** Categories for spending that isn't a booking. */
+export const SPEND_CATS = {
+  food: { icon: '🍽️', label: 'Food & drink', color: '#e8833a' },
+  groceries: { icon: '🛒', label: 'Groceries', color: '#5aa469' },
+  activity: { icon: '🎟️', label: 'Activities & passes', color: '#8e6cd1' },
+  transport: { icon: '🚕', label: 'Fuel, taxis & tolls', color: '#3d8bd4' },
+  shopping: { icon: '🛍️', label: 'Shopping & gifts', color: '#d45d9b' },
+  other: { icon: '💳', label: 'Other spending', color: '#7c8a96' },
+};
+export const spendCat = (k) => SPEND_CATS[k] || SPEND_CATS.other;
+
+/** Spending entries as rows in the home currency, newest first. */
+export function spendingRows(expenses = [], meta = {}) {
+  const home = homeCurrency(meta);
+  const rates = meta.rates || {};
+  return expenses
+    .filter((x) => isFinite(Number(x.amount)))
+    .map((x) => {
+      const currency = x.currency || home;
+      return { ex: x, amount: Number(x.amount), currency, value: toHome(x.amount, currency, home, rates), cat: SPEND_CATS[x.cat] ? x.cat : 'other' };
+    })
+    .sort((a, b) => String(b.ex.date || '').localeCompare(String(a.ex.date || '')) || String(b.ex.at || '').localeCompare(String(a.ex.at || '')));
+}
+
+/**
+ * Everything the Budget screen shows. Amounts are in the home currency.
+ * expenses: spending not tied to a booking; it counts as spent (paid) on its date.
+ */
+export function budgetSummary(items, meta = {}, today = '', expenses = []) {
   const home = homeCurrency(meta);
   const rates = meta.rates || {};
   const byType = Object.fromEntries(Object.keys(TYPES).map((k) => [k, 0]));
@@ -104,6 +131,17 @@ export function budgetSummary(items, meta = {}, today = '') {
     byType[it.type] = (byType[it.type] || 0) + value;
     for (const s of spreadCost(it, value)) byDay[s.date] = (byDay[s.date] || 0) + s.amount;
   }
+  const spending = spendingRows(expenses, meta);
+  const byCat = Object.fromEntries(Object.keys(SPEND_CATS).map((k) => [k, 0]));
+  let spent = 0;
+  for (const r of spending) {
+    if (r.value === null) { missingRates.add(r.currency); continue; }
+    spent += r.value;
+    byCat[r.cat] += r.value;
+    if (r.ex.date) byDay[r.ex.date] = (byDay[r.ex.date] || 0) + r.value;
+  }
+  total += spent;
+  paid += spent;
   rows.sort((a, b) => String(a.item.start || '').localeCompare(String(b.item.start || '')));
   // What's still to pay, soonest deadline first (balance-due date, else the booking's start).
   const upcoming = rows.filter((r) => r.dueLocal > 0.005)
@@ -117,6 +155,7 @@ export function budgetSummary(items, meta = {}, today = '') {
     home, total, paid, unpaid: total - paid, budget,
     remaining: budget === null ? null : budget - total,
     byType, byDay, rows, upcoming, uncosted, missingRates: [...missingRates].sort(),
+    spending, spent, byCat,
   };
 }
 

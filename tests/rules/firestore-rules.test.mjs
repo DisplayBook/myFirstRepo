@@ -152,6 +152,22 @@ test('packing lists: anyone on the trip can add, tick and remove; nothing else',
   await assertFails(setDoc(doc(v, 'trips', TRIP, 'items', 'i9'), { type: 'flight', start: 'x' }));
 });
 
+test('spending: anyone on the trip can log, edit and remove; nothing else', async () => {
+  await createTrip('alice');
+  const v = db('viewer');
+  const ref = doc(v, 'trips', TRIP, 'expenses', 'ex1');
+  await assertSucceeds(setDoc(ref, { text: 'Lunch on the slopes', amount: 54.5, currency: 'EUR', cat: 'food', date: '2026-12-20', who: 'Alex', note: 'Chalet', at: 'now', by: 'Viewer' }));
+  await assertSucceeds(setDoc(ref, { text: 'Lunch', amount: 60, cat: 'food', date: '2026-12-20' }));
+  await assertSucceeds(getDocs(collection(db('alice'), 'trips', TRIP, 'expenses')));
+  await assertSucceeds(deleteDoc(ref));
+  await assertFails(setDoc(doc(v, 'trips', TRIP, 'expenses', 'bad1'), { text: 'x', amount: 1, evil: true }), 'unknown fields');
+  await assertFails(setDoc(doc(v, 'trips', TRIP, 'expenses', 'bad2'), { text: '', amount: 1 }), 'empty text');
+  await assertFails(setDoc(doc(v, 'trips', TRIP, 'expenses', 'bad3'), { text: 'x', amount: '12' }), 'amount not a number');
+  await assertFails(setDoc(doc(v, 'trips', TRIP, 'expenses', 'bad4'), { text: 'x', amount: -5 }), 'negative');
+  await assertFails(setDoc(doc(v, 'trips', TRIP, 'expenses', 'bad5'), { text: 'x', amount: 1, note: 'y'.repeat(501) }), 'note too long');
+  await assertFails(setDoc(doc(db(null), 'trips', TRIP, 'expenses', 'bad6'), { text: 'x', amount: 1 }), 'signed out');
+});
+
 test('to-do list: anyone on the trip can add, tick and remove; nothing else', async () => {
   await createTrip('alice');
   const v = db('viewer');

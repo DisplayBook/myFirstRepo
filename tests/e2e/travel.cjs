@@ -430,6 +430,43 @@ async function main() {
       await page.locator('#sheet').getByRole('button', { name: 'Cancel' }).click();
     });
 
+    await check('spending not tied to a booking: add, edit, delete', async () => {
+      const card = page.locator('#spending');
+      await card.getByText(/anything that isn't a booking/).waitFor();
+      await card.getByRole('button', { name: '＋ Add spending' }).click();
+      const form = page.locator('#spend-form');
+      // Defaults: home currency and today's date.
+      assert.equal(await form.getByLabel('Currency').inputValue(), 'GBP');
+      assert.equal(await form.getByLabel('Date').inputValue(), '2026-12-02');
+      await form.getByLabel('Amount').fill('30');
+      await form.getByLabel('What for').fill('Lunch at Chelsea Market');
+      await form.getByLabel('Category').selectOption('food');
+      await form.getByLabel('Who paid').fill('Alex');
+      await form.getByRole('button', { name: 'Save' }).click();
+      await page.getByText('Added £30.00').waitFor();
+      await card.locator('.cost-row', { hasText: 'Lunch at Chelsea Market' }).getByText('Food & drink · Alex paid').waitFor();
+      // It counts in the totals: £640 bookings + £30 spent.
+      await page.locator('.kpi-label', { hasText: 'Total spend' }).waitFor();
+      await page.locator('.kpi', { hasText: '£670.00' }).waitFor();
+      await page.locator('.small-kpis', { hasText: 'Spent on the trip' }).getByText('£30.00').waitFor();
+      await page.locator('.small-kpis', { hasText: '£646.00' }).waitFor();
+      await page.locator('.bars li', { hasText: 'Food & drink' }).getByText('£30.00').waitFor();
+      await shot(page, '08c-spending');
+      // Edit the amount, then delete it.
+      await card.locator('.cost-row', { hasText: 'Lunch at Chelsea Market' }).click();
+      assert.equal(await form.getByLabel('Amount').inputValue(), '30');
+      await form.getByLabel('Amount').fill('42.50');
+      await form.getByRole('button', { name: 'Save' }).click();
+      await card.getByText('£42.50').first().waitFor();
+      await page.locator('.kpi', { hasText: '£682.50' }).waitFor();
+      page.once('dialog', (d) => d.accept());
+      await card.locator('.cost-row', { hasText: 'Lunch at Chelsea Market' }).click();
+      await form.getByRole('button', { name: 'Delete' }).click();
+      await card.getByText(/anything that isn't a booking/).waitFor();
+      await page.locator('.kpi-label', { hasText: 'Planned spend' }).waitFor();
+      await page.locator('.kpi', { hasText: '£640.00' }).waitFor();
+    });
+
     await check('trip settings: local-only sharing note, buffer change, calendar export', async () => {
       await page.getByRole('link', { name: 'Settings', exact: true }).click();
       await page.getByText('This trip is only on this device.').first().waitFor();

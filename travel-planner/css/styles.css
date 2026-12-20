@@ -742,3 +742,8 @@ body.locked main, body.locked .topbar, body.locked .tabbar, body.locked #fab { v
 /* The page behind an open sheet doesn't scroll (see lockPage). */
 body.page-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: hidden; }
 .sheet { overscroll-behavior: contain; }
+
+/* Spending log on the Budget tab */
+.spending .row h2 { margin: 0; }
+.spend-day { display: flex; justify-content: space-between; gap: 8px; margin: 14px 0 2px; font-size: .9rem; font-weight: 600; color: var(--muted); }
+.spend-day:first-of-type { margin-top: 10px; }
