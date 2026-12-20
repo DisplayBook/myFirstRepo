@@ -294,15 +294,26 @@ const cloud = {
       unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'items'), { includeMetadataChanges: true }, (snap) => {
         items = snap.docs.map((d) => ({ ...d.data(), id: d.id })); itemsMeta = snap.metadata; send();
       }, onErr));
-      unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'packing'), (snap) => {
-        packing = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
-      }, () => { packing = []; send(); })); // rules not updated yet: packing just stays empty
-      unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'todos'), (snap) => {
-        todos = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
-      }, () => { todos = []; send(); })); // rules not updated yet: the to-do list just stays empty
-      unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'expenses'), (snap) => {
-        expenses = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
-      }, () => { expenses = []; send(); })); // rules not updated yet: spending just stays empty
+      // Lists anyone on the trip can change. If the database rules haven't been
+      // updated yet they're refused: show them empty and try again every minute,
+      // so they appear as soon as the new rules are published (no restart needed).
+      const shared = (name, set) => {
+        let unsub = () => {};
+        let timer = null;
+        const sub = () => {
+          unsub = fs.onSnapshot(fs.collection(db, 'trips', id, name), (snap) => {
+            set(snap.docs.map((d) => ({ ...d.data(), id: d.id }))); send();
+          }, () => {
+            set([]); send();
+            if (!stopped) timer = setTimeout(sub, 60000);
+          });
+        };
+        sub();
+        unsubs.push(() => { clearTimeout(timer); unsub(); });
+      };
+      shared('packing', (v) => { packing = v; });
+      shared('todos', (v) => { todos = v; });
+      shared('expenses', (v) => { expenses = v; });
       unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'files'), (snap) => {
         files = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
       }, (err) => { files = []; send(); onErr(err); }));
