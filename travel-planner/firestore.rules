@@ -86,6 +86,23 @@ service cloud.firestore {
           && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 500));
       }
 
+      // Spending not tied to a booking (coffee, lift passes, shopping...).
+      // Like the to-do list, anyone on the trip can log it.
+      match /expenses/{expenseId} {
+        allow read, delete: if canRead(tripId);
+        allow create, update: if canRead(tripId)
+          && expenseId.size() <= 40
+          && request.resource.data.keys().hasOnly(['text', 'amount', 'currency', 'cat', 'date', 'who', 'note', 'at', 'by'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 120
+          && request.resource.data.amount is number
+          && request.resource.data.amount >= 0
+          && request.resource.data.amount < 10000000
+          && (!('currency' in request.resource.data) || (request.resource.data.currency is string && request.resource.data.currency.size() <= 3))
+          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 500));
+      }
+
       match /items/{itemId} {
         allow read: if canRead(tripId);
         allow create, update: if isAdmin(tripId)

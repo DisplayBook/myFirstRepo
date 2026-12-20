@@ -62,8 +62,8 @@ const local = {
   kind: 'local',
   open(id, onData, onStatus) {
     const cb = (data) => onData(data
-      ? { meta: data.meta || {}, items: Object.values(data.items || {}), files: Object.values(data.files || {}), packing: Object.values(data.packing || {}), todos: Object.values(data.todos || {}), role: 'admin', exists: true }
-      : { meta: {}, items: [], files: [], packing: [], todos: [], role: 'admin', exists: false });
+      ? { meta: data.meta || {}, items: Object.values(data.items || {}), files: Object.values(data.files || {}), packing: Object.values(data.packing || {}), todos: Object.values(data.todos || {}), expenses: Object.values(data.expenses || {}), role: 'admin', exists: true }
+      : { meta: {}, items: [], files: [], packing: [], todos: [], expenses: [], role: 'admin', exists: false });
     if (!listeners.has(id)) listeners.set(id, new Set());
     listeners.get(id).add(cb);
     onStatus({ state: 'local' });
@@ -97,7 +97,7 @@ const local = {
   },
   async snapshot(id) {
     const d = readJSON(tripKey(id), null);
-    return d ? { meta: d.meta || {}, items: Object.values(d.items || {}), files: Object.values(d.files || {}), packing: Object.values(d.packing || {}), todos: Object.values(d.todos || {}) } : null;
+    return d ? { meta: d.meta || {}, items: Object.values(d.items || {}), files: Object.values(d.files || {}), packing: Object.values(d.packing || {}), todos: Object.values(d.todos || {}), expenses: Object.values(d.expenses || {}) } : null;
   },
   async addFile(id, meta, blob) {
     await idbPut(meta.id, blob);
@@ -133,6 +133,18 @@ const local = {
   async deleteTodo(id, todoId) {
     const d = readJSON(tripKey(id), { meta: {}, items: {} });
     delete d.todos?.[todoId];
+    writeJSON(tripKey(id), d);
+    emitLocal(id);
+  },
+  async saveExpense(id, ex) {
+    const d = readJSON(tripKey(id), { meta: {}, items: {} });
+    d.expenses = { ...d.expenses, [ex.id]: ex };
+    if (!writeJSON(tripKey(id), d)) throw new Error('Could not save: device storage is full');
+    emitLocal(id);
+  },
+  async deleteExpense(id, exId) {
+    const d = readJSON(tripKey(id), { meta: {}, items: {} });
+    delete d.expenses?.[exId];
     writeJSON(tripKey(id), d);
     emitLocal(id);
   },
@@ -229,11 +241,11 @@ const cloud = {
     let stopped = false;
     let live = false;
     const unsubs = [];
-    let meta = null, metaExists = null, items = null, files = null, role = null, packing = null, todos = null;
+    let meta = null, metaExists = null, items = null, files = null, role = null, packing = null, todos = null, expenses = null;
     let metaMeta = null, itemsMeta = null;
     const send = () => {
-      if (items === null || metaExists === null || files === null || role === null || packing === null || todos === null) return;
-      const data = { meta: meta || {}, items, files, role, packing, todos, exists: metaExists || items.length > 0 };
+      if (items === null || metaExists === null || files === null || role === null || packing === null || todos === null || expenses === null) return;
+      const data = { meta: meta || {}, items, files, role, packing, todos, expenses, exists: metaExists || items.length > 0 };
       live = true;
       onData(data);
       if (data.exists) saveSnapshot(id, data);
@@ -288,6 +300,9 @@ const cloud = {
       unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'todos'), (snap) => {
         todos = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
       }, () => { todos = []; send(); })); // rules not updated yet: the to-do list just stays empty
+      unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'expenses'), (snap) => {
+        expenses = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
+      }, () => { expenses = []; send(); })); // rules not updated yet: spending just stays empty
       unsubs.push(fs.onSnapshot(fs.collection(db, 'trips', id, 'files'), (snap) => {
         files = snap.docs.map((d) => ({ ...d.data(), id: d.id })); send();
       }, (err) => { files = []; send(); onErr(err); }));
@@ -349,6 +364,8 @@ const cloud = {
     await Promise.all(pk.docs.map((d) => fs.deleteDoc(d.ref)));
     const td = await fs.getDocs(fs.collection(db, 'trips', id, 'todos')).catch(() => ({ docs: [] }));
     await Promise.all(td.docs.map((d) => fs.deleteDoc(d.ref)));
+    const ex = await fs.getDocs(fs.collection(db, 'trips', id, 'expenses')).catch(() => ({ docs: [] }));
+    await Promise.all(ex.docs.map((d) => fs.deleteDoc(d.ref)));
     const invites = await fs.getDocs(fs.collection(db, 'trips', id, 'invites'));
     await Promise.all(invites.docs.map((d) => fs.deleteDoc(d.ref)));
     await fs.deleteDoc(fs.doc(db, 'trips', id));
@@ -398,6 +415,16 @@ const cloud = {
   async deleteTodo(id, todoId) {
     const { fs, db } = await loadCloud();
     await fs.deleteDoc(fs.doc(db, 'trips', id, 'todos', todoId));
+  },
+  // Spending: one document each, like to-dos.
+  async saveExpense(id, ex) {
+    const { fs, db } = await loadCloud();
+    const { id: eid, ...data } = ex;
+    await fs.setDoc(fs.doc(db, 'trips', id, 'expenses', eid), data);
+  },
+  async deleteExpense(id, exId) {
+    const { fs, db } = await loadCloud();
+    await fs.deleteDoc(fs.doc(db, 'trips', id, 'expenses', exId));
   },
   // Ideas live in the trip document; arrayUnion/arrayRemove keep two people
   // saving at the same time from overwriting each other.
@@ -454,6 +481,7 @@ export async function moveToCloud(id) {
   await Promise.all(snap.items.map((it) => cloud.saveItem(id, it)));
   if (snap.packing.length) await cloud.savePack(id, snap.packing).catch(() => {});
   await Promise.all(snap.todos.map((t) => cloud.saveTodo(id, t).catch(() => {})));
+  await Promise.all((snap.expenses || []).map((x) => cloud.saveExpense(id, x).catch(() => {})));
   for (const f of snap.files) {
     const blob = await local.getFile(id, f).catch(() => null);
     if (blob) await cloud.addFile(id, f, blob);

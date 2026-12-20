@@ -13,7 +13,7 @@ import { searchPlaces, setPlaceProvider, placeToSave, driveRoute, cachedRoute, c
 import { showMap, destroyMap } from './map.js';
 import { ACCEPT, prepareFile, fmtBytes, fileIcon, isImage, safeName } from './files.js';
 import { EMERGENCY, tripCountry, fcdoUrl, STATE_DEPT_URL, DOC_KINDS, telHref, bookingPhones, SAFETY_LEVELS } from './essentials.js';
-import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment } from './budget.js';
+import { CURRENCIES, homeCurrency, fmtMoney, hasCost, budgetSummary, parseAmount, payment, SPEND_CATS, spendCat } from './budget.js';
 import { REPLIES_TOOL, extractBookings, transcribe, normalizeBookings, placesToLocate, friendlyError, flightStatus, roadConditions, travelSafety, guessTime, askTrip, flightDetails, normalizeFlightLookup, suggestPacking } from './ai.js';
 import { SHARED, PACK_CATEGORIES, TEMPLATES, categoryLabel, splitPacking, expandItems, templateItems, progress as packProgress, groupByCategory, resolveWho, packingTripContext } from './packing.js';
 import { REMINDER_KINDS, ALL_KINDS, buildReminders, remindersHash } from './reminders.js';
@@ -40,6 +40,7 @@ const S = {
   files: [], // attached documents (metadata only)
   packing: [], // packing list: people and items
   todos: [], // to-do list
+  expenses: [], // spending not tied to a booking
   role: 'admin', // 'admin' can edit; 'viewer' opened a view-only link
   exists: null,
   status: { state: 'idle' },
@@ -103,11 +104,11 @@ const prefetched = new Set();
 function openTrip(id, kind) {
   if (S.close) S.close();
   S.trip = { id, kind };
-  S.meta = {}; S.items = []; S.files = []; S.packing = []; S.todos = []; S.exists = null; S.sig = ''; S.role = kind === 'cloud' ? 'viewer' : 'admin';
+  S.meta = {}; S.items = []; S.files = []; S.packing = []; S.todos = []; S.expenses = []; S.exists = null; S.sig = ''; S.role = kind === 'cloud' ? 'viewer' : 'admin';
   S.settings = store.setSettings({ currentTrip: id });
   S.close = store.backendFor(kind).open(id, (data) => {
     const roleChanged = S.role !== (data.role || 'admin');
-    S.meta = data.meta; S.items = data.items; S.files = data.files || []; S.packing = data.packing || []; S.todos = data.todos || []; S.exists = data.exists;
+    S.meta = data.meta; S.items = data.items; S.files = data.files || []; S.packing = data.packing || []; S.todos = data.todos || []; S.expenses = data.expenses || []; S.exists = data.exists;
     S.role = data.role || 'admin';
     S.onFiles?.();
     if (kind === 'cloud' && navigator.onLine && S.files.length && !prefetched.has(id)) {
@@ -115,7 +116,7 @@ function openTrip(id, kind) {
       setTimeout(() => store.backendFor('cloud').prefetch(id, S.files).catch(() => {}), 3000);
     }
     if (data.meta.name) store.rememberTrip({ id, name: data.meta.name, kind });
-    const sig = JSON.stringify([data.meta, data.items, S.files.map((f) => [f.id, f.itemId]), S.packing, S.todos]);
+    const sig = JSON.stringify([data.meta, data.items, S.files.map((f) => [f.id, f.itemId]), S.packing, S.todos, S.expenses]);
     if (sig !== S.sig || roleChanged) { S.sig = sig; render({ fromData: true }); queueReminderSync(); }
   }, (st) => { S.status = st; renderStatus(); });
   renderStatus();
@@ -1888,21 +1889,25 @@ async function renderMap(arg) {
 
 function renderBudget() {
   if (loadingOrMissing()) return;
-  const b = budgetSummary(S.items, S.meta, localDate());
+  const b = budgetSummary(S.items, S.meta, localDate(), S.expenses);
   const home = b.home;
   const money = (n) => fmtMoney(n, home);
   const pct = b.budget ? Math.min(100, Math.round((b.total / b.budget) * 100)) : null;
   const over = b.budget !== null && b.total > b.budget;
-  const maxType = Math.max(1, ...Object.values(b.byType));
+  const maxType = Math.max(1, ...Object.values(b.byType), ...Object.values(b.byCat));
+  const catBars = [
+    ...Object.entries(b.byType).map(([k, v]) => ({ icon: TYPES[k].icon, label: TYPES[k].plural.replace(/^./, (c) => c.toUpperCase()), color: TYPES[k].color, v })),
+    ...Object.entries(b.byCat).map(([k, v]) => ({ ...SPEND_CATS[k], v })),
+  ].filter((x) => x.v > 0).sort((x, y) => y.v - x.v);
   const span = tripSpan(S.meta, S.items);
   const days = dateRange(span.start, span.end);
   const maxDay = Math.max(1, ...Object.values(b.byDay));
-  const otherCurrencies = [...new Set([...b.rows.map((r) => r.currency), ...Object.keys(S.meta.rates || {})])].filter((c) => c !== home).sort();
+  const otherCurrencies = [...new Set([...b.rows.map((r) => r.currency), ...b.spending.map((r) => r.currency), ...Object.keys(S.meta.rates || {})])].filter((c) => c !== home).sort();
 
   main.innerHTML = `<h1>Budget</h1>
     <section class="card budget-top">
       <div class="kpis">
-        <div><span class="kpi-label">Planned spend</span><strong class="kpi">${esc(money(b.total))}</strong></div>
+        <div><span class="kpi-label">${b.spent ? 'Total spend' : 'Planned spend'}</span><strong class="kpi">${esc(money(b.total))}</strong></div>
         ${b.budget !== null ? `<div><span class="kpi-label">${over ? 'Over budget' : 'Left in budget'}</span><strong class="kpi ${over ? 'bad' : 'ok'}">${esc(money(Math.abs(b.remaining)))}</strong></div>` : ''}
       </div>
       ${b.budget !== null ? `<div class="meter ${over ? 'over' : ''}" role="img" aria-label="${pct}% of the ${esc(money(b.budget))} budget planned"><span style="width:${pct}%"></span></div>
@@ -1910,20 +1915,23 @@ function renderBudget() {
       <div class="kpis small-kpis">
         <div><span class="kpi-label">Paid</span><strong>${esc(money(b.paid))}</strong></div>
         <div><span class="kpi-label">Still to pay</span><strong>${esc(money(b.unpaid))}</strong></div>
+        ${b.spent ? `<div><span class="kpi-label">Spent on the trip</span><strong>${esc(money(b.spent))}</strong></div>` : ''}
       </div>
       ${b.missingRates.length ? `<p class="warn-box">Not counted yet: costs in ${b.missingRates.map(esc).join(', ')}. Add the exchange rate below.</p>` : ''}
     </section>
 
+    ${spendingCardHtml(b)}
+
     ${b.total > 0 ? `<section class="card">
       <h2>By category</h2>
-      <ul class="bars">${Object.entries(b.byType).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]).map(([k, v]) => `
-        <li><span class="bar-label">${TYPES[k].icon} ${esc(TYPES[k].plural.replace(/^./, (c) => c.toUpperCase()))}</span>
-          <span class="bar" style="--c:${TYPES[k].color}"><span style="width:${Math.max(2, (v / maxType) * 100)}%"></span></span>
-          <span class="bar-value">${esc(money(v))}</span></li>`).join('')}</ul>
+      <ul class="bars">${catBars.map((c) => `
+        <li><span class="bar-label">${c.icon} ${esc(c.label)}</span>
+          <span class="bar" style="--c:${c.color}"><span style="width:${Math.max(2, (c.v / maxType) * 100)}%"></span></span>
+          <span class="bar-value">${esc(money(c.v))}</span></li>`).join('')}</ul>
     </section>
     <section class="card">
       <h2>By day</h2>
-      <p class="muted small">Hotel and car hire costs are spread across the nights and days they cover.</p>
+      <p class="muted small">Hotel and car hire costs are spread across the nights and days they cover.${b.spent ? ' Spending counts on the day it was logged.' : ''}</p>
       <ul class="bars days">${days.map((d, i) => `
         <li><a class="bar-label" href="#/today/${d}">Day ${i + 1} · ${esc(fmtDate(d))}</a>
           <span class="bar" style="--c:var(--accent)"><span style="width:${b.byDay[d] ? Math.max(2, (b.byDay[d] / maxDay) * 100) : 0}%"></span></span>
@@ -1989,6 +1997,109 @@ function renderBudget() {
     await write((bk, id) => bk.saveMeta(id, { currency, budget: budget ?? 0, rates }));
     toast('Budget saved');
   };
+}
+
+// ---------- Spending ----------
+// Money spent that isn't a booking (meals, lift passes, fuel...). Like the
+// to-do list, anyone on the trip can log it, view-only phones included.
+
+const SPEND_CUR_KEY = () => `spendcur:${S.trip?.id}`;
+function lastSpendCurrency() { try { return localStorage.getItem(SPEND_CUR_KEY()) || ''; } catch { return ''; } }
+
+function spendingCardHtml(b) {
+  const home = b.home;
+  const groups = [];
+  for (const r of b.spending) {
+    const d = r.ex.date || '';
+    if (!groups.length || groups[groups.length - 1].date !== d) groups.push({ date: d, rows: [], sum: 0, missing: false });
+    const g = groups[groups.length - 1];
+    g.rows.push(r);
+    if (r.value === null) g.missing = true; else g.sum += r.value;
+  }
+  return `<section class="card spending" id="spending">
+    <div class="row"><h2 class="grow">Spending</h2><button type="button" class="btn small" data-spend-add>＋ Add spending</button></div>
+    ${groups.length ? groups.map((g) => `<h3 class="spend-day"><span>${g.date ? esc(fmtDate(g.date)) : 'No date'}</span><span class="muted">${esc(fmtMoney(g.sum, home))}${g.missing ? ' +' : ''}</span></h3>
+      <ul class="costs">${g.rows.map((r) => {
+        const c = spendCat(r.cat);
+        return `<li><button type="button" class="cost-row" data-spend-edit="${esc(r.ex.id)}">
+          <span aria-hidden="true">${c.icon}</span>
+          <span class="cost-name"><strong>${esc(r.ex.text)}</strong><span class="muted small">${esc(c.label)}${r.ex.who ? ` · ${esc(r.ex.who)} paid` : ''}${r.ex.note ? ` · ${esc(r.ex.note.slice(0, 60))}` : ''}</span></span>
+          <span class="cost-amt">${esc(fmtMoney(r.amount, r.currency))}${r.currency !== home && r.value !== null ? `<span class="muted small">≈ ${esc(fmtMoney(r.value, home))}</span>` : ''}</span>
+        </button></li>`;
+      }).join('')}</ul>`).join('')
+    : '<p class="muted">Log meals, lift passes, fuel, souvenirs — anything that isn\'t a booking. Everyone on the trip can add to it.</p>'}
+  </section>`;
+}
+
+/** For the chat: what's been spent so far (latest 40 entries). */
+function spendingContext() {
+  if (!S.expenses.length) return '';
+  const b = budgetSummary(S.items, S.meta, localDate(), S.expenses);
+  const lines = b.spending.slice(0, 40).map((r) => `- ${r.ex.date || 'no date'}: ${r.ex.text} ${fmtMoney(r.amount, r.currency)} (${spendCat(r.cat).label}${r.ex.who ? `, ${r.ex.who} paid` : ''})`);
+  return `\n\nSpending logged on the trip (not bookings), total ${fmtMoney(b.spent, b.home)}:\n${lines.join('\n')}`;
+}
+
+async function writeExpense(fn) {
+  if (onOfflineCopy()) { toast(OFFLINE_COPY_MSG); return; }
+  const p = fn(backend(), S.trip.id);
+  if (S.trip.kind === 'cloud') {
+    p.catch((e) => toast(e.code === 'permission-denied'
+      ? 'Spending needs the updated database rules (see README: paste firestore.rules again).'
+      : `Not saved: ${e.message}`));
+    return;
+  }
+  try { await p; } catch (e) { toast(e.message); throw e; }
+}
+
+function openSpend(ex) {
+  if (onOfflineCopy()) { toast(OFFLINE_COPY_MSG); return; }
+  const home = homeCurrency(S.meta);
+  const cur = ex?.currency || lastSpendCurrency() || home;
+  const curs = [...new Set([home, cur, ...Object.keys(S.meta.rates || {}), ...CURRENCIES])];
+  const people = splitPacking(S.packing).people.map((p) => p.name);
+  const span = tripSpan(S.meta, S.items);
+  const today = localDate();
+  const date = ex?.date || today;
+  openSheet(`<form class="form" id="spend-form">
+    <div class="sheet-head"><h2>${ex ? '✎ Edit spending' : '💳 Add spending'}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></div>
+    <div class="two">
+      <label>Amount<input name="amount" inputmode="decimal" required autocomplete="off" value="${ex ? esc(ex.amount) : ''}" placeholder="0.00"></label>
+      <label>Currency<select name="currency">${curs.map((c) => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    </div>
+    <label>What for<input name="text" maxlength="120" required autocomplete="off" value="${esc(ex?.text || '')}" placeholder="e.g. Lunch at the summit"></label>
+    <div class="two">
+      <label>Category<select name="cat">${Object.entries(SPEND_CATS).map(([k, c]) => `<option value="${k}" ${k === (ex?.cat || 'food') ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select></label>
+      <label>Date<input type="date" name="date" value="${esc(date)}" ${span.start ? `min="${esc(addDays(span.start, -60))}"` : ''}></label>
+    </div>
+    <label>Who paid<input name="who" list="spend-people" maxlength="40" autocomplete="off" value="${esc(ex?.who ?? (ex ? '' : S.settings.name || ''))}"></label>
+    <datalist id="spend-people">${people.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <label>Notes<textarea name="note" rows="2" maxlength="500">${esc(ex?.note || '')}</textarea></label>
+    <div class="row">${ex ? '<button type="button" class="btn ghost danger" id="spend-del">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn">Save</button></div>
+  </form>`, ex ? 'Edit spending' : 'Add spending');
+  if (!ex) $('#spend-form [name=amount]').focus();
+  $('#spend-form').onsubmit = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const amount = parseAmount(fd.get('amount'));
+    if (amount === null || amount < 0) { toast('Amount must be a number'); return; }
+    const text = String(fd.get('text') || '').trim().slice(0, 120);
+    if (!text) { toast('Say what it was for'); return; }
+    const currency = String(fd.get('currency') || home);
+    try { localStorage.setItem(SPEND_CUR_KEY(), currency); } catch { /* ignore */ }
+    const entry = cleanItem({
+      id: ex?.id || uid(16), text, amount, currency, cat: String(fd.get('cat') || 'other'), date: String(fd.get('date') || ''),
+      who: String(fd.get('who') || '').trim().slice(0, 40), note: String(fd.get('note') || '').trim(),
+      at: ex?.at || new Date().toISOString(), by: ex ? ex.by : S.settings.name,
+    });
+    writeExpense((b, id) => b.saveExpense(id, entry));
+    closeSheet();
+    if (!ex) toast(`Added ${fmtMoney(amount, currency)}`);
+  };
+  $('#spend-del')?.addEventListener('click', () => {
+    if (!confirm(`Delete "${ex.text}"?`)) return;
+    writeExpense((b, id) => b.deleteExpense(id, ex.id));
+    closeSheet();
+  });
 }
 
 // ---------- Trip settings ----------
@@ -2433,6 +2544,9 @@ main.addEventListener('click', (e) => {
   if (lc) { checkLive(lc.dataset.liveCheck, lc.dataset.item); return; }
   const todoDel = e.target.closest('[data-todo-del]');
   if (todoDel) { writeTodo((b, id) => b.deleteTodo(id, todoDel.dataset.todoDel)); return; }
+  if (e.target.closest('[data-spend-add]')) { openSpend(null); return; }
+  const spEdit = e.target.closest('[data-spend-edit]');
+  if (spEdit) { const x = S.expenses.find((y) => y.id === spEdit.dataset.spendEdit); if (x) openSpend(x); return; }
   const todoEdit = e.target.closest('[data-todo-edit]');
   if (todoEdit) { const t = S.todos.find((x) => x.id === todoEdit.dataset.todoEdit); if (t) openTodoEdit(t); return; }
   if (e.target.closest('[data-todo-showdone]')) {
@@ -3451,7 +3565,7 @@ function openChat(mode = 'trip', { ask = '' } = {}) {
     try {
       const content = await askTrip(await aiAuth(), {
         system: M.system(),
-        context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }) + essentialsContext() + M.notes(),
+        context: buildTripContext({ meta: S.meta, items: S.items, files: S.files, now: localDateTime(), live: liveNotes(), packing: S.packing, todos: S.todos }) + essentialsContext() + spendingContext() + M.notes(),
         history: before.filter((m) => !m.error).slice(-20).map((m) => ({ role: m.role, text: m.text })),
         question: text,
         extraTools: M.tools,

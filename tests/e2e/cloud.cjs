@@ -345,6 +345,18 @@ async function main() {
       await alice.getByText('1 of 1 done').waitFor();
     });
 
+    await check('spending: a view-only phone logs spending; the admin sees it in the budget live', async () => {
+      await viewer.goto(`${BASE}#/budget`);
+      await viewer.getByRole('button', { name: '＋ Add spending' }).click();
+      const form = viewer.locator('#spend-form');
+      await form.getByLabel('Amount').fill('18.50');
+      await form.getByLabel('What for').fill('Gelato for everyone');
+      await form.getByRole('button', { name: 'Save' }).click();
+      await alice.goto(`${BASE}#/budget`);
+      await alice.locator('#spending .cost-row', { hasText: 'Gelato for everyone' }).waitFor({ timeout: 15000 });
+      await alice.locator('.small-kpis', { hasText: 'Spent on the trip' }).waitFor();
+    });
+
     await check('reminders: a phone turns them on, the server gets the plan\'s reminders and sends them when due', async () => {
       const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
       await alice.goto(`${BASE}#/today`);
