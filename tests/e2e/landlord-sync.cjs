@@ -17,7 +17,10 @@ const PORT = 8769;
 const BASE = `http://localhost:${PORT}/landlord-hub/`;
 const SHOTS = process.env.SHOTS;
 const FB_DIR = path.dirname(require.resolve('firebase/package.json'));
-const CONFIG = `export const firebaseConfig = {
+const MAIL = 'https://reminders.test';
+const mailCalls = [];
+const CONFIG = `export const reminderServer = '${MAIL}';
+export const firebaseConfig = {
   apiKey: 'demo-key', authDomain: 'demo-trips.firebaseapp.com', projectId: 'demo-trips', appId: '1:1:web:1',
   emulators: { firestore: '127.0.0.1:8085', auth: '127.0.0.1:9099' },
 };`;
@@ -41,6 +44,14 @@ async function main() {
       route.fulfill({ status: 200, contentType: 'text/javascript', body: fs.readFileSync(file) });
     });
     await context.route('**/landlord-hub/js/config.js', (route) => route.fulfill({ contentType: 'text/javascript', body: CONFIG }));
+    // A stand-in for the reminder server: records what the app sends.
+    await context.route(`${MAIL}/**`, (route) => {
+      const req = route.request();
+      const body = JSON.parse(req.postData() || '{}');
+      mailCalls.push({ device: name, path: new URL(req.url()).pathname, body, headers: req.headers() });
+      const json = new URL(req.url()).pathname === '/mail/schedule' ? { ok: true, stored: (body.items || []).length, ready: true } : { ok: true };
+      route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(json) });
+    });
     const page = await context.newPage();
     page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
     page.on('dialog', (d) => d.accept());
@@ -169,6 +180,49 @@ async function main() {
       await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
       await phone.goto(`${BASE}#/company`);
       await phone.getByText('Board meeting').waitFor(T);
+    });
+
+    await check('to-dos sync both ways, ticks included', async () => {
+      await phone.goto(`${BASE}#/todo`);
+      await phone.locator('[data-todoquick] input').fill('Chase the council about the licence');
+      await phone.locator('[data-todoquick] button').click();
+      await laptop.goto(`${BASE}#/todo`);
+      const row = laptop.locator('li.todo', { hasText: 'Chase the council' });
+      await row.waitFor(T);
+      await row.locator('input[type="checkbox"]').check();
+      await phone.locator('li.todo.is-done', { hasText: 'Chase the council' }).waitFor(T);
+    });
+
+    await check('email reminders: turn on, the dates go to the reminder server, test, turn off', async () => {
+      await laptop.goto(`${BASE}#/settings`);
+      const card = laptop.locator('#mail-card');
+      await card.locator('[data-mailto]').fill('me@example.com');
+      await card.locator('[data-mailto]').dispatchEvent('change');
+      await card.locator('[data-act="mail-on"]').check();
+      await card.getByText(/✓ On\. \d+ upcoming dates? sent/).waitFor(T);
+      const sched = mailCalls.filter((c) => c.path === '/mail/schedule').at(-1);
+      assert.equal(sched.body.email, 'me@example.com');
+      assert.ok(sched.headers['x-portfolio-id'] && sched.headers.authorization.startsWith('Bearer '));
+      assert.ok(sched.body.items.length > 5 && sched.body.items.every((i) => /^\d{4}-\d{2}-\d{2}$/.test(i.date) && Array.isArray(i.lead)));
+      await card.locator('[data-act="mail-test"]').click();
+      await laptop.locator('#toast').getByText(/Test email sent to me@example.com/).waitFor(T);
+      // Adding a dated to-do updates the list on the server.
+      const before = mailCalls.length;
+      await laptop.goto(`${BASE}#/todo`);
+      await laptop.locator('[data-act="add-todo"]').first().click();
+      await laptop.locator('#form-dialog input[name="title"]').fill('Renew the parking permit');
+      await laptop.locator('#form-dialog input[name="due"]').fill('2027-03-03');
+      await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await new Promise((r) => setTimeout(r, 4500));
+      const last = mailCalls.filter((c) => c.path === '/mail/schedule').at(-1);
+      assert.ok(mailCalls.length > before && last.body.items.some((i) => i.title === 'Renew the parking permit' && i.date === '2027-03-03' && i.lead.includes(1)));
+      // The address is this device's own: the phone isn't signed up.
+      await phone.goto(`${BASE}#/settings`);
+      assert.equal(await phone.locator('#mail-card [data-mailto]').inputValue(), '');
+      await laptop.goto(`${BASE}#/settings`);
+      await laptop.locator('#mail-card [data-act="mail-on"]').uncheck();
+      await laptop.locator('#toast').getByText('Email reminders off.').waitFor(T);
+      assert.equal(mailCalls.filter((c) => c.path === '/mail/stop').at(-1).body.email, 'me@example.com');
     });
 
     await check('the laptop sees both devices and can remove the phone', async () => {

@@ -67,6 +67,11 @@ function loadCloud() {
   cloudPromise.catch(() => { cloudPromise = null; });
   return cloudPromise;
 }
+/** This device's sign-in token, for the reminder server. */
+export async function idToken() {
+  const { auth } = await ready();
+  return auth.currentUser.getIdToken();
+}
 async function ready(msg = 'Connect to the internet and try again.') {
   const c = await loadCloud().catch(() => { throw new Error(msg); });
   await Promise.race([c.signedIn, new Promise((_, no) => setTimeout(() => no(new Error(msg)), 10000))]);

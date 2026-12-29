@@ -183,11 +183,12 @@ export function defaultData() {
     jobs: [],      // maintenance jobs: what, where, who's on it, status
     tenants: [],   // people living in each property (room, move-in/out, contact, Right to Rent)
     companies: [], // limited companies that own properties (year end, filing dates)
+    todos: [],     // your own to-do list: anything else you need to do, with an optional date and property
     done: {},      // one-off portfolio checks ticked off: { ruleId: 'YYYY-MM-DD' }
   };
 }
 
-const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs', 'contacts', 'jobs', 'tenants', 'companies'];
+const LISTS = ['properties', 'mortgages', 'insurances', 'records', 'dates', 'costs', 'contacts', 'jobs', 'tenants', 'companies', 'todos'];
 export function parseBackup(text) {
   const raw = typeof text === 'string' ? JSON.parse(text) : text;
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.properties)) throw new Error('This file is not a Landlord Hub backup.');
@@ -206,6 +207,19 @@ export function removeProperty(data, id) {
   for (const i of data.insurances) if (i.propertyIds) i.propertyIds = i.propertyIds.filter((x) => x !== id);
   data.insurances = data.insurances.filter((i) => i.scope === 'portfolio' || (i.propertyIds && i.propertyIds.length));
   for (const c of data.contacts || []) if (c.propertyIds) c.propertyIds = c.propertyIds.filter((x) => x !== id);
+  for (const x of data.todos || []) if (x.propertyId === id) x.propertyId = '';
+}
+
+// ---------- to-do ----------
+/** How far ahead a to-do reminds you (days before; the day itself always counts). */
+export const TODO_REMIND = { day: 'On the day', '1': 'The day before', '7': 'A week before', '30': 'A month before' };
+export const todoLead = (x) => (x.remind && x.remind !== 'day' ? [Number(x.remind)] : []);
+/** Open first: by date (undated last), urgent ones first on the same day; then done, most recent first. */
+export function sortTodos(list) {
+  const open = list.filter((x) => !x.done).sort((a, b) => String(a.due || '9999').localeCompare(String(b.due || '9999'))
+    || (b.priority === 'high') - (a.priority === 'high') || String(a.added || '').localeCompare(String(b.added || '')));
+  const done = list.filter((x) => x.done).sort((a, b) => String(b.done).localeCompare(String(a.done)));
+  return [...open, ...done];
 }
 
 // ---------- tenants ----------
@@ -452,7 +466,8 @@ export function toCSV(rows) {
 // different things never overwrite each other. `_k` says which list a document belongs to.
 export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost', contacts: 'contact', jobs: 'job', tenants: 'tenant', companies: 'company' };
 /** Settings that belong to this device, not the shared portfolio. */
-export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded'];
+// Email reminders are per person: each of you can have your own address and time.
+export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded', 'mailOn', 'mailTo', 'mailHour', 'mailSent', 'mailState'];
 const clean = (o) => JSON.parse(JSON.stringify(o)); // drops undefined, which Firestore refuses
 
 export function sharedMeta(data) {
@@ -463,6 +478,8 @@ export function sharedMeta(data) {
 export function toDocs(data) {
   const docs = {};
   for (const [list, kind] of Object.entries(SYNC_KINDS)) for (const x of data[list] || []) docs[x.id] = clean({ ...x, _k: kind });
+  // To-dos are stored as 'date' documents marked todo, so the database rules already published accept them.
+  for (const x of data.todos || []) docs[x.id] = clean({ ...x, todo: true, _k: 'date' });
   return docs;
 }
 /** What to write to make the shared copy match `next`, given it last matched `prev`. */
@@ -484,6 +501,7 @@ export function fromShared(meta, docs, device = {}) {
     const list = byKind[doc._k];
     if (!list) continue;
     const { _k, ...x } = doc;
+    if (_k === 'date' && x.todo) { delete x.todo; d.todos.push(x); continue; }
     d[list].push(x);
   }
   // Properties in name order on every device.

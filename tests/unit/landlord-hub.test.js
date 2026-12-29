@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, projAssumptions, projectPortfolio, waNumber, waCapable, waFor, waLink, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
+import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, sortTodos, todoLead, projAssumptions, projectPortfolio, waNumber, waCapable, waFor, waLink, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
 import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry, companyDeadlines } from '../../landlord-hub/js/rules.js';
 import { buildEvents, attention, toICS, complianceScore } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
@@ -359,4 +359,34 @@ test('projection: growth rates, mortgages paying down or not, and deal ends', ()
   assert.equal(def.rate, 5.5);
   assert.equal(def.years, 10);
   assert.equal(projAssumptions({ proj: { years: 99 } }).years, 30);
+});
+
+test('to-do: order, dates in the agenda, sharing, and removing a property', async () => {
+  const { buildEvents } = await import('../../landlord-hub/js/agenda.js');
+  const d = base({ properties: [P({ id: 'p1' })] });
+  d.todos = [
+    { id: 'a', title: 'No date', added: '2026-01-01' },
+    { id: 'b', title: 'Later', due: '2027-02-01', remind: '7' },
+    { id: 'c', title: 'Soon', due: '2026-07-01', propertyId: 'p1', remind: 'day' },
+    { id: 'd', title: 'Soon, urgent', due: '2026-07-01', priority: 'high' },
+    { id: 'e', title: 'Done', due: '2026-06-20', done: '2026-06-19' },
+  ];
+  assert.deepEqual(sortTodos(d.todos).map((x) => x.id), ['d', 'c', 'b', 'a', 'e']);
+  assert.deepEqual(todoLead(d.todos[1]), [7]);
+  assert.deepEqual(todoLead(d.todos[2]), []);
+  const ev = buildEvents(d, T).filter((e) => e.kind === 'todo');
+  assert.deepEqual(ev.map((e) => e.todoId).sort(), ['b', 'c', 'd']); // open and dated only
+  assert.deepEqual(ev.find((e) => e.todoId === 'b').lead, [7]);
+  // Shared as 'date' documents (which the database rules accept) and read back as to-dos.
+  const docs = toDocs(d);
+  assert.equal(docs.a._k, 'date');
+  assert.equal(docs.a.todo, true);
+  const back = fromShared(sharedMeta(d), Object.values(docs));
+  assert.equal(back.todos.length, 5);
+  assert.equal(back.dates.length, 0);
+  assert.equal(back.todos.find((x) => x.id === 'c').todo, undefined);
+  // Backups keep them; removing a property keeps its to-dos, unlinked.
+  assert.equal(parseBackup(JSON.stringify(d)).todos.length, 5);
+  removeProperty(d, 'p1');
+  assert.equal(d.todos.find((x) => x.id === 'c').propertyId, '');
 });

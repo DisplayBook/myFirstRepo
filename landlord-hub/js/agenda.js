@@ -1,6 +1,6 @@
 // Landlord Hub: every date that matters, from certificates, licences, mortgages, insurance, tenancies,
 // leases, tax and your own reminders, plus the calendar (.ics) export.
-import { isDateKey, addMonths, addDays, daysBetween, dueStatus, nextYearly, num, chosenDeal } from './logic.js';
+import { isDateKey, addMonths, addDays, daysBetween, dueStatus, nextYearly, num, chosenDeal, todoLead } from './logic.js';
 import { propertyRequirements, landlordRequirements, recordLabel, mtdStatus, companyDeadlines } from './rules.js';
 
 const pname = (data, id) => data.properties.find((p) => p.id === id)?.name || '';
@@ -63,6 +63,11 @@ export function buildEvents(data, today, horizonMonths = 1200) {
     } else if (!d.done) {
       push({ uid: `date-${d.id}`, date: d.date, propertyId: d.propertyId || null, companyId: d.companyId || null, kind: d.companyId ? 'company' : 'custom', title: d.title, detail: d.notes, dateId: d.id, lead: d.lead || data.settings.leadDays });
     }
+  }
+
+  // Your to-do list: open items with a date.
+  for (const x of data.todos || []) {
+    if (!x.done && isDateKey(x.due)) push({ uid: `todo-${x.id}`, date: x.due, propertyId: x.propertyId || null, kind: 'todo', title: x.title, detail: x.notes, todoId: x.id, lead: todoLead(x) });
   }
 
   // Tenants moving out, and Right to Rent follow-up checks.
