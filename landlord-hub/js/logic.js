@@ -41,7 +41,10 @@ export function relDays(key, today) {
   if (n === 1) return 'tomorrow';
   if (n === -1) return 'yesterday';
   const abs = Math.abs(n);
-  const unit = abs >= 60 ? `${Math.round(abs / 30.44)} months` : abs >= 14 ? `${Math.round(abs / 7)} weeks` : `${abs} days`;
+  const months = Math.round(abs / 30.44);
+  const years = Math.floor(months / 12), rest = months % 12;
+  const unit = months >= 24 ? `${years} years${rest ? ` ${rest} month${rest === 1 ? '' : 's'}` : ''}`
+    : abs >= 60 ? `${months} months` : abs >= 14 ? `${Math.round(abs / 7)} weeks` : `${abs} days`;
   return n > 0 ? `in ${unit}` : `${unit} ago`;
 }
 /** 'overdue' | 'due' (within warnDays) | 'ok'. */

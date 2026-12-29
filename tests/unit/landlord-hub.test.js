@@ -319,3 +319,17 @@ test('WhatsApp: UK numbers become international, landlines are skipped, override
   assert.equal(waLink('447700900123', 'Hi Dave, gate & lock'), 'https://wa.me/447700900123?text=Hi%20Dave%2C%20gate%20%26%20lock');
   assert.equal(waLink('', 'x'), '');
 });
+
+test('dates: long-range dates (EICR, EPC, deal and term ends, lease at 80 years) are included', () => {
+  const d = exampleData(T);
+  const ev = buildEvents(d, T);
+  const far = (years) => ev.filter((e) => e.date > addMonths(T, years * 12));
+  assert.ok(far(3).some((e) => /Electrical|EICR/i.test(e.title)), 'EICR more than 3 years out');
+  assert.ok(far(5).some((e) => /Energy Performance|EPC/i.test(e.title)), 'EPC more than 5 years out');
+  assert.ok(far(10).some((e) => /mortgage term ends/.test(e.title)), 'mortgage term end');
+  const lease = buildEvents(base({ properties: [P({ tenure: 'leasehold', leaseEnd: '2121-06-01' })] }), T).find((e) => e.kind === 'lease');
+  assert.equal(lease?.date, '2041-06-01', 'lease drops to 80 years, 15 years away');
+  // and the calendar export carries them
+  const epc = far(5).find((e) => /Energy Performance|EPC/i.test(e.title));
+  assert.ok(toICS(d, ev.filter((e) => e.date >= T)).includes(`DTSTART;VALUE=DATE:${epc.date.replace(/-/g, '')}`));
+});

@@ -590,13 +590,14 @@ function datesView(t) {
   let ev = buildEvents(data, t);
   if (dateProp) ev = ev.filter((e) => (dateProp === '-' ? !e.propertyId : e.propertyId === dateProp));
   if (dateFilter === 'upcoming') ev = ev.filter((e) => e.date >= t && e.date <= addMonths(t, 12));
+  else if (dateFilter === 'later') ev = ev.filter((e) => e.date > addMonths(t, 12));
   else if (dateFilter === 'overdue') ev = ev.filter((e) => e.status === 'overdue');
   const groups = {};
   for (const e of ev) (groups[e.date.slice(0, 7)] ||= []).push(e);
   const body = Object.entries(groups).map(([m, list]) => `<div class="month-block"><h3 class="month">${esc(fmtDate(`${m}-01`, 'month'))}</h3><ul class="list">${list.map((e) => eventRow(e, t)).join('')}</ul></div>`).join('');
   return `<header class="page-head"><h1>Dates & reminders</h1><button type="button" class="icon-btn" data-act="add-date" aria-label="Add reminder">＋</button></header>
   <div class="segmented" role="group" aria-label="Show">
-    ${[['upcoming', 'Next 12 months'], ['overdue', 'Overdue'], ['all', 'Everything']].map(([k, l]) => `<button type="button" data-datefilter="${k}" aria-pressed="${dateFilter === k}">${l}</button>`).join('')}
+    ${[['upcoming', 'Next 12 months'], ['later', 'Later'], ['overdue', 'Overdue'], ['all', 'Everything']].map(([k, l]) => `<button type="button" data-datefilter="${k}" aria-pressed="${dateFilter === k}">${l}</button>`).join('')}
   </div>
   <label class="field inline"><span>Property</span><select data-dateprop>
     <option value="">All</option><option value="-" ${dateProp === '-' ? 'selected' : ''}>Portfolio & tax</option>
