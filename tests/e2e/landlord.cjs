@@ -112,6 +112,7 @@ async function main() {
       ['#/tenants', 'Room 5 · Max Room-Five', '14-tenants'],
       ['#/company', 'Annual accounts to Companies House', '15-company'],
       ['#/remo/ex-m1', 'Revert rate (do nothing)', '16-remortgage'],
+      ['#/projection', 'Value, mortgages and equity', '17-projection'],
     ]) {
       await check(`${hash} renders`, async () => {
         await page.goto(`${BASE}${hash}`);
@@ -280,6 +281,24 @@ async function main() {
       await page.getByText(/Energy Performance Certificate.*expires/).first().waitFor();
       await page.getByText(/mortgage term ends/).first().waitFor();
       await page.locator('[data-datefilter="upcoming"]').click();
+    });
+
+    await check('projection: moving a slider redraws the figures, and the setting is kept', async () => {
+      await page.goto(`${BASE}#/projection`);
+      const tile = page.locator('.proj-stats .stat').first();
+      const before = await tile.innerText();
+      await page.locator('[data-proj="capital"]').fill('8');
+      await page.locator('[data-proj="capital"]').dispatchEvent('change');
+      const after = await tile.innerText();
+      assert.notEqual(before, after);
+      assert.equal(await page.locator('#proj-v-capital').innerText(), '+8%');
+      await page.locator('[data-proj="years"]').fill('20');
+      assert.match(await tile.innerText(), new RegExp(String(new Date().getFullYear() + 20)));
+      await page.reload();
+      await page.locator('#proj-lines svg').waitFor();
+      assert.equal(await page.locator('[data-proj="capital"]').inputValue(), '8');
+      await page.locator('[data-act="proj-reset"]').click();
+      assert.equal(await page.locator('[data-proj="capital"]').inputValue(), '3');
     });
 
     await check('calendar export produces an .ics with alarms', async () => {

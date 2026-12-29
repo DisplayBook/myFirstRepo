@@ -510,3 +510,70 @@ export function applyDiff(base, { sets, deletes, meta }) {
   }
   return d;
 }
+
+// ---------- projection ----------
+export const PROJ_DEFAULTS = { capital: 3, rent: 3, costs: 3, rate: null, years: 10 };
+/** Projection assumptions: saved ones, else the defaults (the mortgage rate defaults to the Settings rate). */
+export function projAssumptions(settings) {
+  const p = { ...PROJ_DEFAULTS, ...(settings?.proj || {}) };
+  if (p.rate == null || p.rate === '') p.rate = num(settings?.refinanceRate) || 5.5;
+  for (const k of Object.keys(PROJ_DEFAULTS)) p[k] = num(p[k]);
+  p.years = Math.min(30, Math.max(1, Math.round(p.years)));
+  return p;
+}
+/**
+ * How the portfolio (or one property) might develop, year by year, before tax.
+ * Values grow at `capital`% a year; rent, empty periods, agent and repairs at `rent`%; insurance,
+ * certificates and running costs at `costs`%. Mortgages keep their rate until the deal ends (or the
+ * chosen new deal's rate until that ends), then move to `rate`%. Repayment mortgages pay down;
+ * interest-only balances stay, and are assumed refinanced when the term ends.
+ * Row 0 is today; each later row is the position a year on, with that year's rent and cash flow.
+ */
+export function projectPortfolio(data, today, a, propertyId = '') {
+  const props = data.properties.filter((p) => !propertyId || p.id === propertyId);
+  const cfs = props.map((p) => propertyCashflow(p, data, today));
+  const sum = (k) => cfs.reduce((s, c) => s + c[k], 0);
+  const base = {
+    value: sum('value'), gross: sum('gross'),
+    rentLinked: sum('voids') + sum('agent') + sum('maintenance'),
+    fixed: sum('insurance') + sum('compliance') + sum('other')
+      + (propertyId ? 0 : data.insurances.filter((i) => i.scope === 'portfolio').reduce((s, i) => s + num(i.premium), 0)),
+  };
+  const morts = data.mortgages.filter((m) => props.some((p) => p.id === m.propertyId))
+    .map((m) => ({ m, bal: num(m.balance), chosen: chosenDeal(m) }));
+  const g = 1 + a.capital / 100, r = 1 + a.rent / 100, c = 1 + a.costs / 100;
+  const notes = [];
+  const rows = [{ year: 0, date: today, value: base.value, debt: morts.reduce((s, x) => s + x.bal, 0) }];
+  let cumulative = 0;
+  for (let y = 1; y <= a.years; y++) {
+    const from = addMonths(today, (y - 1) * 12);
+    let payments = 0;
+    for (const x of morts) {
+      const { m } = x;
+      const chosenEnd = x.chosen ? dealCost(m, x.chosen, today).end : '';
+      const current = isDateKey(m.dealEnd) && from < m.dealEnd;
+      const rate = current ? num(m.rate) : x.chosen && from < chosenEnd ? num(x.chosen.rate) : a.rate;
+      const ended = isDateKey(m.termEnd) && from >= m.termEnd;
+      if (m.type === 'repayment') {
+        if (ended || x.bal <= 0) { x.bal = 0; continue; }
+        const left = isDateKey(m.termEnd) ? Math.max(1, monthsBetween(from, m.termEnd)) : 300;
+        const mr = rate / 100 / 12;
+        const pay = mr ? (x.bal * mr) / (1 - (1 + mr) ** -left) : x.bal / left;
+        for (let i = 0; i < 12 && x.bal > 0; i++) { x.bal -= pay - x.bal * mr; payments += pay; }
+        x.bal = Math.max(0, x.bal);
+      } else {
+        payments += current && num(m.payment) ? num(m.payment) * 12 : (x.bal * rate) / 100;
+        if (ended && !x.flagged) { x.flagged = true; notes.push({ year: y, text: `${m.lender || 'An interest-only mortgage'}: term ends ${m.termEnd}, with ${fmtMoney(x.bal)} still owed. Assumed refinanced.` }); }
+      }
+    }
+    const rent = base.gross * r ** (y - 1);
+    const costs = base.rentLinked * r ** (y - 1) + base.fixed * c ** (y - 1);
+    const cash = rent - costs - payments;
+    cumulative += cash;
+    const value = base.value * g ** y;
+    const debt = morts.reduce((s, x) => s + x.bal, 0);
+    rows.push({ year: y, date: addMonths(today, y * 12), value, debt, rent, costs, payments, cash, cumulative });
+  }
+  for (const row of rows) { row.equity = row.value - row.debt; row.ltv = row.value ? row.debt / row.value : 0; }
+  return { rows, notes, assumptions: a };
+}

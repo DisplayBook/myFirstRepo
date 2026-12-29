@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, waNumber, waCapable, waFor, waLink, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
+import { addMonths, dueStatus, mortgagePayment, propertyCashflow, parseBackup, defaultData, removeProperty, forecast, diffData, applyDiff, fromShared, toDocs, sharedMeta, isCurrentTenant, tenantsOf, projAssumptions, projectPortfolio, waNumber, waCapable, waFor, waLink, dealCost, compareDeals, nextPayment, completeRemortgage, interestOver } from '../../landlord-hub/js/logic.js';
 import { hmoStatus, propertyRequirements, landlordRequirements, mtdStatus, insuranceReview, recordExpiry, companyDeadlines } from '../../landlord-hub/js/rules.js';
 import { buildEvents, attention, toICS, complianceScore } from '../../landlord-hub/js/agenda.js';
 import { exampleData } from '../../landlord-hub/js/example.js';
@@ -332,4 +332,31 @@ test('dates: long-range dates (EICR, EPC, deal and term ends, lease at 80 years)
   // and the calendar export carries them
   const epc = far(5).find((e) => /Energy Performance|EPC/i.test(e.title));
   assert.ok(toICS(d, ev.filter((e) => e.date >= T)).includes(`DTSTART;VALUE=DATE:${epc.date.replace(/-/g, '')}`));
+});
+
+test('projection: growth rates, mortgages paying down or not, and deal ends', () => {
+  const p = P({ rent: 1000, value: 200000 });
+  const io = { id: 'm1', propertyId: 'p1', type: 'io', balance: 100000, rate: 3, dealEnd: '2027-12-18' };
+  const d = base({ properties: [p], mortgages: [io] });
+  d.settings.voidPct = 0; d.settings.maintPct = 0;
+  const a = { capital: 5, rent: 2, costs: 3, rate: 6, years: 3 };
+  const { rows } = projectPortfolio(d, T, a);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].value, 200000);
+  assert.equal(Math.round(rows[3].value), Math.round(200000 * 1.05 ** 3));
+  assert.equal(Math.round(rows[2].rent), Math.round(12000 * 1.02));
+  assert.equal(rows[3].debt, 100000); // interest-only: the balance stays
+  assert.equal(Math.round(rows[1].payments), 3000); // 3% until the deal ends…
+  assert.equal(Math.round(rows[2].payments), 6000); // …then the assumed rate
+  assert.equal(Math.round(rows[1].cash), 12000 - 3000);
+  assert.equal(Math.round(rows[3].equity), Math.round(rows[3].value - 100000));
+  // repayment mortgages pay down
+  const rep = base({ properties: [p], mortgages: [{ ...io, type: 'repayment', termEnd: '2046-12-18' }] });
+  const r2 = projectPortfolio(rep, T, a).rows;
+  assert.ok(r2[1].debt < 100000 && r2[3].debt < r2[1].debt);
+  // assumptions: defaults, clamping, and the rate from Settings
+  const def = projAssumptions({ refinanceRate: 5.5 });
+  assert.equal(def.rate, 5.5);
+  assert.equal(def.years, 10);
+  assert.equal(projAssumptions({ proj: { years: 99 } }).years, 30);
 });

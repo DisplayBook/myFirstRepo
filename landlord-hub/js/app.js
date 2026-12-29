@@ -3,7 +3,7 @@ import {
   uid, dateKey, addMonths, addDays, daysBetween, isDateKey, fmtDate, relDays, fmtMoney, fmtPct, num,
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
   toCSV, NATIONS, annualise, diffData, applyDiff, fromShared, sharedMeta,
-  isCurrentTenant, tenantsOf, byRoom, waFor, waLink,
+  isCurrentTenant, tenantsOf, byRoom, waFor, waLink, projAssumptions, projectPortfolio, PROJ_DEFAULTS,
   REMO_STATUS, REMO_ROUTE, dealCost, compareDeals, chosenDeal, nextPayment, revertRate, completeRemortgage,
   TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
 } from './logic.js';
@@ -130,7 +130,7 @@ function route() {
   const tab = { p: 'properties', remo: 'properties' }[view] || view;
   // On phones the less-used sections sit under More; on a computer each has its own sidebar link.
   const wide = matchMedia('(min-width: 900px)').matches;
-  const current = !wide && ['insurance', 'money', 'contacts', 'tenants', 'company', 'rules', 'settings'].includes(tab) ? 'more' : tab;
+  const current = !wide && ['insurance', 'money', 'projection', 'contacts', 'tenants', 'company', 'rules', 'settings'].includes(tab) ? 'more' : tab;
   $$('.tabbar a').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === current ? 'page' : 'false'));
   const main = $('#main');
   const t = today();
@@ -147,6 +147,7 @@ function route() {
   else if (view === 'more') main.innerHTML = moreView();
   else if (view === 'tenants') main.innerHTML = tenantsView(t);
   else if (view === 'company') main.innerHTML = companyView(t);
+  else if (view === 'projection') { main.innerHTML = projectionView(t); drawProjection(); }
   else if (view === 'remo' && data.mortgages.some((m) => m.id === parts[1])) main.innerHTML = remoView(data.mortgages.find((m) => m.id === parts[1]), t);
   else main.innerHTML = homeView(t);
   const target = parts[2] && document.getElementById(`sec-${parts[2]}`);
@@ -157,6 +158,8 @@ let keepScroll = false;
 const rerender = () => { keepScroll = true; const y = window.scrollY; route(); window.scrollTo(0, y); };
 window.addEventListener('hashchange', route);
 matchMedia('(min-width: 900px)').addEventListener?.('change', () => rerender());
+let resizeTimer;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if ($('#proj-out')) drawProjection(); }, 150); });
 
 // ---------- home ----------
 function homeView(t) {
@@ -666,7 +669,7 @@ function moneyView(t) {
   const { rows, total } = portfolioCashflow(data, t);
   const fc = forecast(data, t, 12);
   const refi = data.mortgages.filter((m) => isDateKey(m.dealEnd) && daysBetween(t, m.dealEnd) <= 365);
-  return `<header class="page-head"><h1>Cash flow</h1></header>
+  return `<header class="page-head"><h1 class="grow">Cash flow</h1><a class="btn btn-sm" href="#/projection">📈 Projection</a></header>
   <section class="stats4">
     ${stat('Rent', fmtMoney(total.gross), 'a year')}
     ${stat('Cash flow', fmtMoney(total.net), `${fmtMoney(total.monthlyNet)} a month`, total.net < 0 ? 'neg' : '')}
@@ -736,6 +739,173 @@ function splitBars(t) {
   const gross = Math.max(1, t.gross);
   return `<ul class="bars">${parts.filter(([, v]) => v > 0).map(([l, v], i, a) => `<li><span>${esc(l)}</span><span class="bar"><i class="${i === a.length - 1 && l === 'Left over' ? 'left' : ''}" style="width:${Math.min(100, (v / gross) * 100).toFixed(1)}%"></i></span><b>${fmtMoney(v)}</b></li>`).join('')}</ul>
   ${t.net < 0 ? `<p class="neg">Costs are ${fmtMoney(-t.net)} more than the rent each year.</p>` : ''}`;
+}
+
+// ---------- projection ----------
+let projProp = '';
+const PROJ_SLIDERS = [
+  ['capital', 'Capital growth', -5, 10, 0.5, '% a year', 'How fast property values change'],
+  ['rent', 'Rental growth', -5, 10, 0.5, '% a year', 'Rent, and the costs that follow it (agent, repairs, empty periods)'],
+  ['costs', 'Cost inflation', 0, 10, 0.5, '% a year', 'Insurance, certificates and running costs'],
+  ['rate', 'Mortgage rate after deals end', 1, 10, 0.25, '%', 'Used once each fixed or chosen deal runs out'],
+  ['years', 'Years ahead', 1, 30, 1, ' years', ''],
+];
+const fmtShort = (v) => { const a = Math.abs(v), s = v < 0 ? '−' : ''; return a >= 1e6 ? `${s}£${(a / 1e6).toFixed(a >= 1e7 ? 1 : 2).replace(/\.?0+$/, '')}m` : a >= 1e4 ? `${s}£${Math.round(a / 1e3)}k` : `${s}${fmtMoney(a)}`; };
+const sliderVal = (k, v) => (k === 'years' ? `${v} years` : `${v > 0 && k !== 'rate' ? '+' : ''}${v}%`);
+function projectionView(t) {
+  const head = `<header class="page-head"><h1 class="grow">Projection</h1></header>`;
+  if (!data.properties.length) return `${head}<p class="empty">Add a property to see how your portfolio might grow.</p>`;
+  const a = projAssumptions(data.settings);
+  return `${head}
+  <p class="muted">How your ${projProp ? 'property' : 'portfolio'} might develop if values, rents and costs change at the rates you choose. Figures are before tax and not adjusted for inflation. It's a what-if to explore, not a forecast.</p>
+  <div class="proj-cols">
+    <section class="card proj-controls">
+      <div class="card-head"><h2>Assumptions</h2><button type="button" class="link-btn" data-act="proj-reset">Reset</button></div>
+      ${data.properties.length > 1 ? `<label class="field"><span>Show</span><select data-projprop><option value="">Whole portfolio</option>${data.properties.map((p) => `<option value="${p.id}" ${projProp === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}
+      ${PROJ_SLIDERS.map(([k, label, min, max, step, , help]) => `<label class="slider">
+        <span class="slider-head"><span>${esc(label)}</span><output id="proj-v-${k}">${esc(sliderVal(k, a[k]))}</output></span>
+        <input type="range" data-proj="${k}" min="${min}" max="${max}" step="${step}" value="${a[k]}" aria-label="${esc(label)}">
+        ${help ? `<small>${esc(help)}</small>` : ''}</label>`).join('')}
+      <p class="muted small">Mortgages keep today's rate until their deal ends. Repayment mortgages pay down; interest-only balances stay the same.</p>
+    </section>
+    <div id="proj-out" class="proj-top"></div>
+    <div id="proj-more" class="proj-bottom"></div>
+  </div>`;
+}
+let projLast = null;
+function drawProjection() {
+  const out = $('#proj-out');
+  if (!out) return;
+  const a = projAssumptions(data.settings);
+  const t = today();
+  const res = projectPortfolio(data, t, a, projProp);
+  projLast = res;
+  const rows = res.rows, end = rows[rows.length - 1], now = rows[0];
+  const yr = (r) => new Date(`${r.date}T12:00`).getFullYear();
+  const growth = (x, y) => (y ? `${x >= y ? '+' : '−'}${fmtShort(Math.abs(x - y))}` : '');
+  out.innerHTML = `
+    <section class="stats4 proj-stats">
+      ${stat(`Value in ${yr(end)}`, fmtShort(end.value), `now ${fmtShort(now.value)}`)}
+      ${stat('Equity', fmtShort(end.equity), `${growth(end.equity, now.equity)} from now`)}
+      ${stat('Mortgages', fmtShort(end.debt), `LTV ${fmtPct(end.ltv, 0)} (now ${fmtPct(now.ltv, 0)})`)}
+      ${stat(`Cash flow ${yr(end)}`, fmtShort(end.cash), `${fmtShort(end.cumulative)} over ${a.years} year${a.years === 1 ? '' : 's'}`, end.cash < 0 ? 'neg' : '')}
+    </section>
+    <section class="card">
+      <h2>Value, mortgages and equity</h2>
+      <div class="viz" id="proj-lines"></div>
+      <div class="legend"><span><i class="sw sw-s1"></i>Value</span><span><i class="sw sw-s2"></i>Mortgages</span><span><i class="sw sw-s3"></i>Equity</span></div>
+    </section>`;
+  $('#proj-more').innerHTML = `
+    <section class="card">
+      <h2>Cash flow each year <small>rent less costs and mortgage payments, before tax</small></h2>
+      <div class="viz" id="proj-bars"></div>
+    </section>
+    ${res.notes.length ? `<ul class="gaps">${res.notes.map((n) => `<li class="gap-warn">${esc(n.text)}</li>`).join('')}</ul>` : ''}
+    <details class="card fold"><summary>Year by year</summary>
+      <div class="scroll-x"><table class="cash wide"><thead><tr><th>Year</th><th>Value</th><th>Mortgages</th><th>Equity</th><th>LTV</th><th>Rent</th><th>Costs</th><th>Mortgage payments</th><th>Cash flow</th><th>Total</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><th>${r.year ? yr(r) : 'Now'}</th><td>${fmtMoney(r.value)}</td><td>${fmtMoney(r.debt)}</td><td>${fmtMoney(r.equity)}</td><td>${fmtPct(r.ltv, 0)}</td><td>${r.year ? fmtMoney(r.rent) : ''}</td><td>${r.year ? fmtMoney(r.costs) : ''}</td><td>${r.year ? fmtMoney(r.payments) : ''}</td><td class="${r.cash < 0 ? 'neg' : ''}">${r.year ? fmtMoney(r.cash) : ''}</td><td>${r.year ? fmtMoney(r.cumulative) : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+    </details>`;
+  drawLines($('#proj-lines'), rows, yr);
+  drawBars($('#proj-bars'), rows.slice(1), yr);
+}
+/** Label every `every`th tick and the last one, skipping a regular label that would crowd the last. */
+const showTick = (i, n, every) => i === n - 1 || (i % every === 0 && n - 1 - i >= Math.ceil(every * 0.6));
+/** Nice round axis steps for 0..max. */
+function niceTicks(lo, hi, n = 4) {
+  const span = Math.max(1, hi - lo), raw = span / n, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * mag).find((x) => x >= raw);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.001; v += step) out.push(v);
+  if (out[out.length - 1] < hi) out.push(out[out.length - 1] + step);
+  return out;
+}
+function drawLines(el, rows, yr) {
+  if (!el) return;
+  const W = Math.max(280, el.clientWidth), H = W < 500 ? 220 : 280;
+  const padL = 52, padR = W < 500 ? 70 : 92, padT = 12, padB = 26;
+  const series = [['value', 'Value', 's1'], ['debt', 'Mortgages', 's2'], ['equity', 'Equity', 's3']];
+  const lo = Math.min(0, ...rows.map((r) => Math.min(r.equity, r.debt)));
+  const ticks = niceTicks(lo, Math.max(...rows.map((r) => r.value)));
+  const yMin = ticks[0], yMax = ticks[ticks.length - 1];
+  const x = (i) => padL + ((W - padL - padR) * i) / Math.max(1, rows.length - 1);
+  const y = (v) => padT + (H - padT - padB) * (1 - (v - yMin) / (yMax - yMin || 1));
+  const every = Math.ceil(rows.length / (W < 500 ? 5 : 9));
+  const grid = ticks.map((v) => `<line class="grid${v === 0 ? ' zero' : ''}" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${fmtShort(v)}</text>`).join('');
+  const xl = rows.map((r, i) => (showTick(i, rows.length, every) ? `<text class="axis" x="${x(i)}" y="${H - 6}" text-anchor="middle">${r.year ? yr(r) : 'Now'}</text>` : '')).join('');
+  const lines = series.map(([k, , cls]) => `<path class="ln ln-${cls}" d="${rows.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r[k]).toFixed(1)}`).join('')}"/>`).join('');
+  // Direct labels at the line ends, nudged apart so they never overlap.
+  const last = rows[rows.length - 1];
+  const labs = series.map(([k, name, cls]) => ({ name, cls, v: last[k], y: y(last[k]) })).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labs.length; i++) if (labs[i].y - labs[i - 1].y < 26) labs[i].y = labs[i - 1].y + 26;
+  const over = labs[labs.length - 1].y - (H - padB);
+  if (over > 0) labs.forEach((l) => { l.y -= over; });
+  const ends = labs.map((l) => `<g class="endlab"><line class="ln-${l.cls} key" x1="${W - padR + 6}" x2="${W - padR + 14}" y1="${l.y - 4}" y2="${l.y - 4}"/><text x="${W - padR + 18}" y="${l.y}">${esc(l.name)}</text><text class="val" x="${W - padR + 18}" y="${l.y + 12}">${fmtShort(l.v)}</text></g>`).join('');
+  el.innerHTML = `<svg class="chart proj" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Projected value, mortgages and equity by year">
+    ${grid}${xl}${lines}${ends}
+    <line class="cross" y1="${padT}" y2="${H - padB}" x1="-10" x2="-10"/>
+    ${series.map(([, , cls]) => `<circle class="hov hov-${cls}" r="5" cx="-10" cy="-10"/>`).join('')}
+    <rect class="hit" x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}"/></svg>
+    <div class="viz-tip" hidden></div>`;
+  const svg = el.querySelector('svg'), tip = el.querySelector('.viz-tip');
+  const show = (ev) => {
+    const box = svg.getBoundingClientRect();
+    const px = ((ev.clientX - box.left) / box.width) * W;
+    const i = Math.max(0, Math.min(rows.length - 1, Math.round(((px - padL) / (W - padL - padR)) * (rows.length - 1))));
+    const r = rows[i];
+    svg.querySelector('.cross').setAttribute('x1', x(i)); svg.querySelector('.cross').setAttribute('x2', x(i));
+    series.forEach(([k, , cls]) => { const c = svg.querySelector(`.hov-${cls}`); c.setAttribute('cx', x(i)); c.setAttribute('cy', y(r[k])); });
+    tip.innerHTML = `<b>${r.year ? yr(r) : 'Now'}</b>${series.map(([k, name, cls]) => `<span><i class="sw sw-${cls}"></i>${esc(name)} <b>${fmtMoney(r[k])}</b></span>`).join('')}<span class="muted">LTV ${fmtPct(r.ltv, 0)}</span>`;
+    svg.classList.add('hovering');
+    tip.hidden = false;
+    const left = (x(i) / W) * box.width;
+    tip.style.left = `${Math.min(Math.max(0, left - tip.offsetWidth / 2), box.width - tip.offsetWidth)}px`;
+  };
+  const hide = () => { tip.hidden = true; svg.classList.remove('hovering'); };
+  svg.addEventListener('pointermove', show);
+  svg.addEventListener('pointerdown', show);
+  svg.addEventListener('pointerleave', hide);
+}
+function drawBars(el, rows, yr) {
+  if (!el) return;
+  const W = Math.max(280, el.clientWidth), H = W < 500 ? 170 : 200;
+  const padL = 52, padR = 8, padT = 10, padB = 24;
+  const vals = rows.map((r) => r.cash);
+  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 3);
+  const yMin = ticks[0], yMax = ticks[ticks.length - 1];
+  const y = (v) => padT + (H - padT - padB) * (1 - (v - yMin) / (yMax - yMin || 1));
+  const slot = (W - padL - padR) / rows.length, gap = 2, bw = Math.max(2, Math.min(36, slot - gap));
+  const every = Math.ceil(rows.length / (W < 500 ? 5 : 10));
+  const grid = ticks.map((v) => `<line class="grid${v === 0 ? ' zero' : ''}" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${fmtShort(v)}</text>`).join('');
+  // Bars rounded (4px) at the data end and square on the baseline.
+  const bar = (x0, v) => {
+    const y0 = y(0), y1 = y(v), h = Math.abs(y1 - y0), rr = Math.min(4, h, bw / 2);
+    if (h < 0.5) return '';
+    return v >= 0
+      ? `M${x0},${y0}V${y1 + rr}Q${x0},${y1} ${x0 + rr},${y1}H${x0 + bw - rr}Q${x0 + bw},${y1} ${x0 + bw},${y1 + rr}V${y0}Z`
+      : `M${x0},${y0}V${y1 - rr}Q${x0},${y1} ${x0 + rr},${y1}H${x0 + bw - rr}Q${x0 + bw},${y1} ${x0 + bw},${y1 - rr}V${y0}Z`;
+  };
+  const marks = rows.map((r, i) => {
+    const cx = padL + slot * i + slot / 2, x0 = cx - bw / 2;
+    return `<g class="bar-g" data-i="${i}"><rect class="hit" x="${padL + slot * i}" y="${padT}" width="${slot}" height="${H - padT - padB}"/>
+      <path class="${r.cash < 0 ? 'bar-neg' : 'bar-pos'}" d="${bar(x0, r.cash)}"/>
+      ${showTick(i, rows.length, every) ? `<text class="axis" x="${cx}" y="${H - 6}" text-anchor="middle">${yr(r)}</text>` : ''}</g>`;
+  }).join('');
+  el.innerHTML = `<svg class="chart proj" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Projected cash flow each year">${grid}${marks}</svg><div class="viz-tip" hidden></div>`;
+  const svg = el.querySelector('svg'), tip = el.querySelector('.viz-tip');
+  const show = (ev) => {
+    const g = ev.target.closest('.bar-g');
+    if (!g) return;
+    const i = +g.dataset.i, r = rows[i];
+    svg.querySelectorAll('.bar-g').forEach((b) => b.classList.toggle('dim', b !== g));
+    tip.innerHTML = `<b>${yr(r)}</b><span>Rent <b>${fmtMoney(r.rent)}</b></span><span>Costs <b>${fmtMoney(r.costs)}</b></span><span>Mortgage <b>${fmtMoney(r.payments)}</b></span><span>Cash flow <b>${fmtMoney(r.cash)}</b></span>`;
+    tip.hidden = false;
+    const box = svg.getBoundingClientRect(), left = ((padL + slot * i + slot / 2) / W) * box.width;
+    tip.style.left = `${Math.min(Math.max(0, left - tip.offsetWidth / 2), box.width - tip.offsetWidth)}px`;
+  };
+  svg.addEventListener('pointermove', show);
+  svg.addEventListener('pointerdown', show);
+  svg.addEventListener('pointerleave', () => { tip.hidden = true; svg.querySelectorAll('.bar-g').forEach((b) => b.classList.remove('dim')); });
 }
 
 // ---------- regulations ----------
@@ -1117,6 +1287,7 @@ function moreView() {
   <ul class="plain card">
     ${link('#/insurance', '🛡️', 'Insurance', 'Policies, cover and gaps')}
     ${link('#/money', '📊', 'Cash flow', 'Income, costs and the next 12 months')}
+    ${link('#/projection', '📈', 'Projection', 'How the portfolio might grow: try different growth rates')}
     ${link('#/tenants', '👥', 'Tenants', `${data.tenants.filter((x) => isCurrentTenant(x, today())).length} living in your properties`)}
     ${link('#/contacts', '📇', 'Contacts', `${data.contacts.length} contractors, agents and advisers`)}
     ${link('#/company', '🏢', 'Company', data.companies.length ? data.companies.map((c) => c.name).join(', ') : 'Deadlines and activities for your limited company')}
@@ -1622,6 +1793,7 @@ document.addEventListener('click', async (e) => {
     case 'edit-cost': editCost(data.costs.find((c) => c.id === id)); break;
     case 'add-date': editDate(null, pid, el.dataset.company); break;
     case 'add-tenant': editTenant(null, pid); break;
+    case 'proj-reset': delete data.settings.proj; save(); rerender(); break;
     case 'edit-tenant': editTenant(data.tenants.find((x) => x.id === id)); break;
     case 'add-company': editCompany(); break;
     case 'edit-company': editCompany(data.companies.find((c) => c.id === id)); break;
@@ -1716,6 +1888,8 @@ document.addEventListener('change', async (e) => {
   if (el.matches('[data-jobprop]')) { jobProp = el.value; rerender(); return; }
   if (el.matches('[data-contacttrade]')) { contactTrade = el.value; rerender(); return; }
   if (el.matches('[data-pasttenants]')) { showPastTenants = el.checked; rerender(); return; }
+  if (el.matches('[data-proj]')) { save(); return; } // saved (and shared) when the slider is let go
+  if (el.matches('[data-projprop]')) { projProp = el.value; rerender(); return; }
   if (el.matches('[data-na], [data-na-reason]')) {
     const p = prop(el.dataset.pid);
     if (!p) return;
@@ -1753,6 +1927,14 @@ document.addEventListener('change', async (e) => {
   }
 });
 document.addEventListener('input', (e) => {
+  if (e.target.matches('[data-proj]')) {
+    const k = e.target.dataset.proj, v = Number(e.target.value);
+    data.settings.proj = { ...projAssumptions(data.settings), [k]: v };
+    const o = document.getElementById(`proj-v-${k}`);
+    if (o) o.textContent = sliderVal(k, v);
+    drawProjection();
+    return;
+  }
   const sel = e.target.matches('[data-contactq]') ? '[data-contactq]' : e.target.matches('[data-tenantq]') ? '[data-tenantq]' : null;
   if (!sel) return;
   if (sel === '[data-contactq]') contactQuery = e.target.value; else tenantQuery = e.target.value;
