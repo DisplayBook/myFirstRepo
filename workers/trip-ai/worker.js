@@ -21,12 +21,18 @@
 // for a trip, the app sends the trip's reminder list, and a cron trigger
 // (every 5 minutes) sends whatever is due. Uses the same sign-in and trip checks.
 //
-// Setup (Cloudflare dashboard): see "Shared AI key" and "Reminders" in the README.
+// It also emails Landlord Hub reminders (/mail/*): a device in a shared Landlord Hub portfolio sends its
+// list of upcoming dates, and once a day (at the hour chosen, UK time) the same cron emails a short list of
+// whatever reaches a reminder point that day. Email goes through Resend, and only to the addresses in MAIL_TO.
+//
+// Setup (Cloudflare dashboard): see "Shared AI key", "Reminders" and Landlord Hub's "Email reminders" in the README.
 //   Secret:    ANTHROPIC_API_KEY
 //   KV:        USAGE (needed for reminders; also the AI daily limit)
 //   Trigger:   cron "*/5 * * * *" (for reminders)
 //   Secret:    GOOGLE_MAPS_API_KEY (optional), for place search with Google Maps (/v1/places)
 //   Secret:    AERODATABOX_API_KEY (optional), for flight schedules by number and date (/v1/flight)
+//   Secret:    RESEND_API_KEY (optional), for Landlord Hub email reminders
+//   Variable:  MAIL_TO, the email address(es) reminders may go to (comma-separated); MAIL_FROM (optional)
 //   Variables: ACCESS, DAILY_LIMIT, PLACES_DAILY_LIMIT, FLIGHT_DAILY_LIMIT,
 //              AERODATABOX_GATEWAY ("rapidapi", the default, or "direct") (optional; defaults below)
 
@@ -427,6 +433,136 @@ async function handleFlight(body, { env, uid, cfg, cors, fetchImpl }) {
 
 // ---------- handler ----------
 
+// ---------- Landlord Hub email reminders (/mail/*) ----------
+const PORTFOLIO_ID = /^[A-Za-z0-9]{16,40}$/;
+const MAX_MAIL_ITEMS = 400;
+const RESEND = 'https://api.resend.com/emails';
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** The date and hour in the UK, where the reminders are meant for. */
+function ukNow(now) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(now)).map((x) => [x.type, x.value]));
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+const daysBetween = (a, b) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
+const mailRecipients = (cfg) => String(cfg.MAIL_TO || '').split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter((x) => x.includes('@'));
+/** Keep only well-formed reminder dates, trimmed to size. */
+function cleanMailItems(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const r of list.slice(0, MAX_MAIL_ITEMS)) {
+    if (!r || typeof r !== 'object' || !DAY_RE.test(r.date || '')) continue;
+    const lead = (Array.isArray(r.lead) ? r.lead : []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 400).slice(0, 6);
+    out.push({ id: String(r.id || '').slice(0, 80), date: r.date, title: String(r.title || '').slice(0, 120), where: String(r.where || '').slice(0, 80), lead });
+  }
+  return out;
+}
+/** What reaches a reminder point on `day`: on the day itself, or a lead (e.g. 30) days before. */
+function mailDue(items, day) {
+  return (items || []).map((r) => ({ ...r, inDays: daysBetween(day, r.date) }))
+    .filter((r) => r.inDays === 0 || r.lead.includes(r.inDays))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+const fmtDay = (k) => new Date(`${k}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const whenText = (n) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 14 ? `in ${n} days` : n < 60 ? `in ${Math.round(n / 7)} weeks` : `in ${Math.round(n / 30.44)} months`);
+const htmlEsc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+/** The digest email: plain text and a simple HTML version. */
+function mailMessage(due, appUrl, { test = false } = {}) {
+  const today = due.filter((r) => r.inDays === 0).length;
+  const subject = test ? 'Landlord Hub: email reminders are working'
+    : `Landlord Hub: ${due.length} reminder${due.length === 1 ? '' : 's'}${today ? ` (${today} due today)` : ''}`;
+  const intro = test ? 'This is a test. You\'ll get an email like this on days when something reaches a reminder point.' : 'Coming up:';
+  const line = (r) => `• ${fmtDay(r.date)} (${whenText(r.inDays)}): ${r.title}${r.where ? ` — ${r.where}` : ''}`;
+  const link = appUrl ? `${appUrl}#/dates` : '';
+  const text = [intro, '', ...due.map(line), '', ...(link ? [`Open Landlord Hub: ${link}`, ''] : []), 'You can turn these emails off in Landlord Hub: Settings → Email reminders.'].join('\n');
+  const html = `<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:15px;color:#17201b;max-width:560px">
+<p>${htmlEsc(intro)}</p>
+<table style="border-collapse:collapse;width:100%">${due.map((r) => `<tr><td style="padding:8px 12px 8px 0;border-top:1px solid #e0e5df;white-space:nowrap;vertical-align:top"><b>${htmlEsc(fmtDay(r.date))}</b><br><span style="color:#5d6a62;font-size:13px">${htmlEsc(whenText(r.inDays))}</span></td><td style="padding:8px 0;border-top:1px solid #e0e5df;vertical-align:top">${htmlEsc(r.title)}${r.where ? `<br><span style="color:#5d6a62;font-size:13px">${htmlEsc(r.where)}</span>` : ''}</td></tr>`).join('')}</table>
+${link ? `<p><a href="${htmlEsc(link)}" style="color:#1f6f50">Open Landlord Hub</a></p>` : ''}
+<p style="color:#5d6a62;font-size:12px">You can turn these emails off in Landlord Hub: Settings → Email reminders.</p></div>`;
+  return { subject, text, html };
+}
+async function sendMail(cfg, env, to, msg, fetchImpl) {
+  const res = await fetchImpl(RESEND, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ from: cfg.MAIL_FROM || 'Landlord Hub <onboarding@resend.dev>', to: [to], subject: msg.subject, text: msg.text, html: msg.html }),
+  });
+  return res.status;
+}
+const mailKey = async (pid, email) => `m:sched:${pid}:${await subId(email)}`;
+async function mailIndex(kv, key, at) {
+  const index = (await kv.get('m:index', 'json')) || {};
+  if (at) index[key] = at; else if (key in index) delete index[key]; else return;
+  await kv.put('m:index', JSON.stringify(index));
+}
+
+/** /mail/* requests (already checked: origin, sign-in, portfolio membership). */
+async function handleMail(path, body, { kv, pid, cfg, env, cors, fetchImpl, now = Date.now() }) {
+  const email = String(body.email || '').trim().toLowerCase().slice(0, 120);
+  if (!email.includes('@')) return errorResponse(400, 'invalid_request_error', 'add your email address first', cors);
+  const key = await mailKey(pid, email);
+  if (path === '/mail/stop') {
+    await kv.delete(key);
+    await mailIndex(kv, key, 0);
+    return jsonResponse({ ok: true }, cors);
+  }
+  if (!mailRecipients(cfg).includes(email)) {
+    return errorResponse(403, 'permission_error', 'the server only emails the addresses in its MAIL_TO setting, and this isn\'t one of them', cors);
+  }
+  if (path === '/mail/schedule') {
+    const items = cleanMailItems(body.items);
+    if (!items) return errorResponse(400, 'invalid_request_error', 'bad reminder list', cors);
+    const hour = Number.isInteger(body.hour) && body.hour >= 5 && body.hour <= 22 ? body.hour : 8;
+    const appUrl = typeof body.appUrl === 'string' && body.appUrl.startsWith(`${cfg.ALLOWED_ORIGIN}/`) ? body.appUrl.slice(0, 200) : '';
+    const old = await kv.get(key, 'json');
+    await kv.put(key, JSON.stringify({ pid, email, hour, items, appUrl, at: now, lastSent: old?.lastSent || '' }));
+    await mailIndex(kv, key, now);
+    return jsonResponse({ ok: true, stored: items.length, ready: !!env.RESEND_API_KEY }, cors);
+  }
+  if (path === '/mail/test') {
+    if (!env.RESEND_API_KEY) return errorResponse(500, 'api_error', 'the server has no RESEND_API_KEY secret yet', cors);
+    const { day } = ukNow(now);
+    const ck = `m:tests:${pid}:${day}`;
+    const used = Number(await kv.get(ck)) || 0;
+    if (used >= 5) return errorResponse(429, 'rate_limit_error', 'that\'s enough test emails for today', cors);
+    await kv.put(ck, String(used + 1), { expirationTtl: 2 * 86400 });
+    const items = cleanMailItems(body.items) || [];
+    const next = items.map((r) => ({ ...r, inDays: daysBetween(day, r.date) })).filter((r) => r.inDays >= 0).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
+    const appUrl = typeof body.appUrl === 'string' && body.appUrl.startsWith(`${cfg.ALLOWED_ORIGIN}/`) ? body.appUrl : '';
+    const status = await sendMail(cfg, env, email, mailMessage(next, appUrl, { test: true }), fetchImpl);
+    return status < 300 ? jsonResponse({ ok: true }, cors) : errorResponse(502, 'api_error', `the email service said ${status}`, cors);
+  }
+  return errorResponse(404, 'not_found_error', 'not found', cors);
+}
+
+/** Cron: once a day per address, after its hour (UK time), email what reaches a reminder point. */
+async function sendMailDue(env, { now = Date.now(), fetchImpl = (...a) => fetch(...a) } = {}) {
+  const kv = env.USAGE;
+  if (!kv || !env.RESEND_API_KEY) return { sent: 0 };
+  const cfg = { ...DEFAULTS, ...Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === 'string')) };
+  const allowed = mailRecipients(cfg);
+  const { day, hour } = ukNow(now);
+  const index = (await kv.get('m:index', 'json')) || {};
+  let sent = 0;
+  for (const [key, at] of Object.entries(index)) {
+    // A list no device has refreshed for 60 days is dropped (the app re-sends it every day it's opened).
+    if (at < now - 60 * 86400000) { await kv.delete(key); await mailIndex(kv, key, 0); continue; }
+    const sched = await kv.get(key, 'json');
+    if (!sched) { await mailIndex(kv, key, 0); continue; }
+    if (sched.lastSent === day || hour < sched.hour || !allowed.includes(sched.email)) continue;
+    sched.lastSent = day;
+    await kv.put(key, JSON.stringify(sched));
+    const due = mailDue(sched.items, day);
+    if (!due.length) continue;
+    let status = 0;
+    try { status = await sendMail(cfg, env, sched.email, mailMessage(due, sched.appUrl), fetchImpl); } catch { status = 0; }
+    if (status && status < 300) sent++;
+  }
+  return { sent };
+}
+
 /**
  * Build the Worker's fetch handler. Options exist for tests:
  *  verifyToken(token, projectId) -> uid, fetch (outbound), firestoreBase.
@@ -444,7 +580,7 @@ function makeHandler(opts = {}) {
     const cors = allowedOrigin ? {
       'access-control-allow-origin': origin,
       'access-control-allow-methods': 'GET, POST, OPTIONS',
-      'access-control-allow-headers': request.headers.get('access-control-request-headers') || 'authorization, content-type, anthropic-version, anthropic-beta, x-trip-id, x-household-id',
+      'access-control-allow-headers': request.headers.get('access-control-request-headers') || 'authorization, content-type, anthropic-version, anthropic-beta, x-trip-id, x-household-id, x-portfolio-id',
       'access-control-expose-headers': 'request-id',
       'access-control-max-age': '86400',
       vary: 'origin',
@@ -460,8 +596,10 @@ function makeHandler(opts = {}) {
     }
     const isPlaces = url.pathname === '/v1/places';
     const isFlight = url.pathname === '/v1/flight';
-    if (request.method !== 'POST' || !(isPush || isPlaces || isFlight || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
-    if (!isPush && !isPlaces && !isFlight && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
+    const isMail = url.pathname.startsWith('/mail/');
+    if (isMail && !env.USAGE) return errorResponse(500, 'api_error', 'email reminders need the USAGE KV binding on the server', cors);
+    if (request.method !== 'POST' || !(isPush || isPlaces || isFlight || isMail || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
+    if (!isPush && !isPlaces && !isFlight && !isMail && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
 
     // 1. Who is asking?
     const auth = request.headers.get('authorization') || '';
@@ -469,6 +607,26 @@ function makeHandler(opts = {}) {
     let uid;
     try { uid = await verify(token, cfg.FIREBASE_PROJECT_ID); } catch (e) {
       return errorResponse(401, 'authentication_error', `sign-in not accepted (${e.message}). Close and reopen the app.`, cors);
+    }
+
+    // Landlord Hub email reminders: the device must be a member of the shared portfolio.
+    if (isMail) {
+      const pid = request.headers.get('x-portfolio-id') || '';
+      if (!PORTFOLIO_ID.test(pid)) return errorResponse(403, 'permission_error', 'email reminders work on shared portfolios only', cors);
+      const pk = `${uid}:l:${pid}`;
+      if (!(members.get(pk) > Date.now())) {
+        const res = await fetchImpl(`${firestoreBase}/projects/${cfg.FIREBASE_PROJECT_ID}/databases/(default)/documents/portfolios/${pid}`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return errorResponse(403, 'permission_error', 'this device is not in that portfolio', cors);
+        members.set(pk, Date.now() + 10 * 60 * 1000);
+      }
+      const raw = await request.text();
+      if (raw.length > 200000) return errorResponse(413, 'request_too_large', 'too much data', cors);
+      let body;
+      try { body = JSON.parse(raw); } catch { body = null; }
+      if (!body || typeof body !== 'object') return errorResponse(400, 'invalid_request_error', 'request body must be JSON', cors);
+      return handleMail(url.pathname, body, { kv: env.USAGE, pid, cfg, env, cors, fetchImpl });
     }
 
     // 2. Are they on this trip (or, for the finance adviser, in this household)?
@@ -563,5 +721,8 @@ const handler = makeHandler();
 // editor as-is. (The repo's tests load the helpers with tests/worker-loader.mjs.)
 export default {
   fetch: (request, env) => handler(request, env),
-  scheduled: (event, env, ctx) => ctx.waitUntil(sendDue(env, { now: event.scheduledTime || Date.now() })),
+  scheduled: (event, env, ctx) => ctx.waitUntil(Promise.all([
+    sendDue(env, { now: event.scheduledTime || Date.now() }),
+    sendMailDue(env, { now: event.scheduledTime || Date.now() }),
+  ])),
 };

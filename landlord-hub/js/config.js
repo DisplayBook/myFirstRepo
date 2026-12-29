@@ -6,6 +6,10 @@
 // in the Firebase console (Firestore → Rules).
 // Set this to null to keep everything on each device only (the Share option is then hidden).
 
+// The reminder server that sends email reminders (the same Cloudflare Worker as the Trip Planner's
+// and Family Finance's shared AI key). Set to '' to hide email reminders.
+export const reminderServer = 'https://trip-ai.ybk9dngrdm.workers.dev';
+
 export const firebaseConfig = {
   apiKey: 'AIzaSyD7PAeOqFAAbRburPk03HOabYyPoHkdioU',
   authDomain: 'my-travel-planner-57cef.firebaseapp.com',

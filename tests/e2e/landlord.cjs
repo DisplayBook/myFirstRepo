@@ -113,6 +113,7 @@ async function main() {
       ['#/company', 'Annual accounts to Companies House', '15-company'],
       ['#/remo/ex-m1', 'Revert rate (do nothing)', '16-remortgage'],
       ['#/projection', 'Value, mortgages and equity', '17-projection'],
+      ['#/todo', 'Ask the agent about the rent review', '18-todo'],
     ]) {
       await check(`${hash} renders`, async () => {
         await page.goto(`${BASE}${hash}`);
@@ -281,6 +282,30 @@ async function main() {
       await page.getByText(/Energy Performance Certificate.*expires/).first().waitFor();
       await page.getByText(/mortgage term ends/).first().waitFor();
       await page.locator('[data-datefilter="upcoming"]').click();
+    });
+
+    await check('to do: quick add, a date puts it in Dates, tick off and undo, on the property page', async () => {
+      await page.goto(`${BASE}#/todo`);
+      await page.locator('[data-todoquick] input').fill('Book the chimney sweep');
+      await page.keyboard.press('Enter');
+      const row = page.locator('li.todo', { hasText: 'Book the chimney sweep' });
+      await row.waitFor();
+      await row.locator('[data-act="edit-todo"]').click();
+      await page.locator('#form-dialog input[name="due"]').fill('2027-10-04');
+      await page.locator('#form-dialog select[name="propertyId"]').selectOption('ex-oak');
+      await page.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
+      await page.goto(`${BASE}#/dates`);
+      await page.getByText('Book the chimney sweep').first().waitFor();
+      await page.goto(`${BASE}#/p/ex-oak/todo`);
+      await page.locator('#sec-todo').getByText('Book the chimney sweep').waitFor();
+      await page.locator('#sec-todo li.todo', { hasText: 'Book the chimney sweep' }).locator('input[type="checkbox"]').check();
+      await page.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+      await page.locator('#sec-todo li.todo:not(.is-done)', { hasText: 'Book the chimney sweep' }).waitFor();
+      await page.locator('#sec-todo li.todo', { hasText: 'Book the chimney sweep' }).locator('input[type="checkbox"]').check();
+      await page.waitForTimeout(500);
+      assert.equal(await page.locator('#sec-todo').getByText('Book the chimney sweep').count(), 0);
+      await page.goto(`${BASE}#/todo`);
+      await page.locator('li.todo.is-done', { hasText: 'Book the chimney sweep' }).waitFor();
     });
 
     await check('projection: moving a slider redraws the figures, and the setting is kept', async () => {

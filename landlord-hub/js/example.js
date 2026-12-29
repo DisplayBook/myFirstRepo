@@ -134,5 +134,12 @@ export function exampleData(t) {
   hmo.companyId = 'ex-co';
   d.dates.push({ id: 'ex-d-div', propertyId: '', companyId: 'ex-co', title: 'Interim dividend', date: m(1, 5), repeat: 'none', amount: 4000, notes: 'Board minute and dividend vouchers.' });
   d.dates.push({ id: 'ex-d-dla', propertyId: '', companyId: 'ex-co', title: 'Clear director\'s loan account', date: m(5), repeat: 'yearly', notes: 'Within 9 months of the year end to avoid the s455 charge.' });
+  d.todos = [
+    { id: 'ex-td1', title: 'Get quotes to repaint the HMO hallway', propertyId: 'ex-hmo', due: addDays(t, 10), remind: '1', added: addDays(t, -3) },
+    { id: 'ex-td2', title: 'Ask the agent about the rent review', propertyId: 'ex-oak', due: addDays(t, 2), priority: 'high', remind: 'day', added: addDays(t, -6) },
+    { id: 'ex-td3', title: 'Compare landlord insurance quotes before renewal', propertyId: '', due: m(2), remind: '7', added: addDays(t, -1) },
+    { id: 'ex-td4', title: 'Look into solar panels for Oak Street', propertyId: 'ex-oak', notes: 'Would it help the EPC?', added: addDays(t, -20) },
+    { id: 'ex-td5', title: 'Send the inventory to the new Room 6 tenant', propertyId: 'ex-hmo', done: addDays(t, -4), added: m(-2) },
+  ];
   return d;
 }

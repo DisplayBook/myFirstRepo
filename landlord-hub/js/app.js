@@ -1,4 +1,4 @@
-// Landlord Hub: UI. Views: #/home, #/properties, #/p/<id>[/<section>], #/jobs, #/dates, #/tenants, #/contacts, #/company, #/insurance, #/money, #/rules, #/settings, #/more.
+// Landlord Hub: UI. Views: #/home, #/properties, #/p/<id>[/<section>], #/jobs, #/todo, #/dates, #/tenants, #/contacts, #/company, #/insurance, #/money, #/rules, #/settings, #/more.
 import {
   uid, dateKey, addMonths, addDays, daysBetween, isDateKey, fmtDate, relDays, fmtMoney, fmtPct, num,
   defaultData, parseBackup, removeProperty, propertyCashflow, portfolioCashflow, forecast, mortgagePayment,
@@ -6,7 +6,9 @@ import {
   isCurrentTenant, tenantsOf, byRoom, waFor, waLink, projAssumptions, projectPortfolio, PROJ_DEFAULTS,
   REMO_STATUS, REMO_ROUTE, dealCost, compareDeals, chosenDeal, nextPayment, revertRate, completeRemortgage,
   TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
+  TODO_REMIND, sortTodos,
 } from './logic.js';
+import { reminderServer } from './config.js';
 import * as cloud from './sync.js';
 import {
   propertyRequirements, landlordRequirements, hmoStatus, insuranceReview, recordExpiry, RECORD_TYPES, recordLabel,
@@ -36,6 +38,7 @@ function saveLocal() {
 function save() {
   saveLocal();
   if (share.pid) pushChanges();
+  queueMail();
 }
 navigator.storage?.persist?.().catch(() => {});
 
@@ -80,7 +83,7 @@ function applyRemote(remote) {
   const changed = JSON.stringify(diffData(data, next)) !== JSON.stringify({ sets: [], deletes: [], meta: null });
   data = next;
   saveLocal();
-  if (changed) rerender();
+  if (changed) { rerender(); queueMail(); }
 }
 function setStatus(s) {
   syncStatus = s;
@@ -130,7 +133,7 @@ function route() {
   const tab = { p: 'properties', remo: 'properties' }[view] || view;
   // On phones the less-used sections sit under More; on a computer each has its own sidebar link.
   const wide = matchMedia('(min-width: 900px)').matches;
-  const current = !wide && ['insurance', 'money', 'projection', 'contacts', 'tenants', 'company', 'rules', 'settings'].includes(tab) ? 'more' : tab;
+  const current = !wide && ['todo', 'insurance', 'money', 'projection', 'contacts', 'tenants', 'company', 'rules', 'settings'].includes(tab) ? 'more' : tab;
   $$('.tabbar a').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === current ? 'page' : 'false'));
   const main = $('#main');
   const t = today();
@@ -143,6 +146,7 @@ function route() {
   else if (view === 'settings') { main.innerHTML = settingsView(); fillShare(); }
   else if (view === 'join') main.innerHTML = joinView(parts[1], parts[2]);
   else if (view === 'jobs') main.innerHTML = jobsView(t);
+  else if (view === 'todo') main.innerHTML = todoView(t);
   else if (view === 'contacts') main.innerHTML = contactsView();
   else if (view === 'more') main.innerHTML = moreView();
   else if (view === 'tenants') main.innerHTML = tenantsView(t);
@@ -218,6 +222,7 @@ function homeView(t) {
   </div>
 
   <div class="col">
+  ${homeTodos(t)}
   ${homeJobs()}
   <section>
     <h2>Coming up <small>next 90 days</small></h2>
@@ -294,14 +299,14 @@ function jobMessage(j, c) {
 }
 const contactName = (id, fallback = '') => data.contacts.find((c) => c.id === id)?.name || fallback;
 
-const KIND_ICON = { company: '🏢', job: '🛠️', compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
+const KIND_ICON = { todo: '✅', company: '🏢', job: '🛠️', compliance: '📋', mortgage: '🏦', insurance: '🛡️', tenancy: '🔑', lease: '📜', tax: '🧾', custom: '📌' };
 function eventRow(e, t, { showProp = true } = {}) {
   const p = e.propertyId ? prop(e.propertyId) : null;
   const d = new Date(`${e.date}T12:00`);
   const coName = e.companyId ? data.companies.find((c) => c.id === e.companyId)?.name || '' : '';
   const co = coName && !e.title.startsWith(coName) ? coName : '';
   const sub = [showProp && p ? p.name : co || '', relDays(e.date, t), e.repeat ? `every ${e.repeat === 'yearly' ? 'year' : 'month'}` : ''].filter(Boolean).join(' · ');
-  const attrs = e.tenantId ? `data-act="edit-tenant" data-id="${esc(e.tenantId)}"` : e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.mortgageId ? `data-href="#/remo/${esc(e.mortgageId)}"` : e.companyId && !e.dateId ? 'data-href="#/company"' : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
+  const attrs = e.todoId ? `data-act="edit-todo" data-id="${esc(e.todoId)}"` : e.tenantId ? `data-act="edit-tenant" data-id="${esc(e.tenantId)}"` : e.jobId ? `data-act="edit-job" data-id="${esc(e.jobId)}"` : e.mortgageId ? `data-href="#/remo/${esc(e.mortgageId)}"` : e.companyId && !e.dateId ? 'data-href="#/company"' : e.dateId ? `data-act="edit-date" data-id="${esc(e.dateId)}"` : p ? `data-href="#/p/${p.id}"` : e.kind === 'insurance' ? 'data-href="#/insurance"' : '';
   return `<li><button type="button" class="ev st-b-${e.status}" ${attrs}>
     <span class="ev-date"><b>${d.getDate()}</b><small>${d.toLocaleDateString('en-GB', { month: 'short' })}${e.date.slice(0, 4) !== t.slice(0, 4) ? ` ${e.date.slice(2, 4)}` : ''}</small></span>
     <span class="ev-icon" aria-hidden="true">${KIND_ICON[e.kind] || '📌'}</span>
@@ -353,7 +358,7 @@ function propertyView(p, t) {
   const pContacts = data.contacts.filter((c) => (c.propertyIds || []).includes(p.id))
     .concat(data.contacts.filter((c) => !(c.propertyIds || []).length && (c.trades || []).some((x) => ['agent', 'managing'].includes(x))));
   const spent = jobSpend(pJobs, t);
-  const nav = [['compliance', 'Compliance'], ['jobs', 'Maintenance'], ['tenancy', 'Tenancy'], ['mortgage', 'Mortgage'], ['contacts', 'Contacts'], ['insurance', 'Insurance'], ['money', 'Cash flow'], ['dates', 'Dates']];
+  const nav = [['compliance', 'Compliance'], ['jobs', 'Maintenance'], ['todo', 'To do'], ['tenancy', 'Tenancy'], ['mortgage', 'Mortgage'], ['contacts', 'Contacts'], ['insurance', 'Insurance'], ['money', 'Cash flow'], ['dates', 'Dates']];
   const hmoLine = h.isHMO ? `${h.mandatory ? 'Needs a mandatory HMO licence' : h.additional ? 'HMO in an additional-licensing area' : 'HMO (no mandatory licence on these numbers; check for a council scheme)'} · ${num(p.occupants)} people, ${num(p.households)} households` : h.selective ? 'Single let in a selective-licensing area' : 'Single let';
 
   return `<header class="page-head"><a class="icon-btn" href="#/properties" aria-label="Back">‹</a><h1 class="grow">${esc(p.name)}</h1>
@@ -387,6 +392,8 @@ function propertyView(p, t) {
     <div class="card-head"><h2>Maintenance ${pJobs.filter(isOpenJob).length ? `<small>${pJobs.filter(isOpenJob).length} open</small>` : ''}</h2><button type="button" class="link-btn" data-act="add-job" data-pid="${p.id}">＋ Report a job</button></div>
     ${pJobs.length ? `<ul class="plain">${sortJobs(pJobs).slice(0, 6).map((j) => jobRow(j, t, { showProp: false })).join('')}</ul>${pJobs.length > 6 ? `<a class="link-btn" href="#/jobs">All ${pJobs.length} jobs</a>` : ''}` : '<p class="muted">No jobs yet.</p>'}
   </section>
+
+  ${propTodos(p, t)}
 
   <section id="sec-tenancy" class="card">
     <div class="card-head"><h2>Tenancy</h2><span><button type="button" class="link-btn" data-act="add-tenant" data-pid="${p.id}">＋ Tenant</button><button type="button" class="link-btn" data-act="edit-tenancy" data-pid="${p.id}">Edit</button></span></div>
@@ -971,6 +978,8 @@ function settingsView() {
     <button type="button" class="btn btn-block" data-act="ics">📅 Add all dates to my calendar (.ics)</button>
   </section>
 
+  ${mailCard()}
+
   ${shareCard()}
 
   <section class="card">
@@ -1007,6 +1016,95 @@ function jobRow(j, t, { showProp = true } = {}) {
     ${isOpenJob(j) ? `<div class="row-btns job-btns">${c?.phone ? `<a class="btn btn-sm" href="${telHref(c.phone)}">📞 ${esc(c.name.split(' ')[0])}</a>` : ''}${c ? waBtn(c, 'Message', jobMessage(j, c)) : ''}${next ? `<button type="button" class="btn btn-sm" data-act="job-next" data-id="${esc(j.id)}">${next[1]}</button>` : ''}</div>` : ''}
   </li>`;
 }
+// ---------- to do ----------
+let todoProp = '';
+function todoRow(x, t, { showProp = true } = {}) {
+  const p = x.propertyId ? prop(x.propertyId) : null;
+  const overdue = !x.done && isDateKey(x.due) && x.due < t;
+  const soon = !x.done && isDateKey(x.due) && !overdue && daysBetween(t, x.due) <= 2;
+  const sub = [showProp && p ? p.name : '', x.done ? `Done ${fmtDate(x.done)}` : isDateKey(x.due) ? `${fmtDate(x.due)} (${relDays(x.due, t)})` : '', x.notes || ''].filter(Boolean);
+  return `<li class="todo${x.done ? ' is-done' : ''}">
+    <label class="todo-tick"><input type="checkbox" data-todo="${esc(x.id)}" ${x.done ? 'checked' : ''} aria-label="${x.done ? 'Not done' : 'Done'}: ${esc(x.title)}"></label>
+    <button type="button" class="rowbtn" data-act="edit-todo" data-id="${esc(x.id)}">
+      <span><b>${x.priority === 'high' && !x.done ? '<span class="st st-overdue">Urgent</span> ' : ''}${esc(x.title)}</b>${sub.length ? `<small>${sub.map(esc).join(' · ')}</small>` : ''}</span>
+      <span>${overdue ? chip('overdue', 'Overdue') : soon ? chip('due', relDays(x.due, t)) : ''}</span>
+    </button>
+  </li>`;
+}
+const quickAdd = (pid = '') => `<form class="todo-quick" data-todoquick data-pid="${esc(pid)}" autocomplete="off">
+    <input name="title" placeholder="Add something to do…" aria-label="Something to do" maxlength="200">
+    <button type="submit" class="btn btn-primary">Add</button>
+  </form>`;
+function todoView(t) {
+  let list = data.todos;
+  if (todoProp) list = list.filter((x) => (todoProp === '-' ? !x.propertyId : x.propertyId === todoProp));
+  const sorted = sortTodos(list);
+  const open = sorted.filter((x) => !x.done), done = sorted.filter((x) => x.done);
+  const week = addDays(t, 7);
+  const groups = [
+    ['Overdue', open.filter((x) => isDateKey(x.due) && x.due < t)],
+    ['This week', open.filter((x) => isDateKey(x.due) && x.due >= t && x.due <= week)],
+    ['Later', open.filter((x) => isDateKey(x.due) && x.due > week)],
+    ['No date', open.filter((x) => !isDateKey(x.due))],
+  ].filter(([, l]) => l.length);
+  return `<header class="page-head"><h1 class="grow">To do</h1><button type="button" class="icon-btn" data-act="add-todo" aria-label="Add a to-do">＋</button></header>
+  <p class="muted">Anything else you need to do. Give it a date to see it in Dates, your calendar and your reminders.</p>
+  <section class="card">${quickAdd(todoProp && todoProp !== '-' ? todoProp : '')}</section>
+  ${data.properties.length ? `<label class="field inline"><span>Property</span><select data-todoprop>
+    <option value="">All</option><option value="-" ${todoProp === '-' ? 'selected' : ''}>Not linked to a property</option>${data.properties.map((p) => `<option value="${p.id}" ${todoProp === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+  </select></label>` : ''}
+  <div class="cols">
+  <div class="col">
+  ${groups.length ? groups.map(([h, l]) => `<section class="card"><h2>${h} <small>${l.length}</small></h2><ul class="plain todos">${l.map((x) => todoRow(x, t)).join('')}</ul></section>`).join('')
+    : '<p class="empty">Nothing to do. 🎉</p>'}
+  </div>
+  <div class="col">
+  <section class="card">
+    <div class="card-head"><h2>Done <small>${done.length}</small></h2>${done.length ? '<button type="button" class="link-btn" data-act="todo-clear">Clear done</button>' : ''}</div>
+    ${done.length ? `<ul class="plain todos">${done.slice(0, 30).map((x) => todoRow(x, t)).join('')}</ul>${done.length > 30 ? `<p class="muted small">…and ${done.length - 30} older.</p>` : ''}` : '<p class="muted small">Ticked-off items appear here.</p>'}
+  </section>
+  </div>
+  </div>`;
+}
+function homeTodos(t) {
+  const open = sortTodos(data.todos.filter((x) => !x.done));
+  return `<section>
+    <h2>To do ${open.length ? `<small>${open.length} open</small>` : ''}</h2>
+    <div class="card tight">${open.length ? `<ul class="plain todos">${open.slice(0, 5).map((x) => todoRow(x, t)).join('')}</ul>` : ''}${quickAdd()}</div>
+    ${open.length > 5 || data.todos.length ? `<a class="btn btn-block" href="#/todo">${open.length > 5 ? `All ${open.length} to-dos` : 'All to-dos'}</a>` : ''}
+  </section>`;
+}
+function propTodos(p, t) {
+  const list = sortTodos(data.todos.filter((x) => x.propertyId === p.id && !x.done));
+  return `<section id="sec-todo" class="card">
+    <div class="card-head"><h2>To do ${list.length ? `<small>${list.length}</small>` : ''}</h2><button type="button" class="link-btn" data-act="add-todo" data-pid="${p.id}">＋ Add</button></div>
+    ${list.length ? `<ul class="plain todos">${list.map((x) => todoRow(x, t, { showProp: false })).join('')}</ul>` : '<p class="muted small">Nothing to do for this property.</p>'}
+  </section>`;
+}
+function editTodo(x, pid) {
+  const isNew = !x;
+  openForm({
+    title: isNew ? 'Add a to-do' : 'To-do',
+    fields: [
+      { name: 'title', label: 'What needs doing', required: true },
+      { name: 'due', label: 'By when', type: 'date', help: 'Optional' },
+      { name: 'remind', label: 'Remind me', type: 'select', options: TODO_REMIND, show: (v) => !!v.due, help: 'In the app, in emails (if you have them on) and in the calendar export.' },
+      { name: 'propertyId', label: 'Property', type: 'select', options: () => ({ '': 'Not one property', ...Object.fromEntries(data.properties.map((p) => [p.id, p.name])) }) },
+      { name: 'priority', label: 'Priority', type: 'select', options: { '': 'Normal', high: 'Urgent' } },
+      { name: 'isDone', label: 'Done', type: 'check', show: () => !isNew },
+      { name: 'notes', label: 'Notes', type: 'textarea' },
+    ],
+    values: x ? { ...x, isDone: !!x.done } : { propertyId: pid || '', remind: '1' },
+    onSave: (v) => {
+      const { isDone, ...rest } = v;
+      const done = isDone ? (x?.done || today()) : '';
+      if (isNew) data.todos.push({ id: uid(), added: today(), ...rest }); else Object.assign(x, rest, { done });
+    },
+    onDelete: x ? () => { data.todos = data.todos.filter((y) => y.id !== x.id); } : null,
+    deleteLabel: 'Delete to-do',
+  });
+}
+
 function homeJobs() {
   const open = sortJobs(data.jobs.filter(isOpenJob));
   if (!open.length && !data.jobs.length) return '';
@@ -1285,6 +1383,7 @@ function moreView() {
   const link = (href, icon, label, sub) => `<li><a class="rowbtn more-link" href="${href}"><span><b>${icon} ${esc(label)}</b><small>${esc(sub)}</small></span><span aria-hidden="true">›</span></a></li>`;
   return `<header class="page-head"><h1>More</h1>${syncPill()}</header>
   <ul class="plain card">
+    ${link('#/todo', '✅', 'To do', `${data.todos.filter((x) => !x.done).length} open`)}
     ${link('#/insurance', '🛡️', 'Insurance', 'Policies, cover and gaps')}
     ${link('#/money', '📊', 'Cash flow', 'Income, costs and the next 12 months')}
     ${link('#/projection', '📈', 'Projection', 'How the portfolio might grow: try different growth rates')}
@@ -1294,6 +1393,117 @@ function moreView() {
     ${link('#/rules', '⚖️', 'Regulations', 'What the law asks of each property')}
     ${link('#/settings', '⚙️', 'Settings', 'Sharing, reminders, backup')}
   </ul>`;
+}
+
+// ---------- email reminders ----------
+// Each device that has email on sends its upcoming dates to the reminder server (only dates, titles and
+// property names). Once a day, after the hour you choose (UK time), the server emails whatever reaches a
+// reminder point that day. It only accepts devices in a shared portfolio, and only emails the addresses
+// set on the server.
+const mailAvailable = () => !!(reminderServer && cloud.cloudConfigured());
+const validEmail = (x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(x || ''));
+function mailCard() {
+  if (!mailAvailable()) return '';
+  const s = data.settings;
+  const st = s.mailState || {};
+  const leads = `${data.settings.leadDays.join(', ')} days before`;
+  let status = '';
+  if (s.mailOn && share.pid) {
+    status = st.error ? `<p class="mail-status bad">⚠️ ${esc(st.error)}</p>`
+      : st.ready === false ? '<p class="mail-status bad">⚠️ The reminder server hasn\'t been given an email service key yet, so nothing can be sent. See “Email reminders” in the README.</p>'
+      : st.at ? `<p class="mail-status ok">✓ On. ${st.count} upcoming date${st.count === 1 ? '' : 's'} sent to the reminder server, ${relDays(st.at.slice(0, 10), today())}.</p>` : '<p class="mail-status">Sending your dates…</p>';
+  }
+  return `<section class="card" id="mail-card">
+    <h2>Email reminders</h2>
+    <p class="muted">One email on days when something needs your attention: on the day it's due, and ${esc(leads)} (to-dos: as set on each one; insurance, licences and mortgage deals earlier). Nothing is sent on other days. Each of you can turn this on with your own address.</p>
+    ${!share.pid ? '<p class="muted"><b>Turn on sharing first</b> (below). The reminder server only works with shared portfolios, so it knows the request comes from one of your devices. You can share with just your own devices.</p>' : `
+    <label class="field"><span>Your email</span><input type="email" data-mailto value="${esc(s.mailTo || '')}" placeholder="you@example.com" autocomplete="email"></label>
+    <label class="field"><span>Send at about <small>UK time</small></span><select data-mailhour>${[6, 7, 8, 9, 10, 12, 18].map((h) => `<option value="${h}" ${(s.mailHour ?? 8) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
+    <label class="check"><input type="checkbox" data-act="mail-on" ${s.mailOn ? 'checked' : ''}><span>Email me reminders</span></label>
+    ${status}
+    ${s.mailOn ? '<button type="button" class="btn btn-block" data-act="mail-test">Send me a test email</button>' : ''}
+    <p class="muted small">The list on the server updates whenever you change something here, and every day you open the app. If no device opens the app for 60 days, the emails stop.</p>`}
+  </section>`;
+}
+async function mailCall(path, body) {
+  const token = await cloud.idToken();
+  const res = await fetch(`${reminderServer}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-portfolio-id': share.pid },
+    body: JSON.stringify(body),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = String(j.error?.message || `The reminder server said ${res.status}.`).replace(/^Trip AI: /, '');
+    throw new Error(res.status === 404 ? 'The reminder server doesn\'t have the email part yet: paste the latest worker code into Cloudflare (see the README).' : msg.charAt(0).toUpperCase() + msg.slice(1));
+  }
+  return j;
+}
+/** Upcoming dates for the next 2 years, with the days before each that should trigger an email. */
+function mailItems(t) {
+  return buildEvents(data, t, 25).filter((e) => e.date >= t).slice(0, 400).map((e) => ({
+    id: e.uid, date: e.date, title: e.title, lead: e.lead || data.settings.leadDays,
+    where: e.propertyId ? prop(e.propertyId)?.name || '' : e.companyId ? data.companies.find((c) => c.id === e.companyId)?.name || '' : '',
+  }));
+}
+const mailBody = (t = today()) => ({ email: data.settings.mailTo, hour: data.settings.mailHour ?? 8, items: mailItems(t), appUrl: location.href.split('#')[0] });
+const hashText = (x) => { let h = 5381; for (let i = 0; i < x.length; i++) h = ((h * 33) ^ x.charCodeAt(i)) >>> 0; return h.toString(36); };
+let mailTimer = null, mailBusy = false;
+function queueMail(delay = 3000) {
+  const s = data.settings;
+  if (!mailAvailable() || !share.pid || !s.mailOn || !validEmail(s.mailTo)) return;
+  clearTimeout(mailTimer);
+  mailTimer = setTimeout(() => syncMail(), delay);
+}
+/** Send the list if it changed, or once a day. */
+async function syncMail(force = false) {
+  const s = data.settings;
+  if (!mailAvailable() || !share.pid || !s.mailOn || !validEmail(s.mailTo)) return;
+  if (mailBusy) { queueMail(); return; }
+  const t = today();
+  const body = mailBody(t);
+  const sig = `${t}|${hashText(JSON.stringify(body))}`;
+  if (!force && sig === s.mailSent && !s.mailState?.error) return;
+  mailBusy = true;
+  try {
+    const r = await mailCall('/mail/schedule', body);
+    s.mailSent = sig;
+    s.mailState = { at: new Date().toISOString(), count: r.stored, ready: r.ready !== false };
+  } catch (err) {
+    s.mailState = { ...(s.mailState || {}), error: err.message || 'Couldn\'t reach the reminder server.' };
+  } finally { mailBusy = false; }
+  saveLocal();
+  if ($('#mail-card')) rerender();
+}
+async function mailSettingChanged(el) {
+  const s = data.settings;
+  if (el.matches('[data-mailto]')) {
+    const next = el.value.trim();
+    if (next && !validEmail(next)) { toast('That doesn\'t look like an email address.'); return; }
+    if (s.mailOn && s.mailTo && s.mailTo !== next) mailCall('/mail/stop', { email: s.mailTo }).catch(() => {});
+    s.mailTo = next;
+    if (!next) s.mailOn = false;
+  } else if (el.matches('[data-mailhour]')) {
+    s.mailHour = Number(el.value);
+  } else {
+    if (el.checked && !validEmail(s.mailTo)) { el.checked = false; toast('Add your email address first.'); $('[data-mailto]')?.focus(); return; }
+    if (!el.checked && s.mailTo) mailCall('/mail/stop', { email: s.mailTo }).catch(() => {});
+    s.mailOn = el.checked;
+    s.mailState = null;
+    if (!el.checked) toast('Email reminders off.');
+  }
+  s.mailSent = '';
+  saveLocal();
+  rerender();
+  await syncMail(true);
+  const st = data.settings.mailState;
+  if (s.mailOn && st && !st.error && st.ready !== false && el.matches('[data-act="mail-on"]')) toast('Email reminders on. Send yourself a test to check it arrives.');
+}
+async function mailTest() {
+  try {
+    await mailCall('/mail/test', mailBody());
+    toast(`Test email sent to ${data.settings.mailTo}. If it isn't there in a few minutes, check your spam folder.`);
+  } catch (err) { toast(err.message || 'Couldn\'t send a test email.'); }
 }
 
 // ---------- sharing ----------
@@ -1797,6 +2007,16 @@ document.addEventListener('click', async (e) => {
     case 'edit-tenant': editTenant(data.tenants.find((x) => x.id === id)); break;
     case 'add-company': editCompany(); break;
     case 'edit-company': editCompany(data.companies.find((c) => c.id === id)); break;
+    case 'add-todo': editTodo(null, pid); break;
+    case 'edit-todo': editTodo(data.todos.find((x) => x.id === id)); break;
+    case 'todo-clear': {
+      const done = data.todos.filter((x) => x.done);
+      if (!done.length || !confirm(`Remove ${done.length} done item${done.length === 1 ? '' : 's'}?`)) break;
+      data.todos = data.todos.filter((x) => !x.done); save(); rerender();
+      toast('Cleared.', { label: 'Undo', run: () => { data.todos.push(...done); save(); rerender(); } });
+      break;
+    }
+    case 'mail-test': mailTest(); break;
     case 'add-job': editJob(null, pid); break;
     case 'edit-job': editJob(data.jobs.find((j) => j.id === id)); break;
     case 'job-next': {
@@ -1886,6 +2106,18 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.matches('[data-dateprop]')) { dateProp = el.value; rerender(); return; }
   if (el.matches('[data-jobprop]')) { jobProp = el.value; rerender(); return; }
+  if (el.matches('[data-todoprop]')) { todoProp = el.value; rerender(); return; }
+  if (el.matches('[data-todo]')) {
+    const x = data.todos.find((y) => y.id === el.dataset.todo);
+    if (!x) return;
+    x.done = el.checked ? today() : '';
+    save();
+    el.closest('.todo')?.classList.toggle('is-done', el.checked);
+    setTimeout(rerender, 350); // a moment to see the tick before it moves to Done
+    if (el.checked) toast('Done ✓', { label: 'Undo', run: () => { x.done = ''; save(); rerender(); } });
+    return;
+  }
+  if (el.matches('[data-act="mail-on"], [data-mailto], [data-mailhour]')) { mailSettingChanged(el); return; }
   if (el.matches('[data-contacttrade]')) { contactTrade = el.value; rerender(); return; }
   if (el.matches('[data-pasttenants]')) { showPastTenants = el.checked; rerender(); return; }
   if (el.matches('[data-proj]')) { save(); return; } // saved (and shared) when the slider is let go
@@ -1944,6 +2176,16 @@ document.addEventListener('input', (e) => {
   box.focus(); box.setSelectionRange(pos, pos);
 });
 document.addEventListener('submit', (e) => {
+  if (e.target.matches('[data-todoquick]')) {
+    e.preventDefault();
+    const title = e.target.elements.title.value.trim();
+    if (!title) { e.target.elements.title.focus(); return; }
+    data.todos.push({ id: uid(), title, propertyId: e.target.dataset.pid || '', added: today() });
+    save(); rerender();
+    $('[data-todoquick] input')?.focus();
+    toast('Added. Tap it to add a date or details.');
+    return;
+  }
   if (e.target.id !== 'settings-form') return;
   e.preventDefault();
   const f = e.target.elements;
@@ -1956,9 +2198,10 @@ document.addEventListener('submit', (e) => {
   for (const k of ['voidPct', 'maintPct', 'refinanceRate', 'stressRate']) s[k] = num(f[k].value);
   save(); toast('Settings saved.'); rerender();
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { rerender(); notifyDue(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { rerender(); notifyDue(); queueMail(); } });
 
 startSync();
 route();
 notifyDue();
+queueMail();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
