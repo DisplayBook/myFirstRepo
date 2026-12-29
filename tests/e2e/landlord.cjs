@@ -123,7 +123,7 @@ async function main() {
     await check('move a job along: reported → booked, and it shows in Booked', async () => {
       await page.goto(`${BASE}#/jobs`);
       const job = page.locator('li.job', { hasText: 'Back gate' });
-      await job.getByRole('button', { name: 'Mark booked' }).click();
+      await job.getByRole('button', { name: /Book a visit/ }).click();
       const f = page.locator('#form-dialog');
       assert.equal(await f.locator('select[name="status"]').inputValue(), 'booked');
       await f.locator('input[name="booked"]').fill('2027-01-05');

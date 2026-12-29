@@ -820,7 +820,7 @@ function settingsView() {
 }
 
 // ---------- maintenance ----------
-const NEXT_STATUS = { reported: ['booked', 'Mark booked'], booked: ['progress', 'Start'], progress: ['done', 'Mark done'] };
+const NEXT_STATUS = { reported: ['booked', '📅 Book a visit'], booked: ['progress', '▶ Work started'], progress: ['done', '✓ Job done'] };
 const telHref = (ph) => `tel:${esc(String(ph).replace(/[^+\d]/g, ''))}`;
 function jobRow(j, t, { showProp = true } = {}) {
   const c = data.contacts.find((x) => x.id === j.contactId);
