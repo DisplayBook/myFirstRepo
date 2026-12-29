@@ -152,6 +152,24 @@ test('packing lists: anyone on the trip can add, tick and remove; nothing else',
   await assertFails(setDoc(doc(v, 'trips', TRIP, 'items', 'i9'), { type: 'flight', start: 'x' }));
 });
 
+test('encrypted trips: sealed entries are accepted, within size limits; viewers still cannot touch bookings', async () => {
+  await createTrip('alice');
+  const a = db('alice');
+  const v = db('viewer');
+  const box = (n) => 'e1.' + 'A'.repeat(n);
+  await assertSucceeds(setDoc(doc(a, 'trips', TRIP, 'items', 'i1'), { e: box(5000) }));
+  await assertFails(setDoc(doc(v, 'trips', TRIP, 'items', 'i2'), { e: box(100) }), 'viewer writing a booking');
+  await assertFails(setDoc(doc(a, 'trips', TRIP, 'items', 'i3'), { e: box(100), type: 'nonsense' }), 'extra fields');
+  await assertSucceeds(setDoc(doc(a, 'trips', TRIP, 'files', 'f1'), { e: box(500), size: 1234, chunks: 1, enc: 1 }));
+  for (const [coll, max] of [['packing', 2000], ['todos', 3000], ['expenses', 3000]]) {
+    await assertSucceeds(setDoc(doc(v, 'trips', TRIP, coll, 'x1'), { e: box(200) }));
+    await assertFails(setDoc(doc(v, 'trips', TRIP, coll, 'x2'), { e: box(max + 1) }), `${coll} too big`);
+    await assertFails(setDoc(doc(v, 'trips', TRIP, coll, 'x3'), { e: 123 }), `${coll} not text`);
+    await assertFails(setDoc(doc(db(null), 'trips', TRIP, coll, 'x4'), { e: box(10) }), `${coll} signed out`);
+  }
+  await assertSucceeds(setDoc(doc(a, 'trips', TRIP), { name: box(60), start: box(40), enc: 1 }, { merge: true }));
+});
+
 test('spending: anyone on the trip can log, edit and remove; nothing else', async () => {
   await createTrip('alice');
   const v = db('viewer');

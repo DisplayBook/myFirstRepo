@@ -174,10 +174,13 @@ async function main() {
     await check('admin sees a view link and an admin link', async () => {
       await alice.goto(`${BASE}#/trip`);
       viewLink = await alice.locator('#view-link').inputValue();
-      assert.match(viewLink, /#\/join\/[0-9A-Za-z]{22}$/);
+      // The trip's key is in the link, after the "#".
+      assert.match(viewLink, /#\/join\/[0-9A-Za-z]{22}\/v\/[A-Za-z0-9_-]{43}$/);
+      await alice.locator('.enc-box', { hasText: 'End-to-end encrypted' }).waitFor();
       await alice.getByRole('button', { name: 'Show admin link' }).click();
       adminLink = await alice.locator('#admin-link').inputValue();
-      assert.match(adminLink, /#\/join\/[0-9A-Za-z]{22}\/[0-9A-Za-z]{24}$/);
+      assert.match(adminLink, /#\/join\/[0-9A-Za-z]{22}\/[0-9A-Za-z]{24}\/[A-Za-z0-9_-]{43}$/);
+      assert.equal(adminLink.split('/').pop(), viewLink.split('/').pop(), 'same key in both links');
       await alice.shot('01-share');
     });
 
@@ -271,6 +274,97 @@ async function main() {
       await viewer.getByRole('button', { name: 'View tickets.pdf' }).click();
       await viewer.locator('.doc-view a', { hasText: 'Open' }).waitFor({ timeout: 15000 });
       await viewer.locator('.sticky-actions').getByRole('button', { name: 'Close' }).click();
+    });
+
+    // Reads the database directly, like someone with access to the Firebase console.
+    const consoleRead = async (docPath) => {
+      const r = await fetch(`http://127.0.0.1:8085/v1/projects/demo-trips/databases/(default)/documents/${docPath}?pageSize=300`, { headers: { authorization: 'Bearer owner' } });
+      assert.ok(r.ok, `read ${docPath}: ${r.status}`);
+      return r.json();
+    };
+    const tripIdOf = (link) => link.match(/join\/([0-9A-Za-z]{22})/)[1];
+
+    await check('end-to-end encryption: the database only holds scrambled text', async () => {
+      const id = tripIdOf(viewLink);
+      const trip = JSON.stringify(await consoleRead(`trips/${id}`));
+      assert.doesNotMatch(trip, /Rome|2026-12-01/, 'trip name and dates are sealed');
+      assert.match(trip, /e1\./);
+      const items = JSON.stringify(await consoleRead(`trips/${id}/items`));
+      for (const word of ['Colosseum', 'Vatican', 'Trastevere', 'activity', '2026-12-02T10']) assert.ok(!items.includes(word), `"${word}" is readable in the bookings`);
+      const files = await consoleRead(`trips/${id}/files`);
+      assert.doesNotMatch(JSON.stringify(files), /tickets|pdf/i, 'document names are sealed');
+      const fid = files.documents[0].name.split('/').pop();
+      const chunks = await consoleRead(`trips/${id}/files/${fid}/chunks`);
+      const bytes = Buffer.from(chunks.documents[0].fields.b.bytesValue, 'base64');
+      assert.ok(!bytes.toString('latin1').includes('%PDF'), 'the document itself is encrypted');
+    });
+
+    await check('a phone without the key sees the trip locked; the full link unlocks it', async () => {
+      const eve = await phone('eve');
+      await eve.goto(`${BASE}#/join/${tripIdOf(viewLink)}`);
+      await eve.getByRole('heading', { name: '🔒 This trip is locked' }).waitFor({ timeout: 20000 });
+      await eve.locator('#sync', { hasText: '🔒 Locked' }).waitFor();
+      assert.equal(await eve.getByText('Colosseum').count(), 0);
+      await eve.goto(viewLink);
+      await eve.goto(`${BASE}#/today/2026-12-02`);
+      await eve.getByText('Colosseum tour').waitFor({ timeout: 20000 });
+      await eve.context().close();
+    });
+
+    await check('a trip shared before encryption: an admin encrypts it, and old links stop opening it', async () => {
+      // Sign-in ids so far (from the test sign-in server), to find the new phone's.
+      const uids = async () => {
+        const r = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/demo-trips/accounts:batchGet?maxResults=500', { headers: { authorization: 'Bearer owner' } });
+        return ((await r.json()).users || []).map((u) => u.localId);
+      };
+      const before = new Set(await uids());
+      const frank = await phone('frank');
+      const old = 'OLDtrip0000000000000ab';
+      const oldLink = `${BASE}#/join/${old}`;
+      // Opening the link signs this phone in (the trip appears once it's written below).
+      await frank.goto(oldLink);
+      let uid = '';
+      for (let i = 0; i < 60 && !uid; i++) {
+        uid = (await uids()).find((u) => !before.has(u)) || '';
+        if (!uid) await frank.waitForTimeout(250);
+      }
+      assert.ok(uid, 'signed in');
+      const put = async (docPath, fields) => {
+        const body = { fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, typeof v === 'number' ? { integerValue: String(v) } : { stringValue: v }])) };
+        const r = await fetch(`http://127.0.0.1:8085/v1/projects/demo-trips/databases/(default)/documents/${docPath}`, { method: 'PATCH', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        assert.ok(r.ok, `write ${docPath}: ${r.status} ${await r.text()}`);
+      };
+      await put(`trips/${old}`, { owner: uid, name: 'Paris', start: '2026-12-10', end: '2026-12-12' });
+      await put(`trips/${old}/admins/${uid}`, { at: 'now' });
+      await put(`trips/${old}/invites/oldInviteCode00000000000`, { at: 'now' });
+      await put(`trips/${old}/items/louvre`, { type: 'activity', title: 'Louvre', start: '2026-12-11T10:00' });
+      await put(`trips/${old}/todos/t1`, { text: 'Book the Eiffel Tower' });
+      await frank.goto(`${BASE}#/today/2026-12-11`);
+      await frank.getByText('Louvre').first().waitFor({ timeout: 20000 });
+      await frank.goto(`${BASE}#/trip`);
+      const box = frank.locator('.enc-box', { hasText: 'Not encrypted' });
+      await box.waitFor();
+      frank.once('dialog', (d) => d.accept());
+      await box.getByRole('button', { name: 'Encrypt this trip' }).click();
+      await frank.getByText('Trip encrypted. Send everyone the new links.').waitFor({ timeout: 20000 });
+      await frank.locator('.enc-box', { hasText: 'End-to-end encrypted' }).waitFor();
+      const newLink = await frank.locator('#view-link').inputValue();
+      assert.match(newLink, /\/v\/[A-Za-z0-9_-]{43}$/);
+      // Nothing readable is left in the database.
+      const dump = JSON.stringify([await consoleRead(`trips/${old}`), await consoleRead(`trips/${old}/items`), await consoleRead(`trips/${old}/todos`)]);
+      for (const word of ['Paris', 'Louvre', 'Eiffel', '2026-12-11T10']) assert.ok(!dump.includes(word), `"${word}" is still readable`);
+      // This phone still sees everything.
+      await frank.goto(`${BASE}#/today/2026-12-11`);
+      await frank.getByText('Louvre').first().waitFor();
+      // The old link no longer opens it; the new one does.
+      const gina = await phone('gina');
+      await gina.goto(oldLink);
+      await gina.getByRole('heading', { name: '🔒 This trip is locked' }).waitFor({ timeout: 20000 });
+      await gina.goto(newLink);
+      await gina.goto(`${BASE}#/today/2026-12-11`);
+      await gina.getByText('Louvre').first().waitFor({ timeout: 20000 });
+      await gina.context().close();
+      await frank.context().close();
     });
 
     await check('shared AI key: a view-only phone uses the trip chat through the AI server', async () => {
@@ -411,16 +505,33 @@ async function main() {
       assert.equal(subs.length, 1);
       assert.equal(subs[0].endpoint, 'https://fcm.googleapis.com/fcm/send/fake-phone');
       assert.ok(!subs[0].kinds.includes('payment') && subs[0].kinds.includes('leave'));
+      // The trip is encrypted, so the server only gets sealed reminder text; the phone unlocks it.
+      const tripKey = JSON.parse(await viewer.evaluate(() => localStorage.getItem('tp:mytrips'))).find((t) => t.id === tripId).key;
+      const unseal = async (text) => {
+        const b = (x) => Buffer.from(x.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+        const raw = b(text.slice(3));
+        const k = await crypto.subtle.importKey('raw', b(tripKey), 'AES-GCM', false, ['decrypt']);
+        const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12), additionalData: Buffer.from(`push/${tripId}`) }, k, raw.subarray(12));
+        return JSON.parse(Buffer.from(pt).toString());
+      };
       const sched = async (re) => {
         for (let i = 0; i < 60; i++) {
           const v = kv.get(`p:sched:${tripId}`);
-          if (v && re.test(v)) return JSON.parse(v).reminders;
+          if (v) {
+            const list = JSON.parse(v).reminders;
+            const open = await Promise.all(list.map(async (r) => ({ ...r, ...(await unseal(r.body)) })));
+            if (open.some((r) => re.test(r.t))) {
+              assert.doesNotMatch(v, re, 'the server can\'t read the reminder');
+              return open;
+            }
+          }
           await new Promise((r) => setTimeout(r, 250));
         }
         throw new Error(`no reminder matching ${re}`);
       };
       const list = await sched(/Sistine/);
-      const vatican = list.find((r) => /Sistine/.test(r.title));
+      const vatican = list.find((r) => /Sistine/.test(r.t));
+      assert.match(vatican.title, /^(🧭|✈️|☀️)/, 'a general title only');
 
       // Test message.
       await card.getByRole('button', { name: 'Send a test' }).click();

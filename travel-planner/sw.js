@@ -1,7 +1,7 @@
 // Trip Planner service worker: offline cache for the app shell. Bump VERSION after changing files.
 // Trip data is not handled here: shared trips are cached by Firestore itself,
 // device-only trips live in localStorage.
-const VERSION = 'trips-v1.69.1';
+const VERSION = 'trips-v1.70.0';
 const SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const SHELL = [
   './js/app.js',
   './js/logic.js',
   './js/store.js',
+  './js/crypt.js',
   './js/geo.js',
   './js/map.js',
   './js/files.js',
@@ -118,16 +119,48 @@ self.addEventListener('fetch', (event) => {
 
 // ---------- reminders (push notifications from the trip server) ----------
 
+// Reminders on encrypted trips arrive sealed (the trip server can't read them): the text is unlocked
+// here with the trip's key, which the app keeps in IndexedDB for this (see notify.js, pushKeys).
+function keyFor(tripId) {
+  return new Promise((resolve) => {
+    const req = indexedDB.open('tp-push', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('keys');
+    req.onerror = () => resolve('');
+    req.onsuccess = () => {
+      try {
+        const get = req.result.transaction('keys').objectStore('keys').get(tripId);
+        get.onsuccess = () => resolve(get.result || '');
+        get.onerror = () => resolve('');
+      } catch { resolve(''); }
+    };
+  });
+}
+const unb64 = (s) => { const t = s.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
+async function unsealPush(msg) {
+  if (!String(msg.body || '').startsWith('e1.')) return msg;
+  const tripId = String(msg.url || '').split('/').pop();
+  try {
+    const k = await keyFor(tripId);
+    const key = await crypto.subtle.importKey('raw', unb64(k), 'AES-GCM', false, ['decrypt']);
+    const raw = unb64(msg.body.slice(3));
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12), additionalData: new TextEncoder().encode(`push/${tripId}`) }, key, raw.subarray(12));
+    const v = JSON.parse(new TextDecoder().decode(pt));
+    return { ...msg, title: v.t || msg.title, body: v.b || '' };
+  } catch {
+    return { ...msg, body: 'Open the app to see it.' };
+  }
+}
+
 self.addEventListener('push', (event) => {
   let msg = {};
   try { msg = event.data ? event.data.json() : {}; } catch { msg = { body: event.data?.text() || '' }; }
-  event.waitUntil(self.registration.showNotification(msg.title || 'Trip reminder', {
-    body: msg.body || '',
-    tag: msg.tag || undefined,
+  event.waitUntil(unsealPush(msg).then((m) => self.registration.showNotification(m.title || 'Trip reminder', {
+    body: m.body || '',
+    tag: m.tag || undefined,
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
-    data: { url: msg.url || '#/today' },
-  }));
+    data: { url: m.url || '#/today' },
+  })));
 });
 
 self.addEventListener('notificationclick', (event) => {

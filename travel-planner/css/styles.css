@@ -747,3 +747,11 @@ body.page-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: hi
 .spending .row h2 { margin: 0; }
 .spend-day { display: flex; justify-content: space-between; gap: 8px; margin: 14px 0 2px; font-size: .9rem; font-weight: 600; color: var(--muted); }
 .spend-day:first-of-type { margin-top: 10px; }
+
+/* Encryption status in Settings → Share */
+.enc-box { border-radius: 12px; padding: 10px 14px; margin: 4px 0 14px; display: grid; gap: 6px; }
+.enc-box p { margin: 0; }
+.enc-box.ok { background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.enc-box.warn { background: var(--warn-bg); }
+.enc-box details p { margin-top: 6px; }
+.enc-box .btn { justify-self: start; }
