@@ -7,14 +7,23 @@
 //   portfolios/{pid}/items/{id}      one document per property, mortgage, policy, certificate, date, cost, contact, job, tenant or company
 // Only member devices can read or write; the rules in travel-planner/firestore.rules enforce it.
 // Firestore keeps its own offline copy, so edits made without a connection sync when back online.
+//
+// Encrypted end to end (see crypt.js): with a key, what is stored is
+//   portfolios/{pid}                 { owner, at, settings: { e: <settings and ticks, encrypted> }, done: {} }
+//   portfolios/{pid}/members/{uid}   { at, code, name: <device name, encrypted> }
+//   portfolios/{pid}/items/{id}      { _k: 'date', e: <the record and its kind, encrypted> }
+// so Firebase sees only ids, dates of change and how many records there are. Portfolios shared before
+// encryption existed (no key) are still read and written as plain records.
 import { firebaseConfig } from './config.js';
+import { seal, open, isEncrypted, isKey, newKey } from './crypt.js';
+export { newKey, isKey };
 
 const FIREBASE_VERSION = '10.14.1';
 const SYNC_KEY = 'landlordhub.sync';
 
 export const cloudConfigured = () => !!(firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId);
 
-/** This device's sharing settings: { pid, name } (pid empty when not shared). */
+/** This device's sharing settings: { pid, name, key } (pid empty when not shared; key empty for an old, unencrypted share). */
 export function getSync() {
   try { return { pid: '', name: '', ...(JSON.parse(localStorage.getItem(SYNC_KEY)) || {}) }; } catch { return { pid: '', name: '' }; }
 }
@@ -28,11 +37,50 @@ export function newId(len = 24) {
   const a = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
   return Array.from(crypto.getRandomValues(new Uint8Array(len)), (x) => a[x % 62]).join('');
 }
-export const inviteLink = (pid, code) => `${location.origin}${location.pathname}#/join/${pid}/${code}`;
-/** Reads "…#/join/<pid>/<code>" from a pasted link (or the two codes on their own). */
+/** The invite link. The key goes after the "#", so it never reaches a server. */
+export const inviteLink = (pid, code, key = '') => `${location.origin}${location.pathname}#/join/${pid}/${code}${key ? `/${key}` : ''}`;
+/** Reads "…#/join/<pid>/<code>[/<key>]" from a pasted link (or the codes on their own). */
 export function parseInvite(text) {
-  const m = String(text || '').match(/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})/);
-  return m ? { pid: m[1], code: m[2] } : null;
+  const m = String(text || '').match(/([0-9A-Za-z]{20,40})\/([0-9A-Za-z]{20,40})(?:\/([A-Za-z0-9_-]{43}))?/);
+  return m ? { pid: m[1], code: m[2], key: m[3] || '' } : null;
+}
+
+// ---------- encryption of what is stored ----------
+const sealName = (key, uid, name) => (key ? seal(key, String(name || '').slice(0, 60), `m:${uid}`) : String(name || '').slice(0, 60));
+/** What to store for one record. */
+export async function sealDoc(key, id, doc) {
+  if (!key) return doc;
+  return { _k: 'date', e: await seal(key, doc, `i:${id}`) };
+}
+/** What to store for the shared settings and ticks. */
+export async function sealMeta(key, pid, meta) {
+  if (!key) return meta;
+  return { settings: { e: await seal(key, meta, `p:${pid}`) }, done: {} };
+}
+const opened = new Map(); // ciphertext -> record, so each snapshot only decrypts what changed
+/**
+ * The shared copy as plain records: { meta, docs }. Throws (and nothing should be applied) if any part
+ * can't be unlocked with `key`: a wrong or missing key, or changed data.
+ */
+export async function openShared(pid, { meta, docs }, key) {
+  const lock = () => new Error(key ? 'This device\'s key doesn\'t unlock the shared portfolio. Join again with a new invite link.'
+    : 'The shared portfolio is encrypted and this device has no key. Join again with the full invite link.');
+  let m = meta || {};
+  if (isEncrypted(m.settings?.e)) {
+    if (!key) throw lock();
+    try { m = await open(key, m.settings.e, `p:${pid}`); } catch { throw lock(); }
+  }
+  const out = await Promise.all(docs.map(async (d) => {
+    if (!isEncrypted(d.e)) return d;
+    if (!key) throw lock();
+    const k = `${d.id}|${d.e}`;
+    if (!opened.has(k)) {
+      try { opened.set(k, await open(key, d.e, `i:${d.id}`)); } catch { throw lock(); }
+    }
+    return { ...opened.get(k), id: d.id };
+  }));
+  if (opened.size > 5000) opened.clear();
+  return { meta: m, docs: out };
 }
 
 let cloudPromise = null;
@@ -130,13 +178,24 @@ export function listen(pid, onData, onStatus) {
   return () => { stopped = true; clearTimeout(retryTimer); window.removeEventListener('online', retry); unsubs.forEach((u) => u()); };
 }
 
-/** Writes a diff (see diffData) to the shared copy, in batches Firestore accepts. */
-export async function push(pid, { sets, deletes, meta }) {
+/** Writes a diff (see diffData) to the shared copy, in batches Firestore accepts, encrypted with `key`.
+ *  Writes go out in the order they were asked for, even though encrypting takes a moment. */
+let pushQueue = Promise.resolve();
+export function push(pid, diff, key = '') {
+  const run = pushQueue.then(() => pushNow(pid, diff, key));
+  pushQueue = run.catch(() => {});
+  return run;
+}
+async function pushNow(pid, { sets, deletes, meta }, key) {
   if (!sets.length && !deletes.length && !meta) return;
   const { fs, db } = await loadCloud();
+  const sealedMeta = meta ? await sealMeta(key, pid, meta) : null;
+  const sealed = await Promise.all(sets.map(async ({ id, doc }) => ({ id, doc: await sealDoc(key, id, doc) })));
   const ops = [
-    ...(meta ? [(b) => b.set(fs.doc(db, 'portfolios', pid), { ...meta, at: new Date().toISOString() }, { merge: true })] : []),
-    ...sets.map(({ id, doc }) => (b) => b.set(fs.doc(db, 'portfolios', pid, 'items', id), doc)),
+    ...(sealedMeta ? [(b) => b.set(fs.doc(db, 'portfolios', pid), { ...sealedMeta, at: new Date().toISOString() },
+      // Encrypted: replace the whole settings field, so nothing readable is left beside the sealed copy.
+      key ? { mergeFields: ['settings', 'done', 'at'] } : { merge: true })] : []),
+    ...sealed.map(({ id, doc }) => (b) => b.set(fs.doc(db, 'portfolios', pid, 'items', id), doc)),
     ...deletes.map((id) => (b) => b.delete(fs.doc(db, 'portfolios', pid, 'items', id))),
   ];
   for (let i = 0; i < ops.length; i += 400) {
@@ -147,25 +206,26 @@ export async function push(pid, { sets, deletes, meta }) {
   }
 }
 
-/** Creates a shared portfolio from this device's data. Returns { pid, code }. */
-export async function create(meta, name) {
+/** Creates a shared portfolio from this device's data, encrypted with `key`. Returns { pid, code }. */
+export async function create(meta, name, key) {
   const { fs, db, auth } = await ready('Connect to the internet to share your portfolio.');
   const uid = auth.currentUser.uid;
   const pid = newId(24), code = newId(24), at = new Date().toISOString();
   // The portfolio, its owner's member entry and the first invite code go in one batch; the rules check them together.
   const b = fs.writeBatch(db);
-  b.set(fs.doc(db, 'portfolios', pid), { ...meta, owner: uid, at });
-  b.set(fs.doc(db, 'portfolios', pid, 'members', uid), { at, name: String(name || '').slice(0, 60) });
+  b.set(fs.doc(db, 'portfolios', pid), { ...(await sealMeta(key, pid, meta)), owner: uid, at });
+  b.set(fs.doc(db, 'portfolios', pid, 'members', uid), { at, name: await sealName(key, uid, name) });
   b.set(fs.doc(db, 'portfolios', pid, 'invites', code), { at });
   await b.commit();
   return { pid, code };
 }
 
 /** Adds this device with an invite code. */
-export async function join(pid, code, name) {
+export async function join(pid, code, name, key = '') {
   const { fs, db, auth } = await ready('Connect to the internet to join.');
+  const uid = auth.currentUser.uid;
   try {
-    await fs.setDoc(fs.doc(db, 'portfolios', pid, 'members', auth.currentUser.uid), { at: new Date().toISOString(), code, name: String(name || '').slice(0, 60) });
+    await fs.setDoc(fs.doc(db, 'portfolios', pid, 'members', uid), { at: new Date().toISOString(), code, name: await sealName(key, uid, name) });
   } catch (e) {
     if (e.code === 'permission-denied') throw new Error('That invite link isn\'t valid any more. Ask for a new one.');
     throw e;
@@ -190,10 +250,14 @@ export async function newInvite(pid) {
 }
 
 /** Devices in the portfolio: [{ uid, name, at, me }]. */
-export async function members(pid) {
+export async function members(pid, key = '') {
   const { fs, db, auth } = await ready();
   const snap = await fs.getDocs(fs.collection(db, 'portfolios', pid, 'members'));
-  return snap.docs.map((d) => ({ uid: d.id, name: d.data().name || '', at: d.data().at || '', me: d.id === auth.currentUser.uid }));
+  return Promise.all(snap.docs.map(async (d) => {
+    let name = d.data().name || '';
+    if (isEncrypted(name)) name = key ? await open(key, name, `m:${d.id}`).catch(() => '') : '';
+    return { uid: d.id, name, at: d.data().at || '', me: d.id === auth.currentUser.uid };
+  }));
 }
 export async function removeMember(pid, uid) {
   const { fs, db } = await ready();

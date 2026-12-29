@@ -6,7 +6,7 @@ import {
   isCurrentTenant, tenantsOf, byRoom, waFor, waLink, projAssumptions, projectPortfolio, PROJ_DEFAULTS,
   REMO_STATUS, REMO_ROUTE, dealCost, compareDeals, chosenDeal, nextPayment, revertRate, completeRemortgage,
   TRADES, RECORD_TRADES, contactsFor, removeContact, JOB_STATUS, JOB_PRIORITY, isOpenJob, sortJobs, jobSpend,
-  TODO_REMIND, sortTodos,
+  TODO_REMIND, sortTodos, DEVICE_SETTINGS,
 } from './logic.js';
 import { reminderServer } from './config.js';
 import * as cloud from './sync.js';
@@ -59,18 +59,27 @@ function pushChanges() {
   if (!base) return;
   const d = diffData(base, data);
   if (!d.sets.length && !d.deletes.length && !d.meta) return;
-  cloud.push(share.pid, d).catch(() => {
+  cloud.push(share.pid, d, share.key).catch(() => {
     // Couldn't reach Firebase (e.g. opened offline): send it all when the connection comes back.
     localStorage.setItem(DIRTY_KEY, '1');
     setStatus({ state: 'offline', message: 'Saved on this device. It will sync when you\'re back online.' });
   });
 }
-function onShared({ meta, docs }) {
-  const remote = fromShared(meta, docs, data.settings);
+let sharedSeq = 0;
+async function onShared(raw) {
+  // Unlock the shared copy (it's encrypted on the server). Only the latest snapshot is applied.
+  const seq = ++sharedSeq;
+  let plain;
+  try { plain = await cloud.openShared(share.pid, raw, share.key); } catch (err) {
+    if (seq === sharedSeq) setStatus({ state: 'error', message: err.message });
+    return;
+  }
+  if (seq !== sharedSeq) return;
+  const remote = fromShared(plain.meta, plain.docs, data.settings);
   if (localStorage.getItem(DIRTY_KEY)) {
     // Changes made while offline: send them now, then show the result on the next update.
     localStorage.removeItem(DIRTY_KEY);
-    cloud.push(share.pid, diffData(base, data)).catch(() => localStorage.setItem(DIRTY_KEY, '1'));
+    cloud.push(share.pid, diffData(base, data), share.key).catch(() => localStorage.setItem(DIRTY_KEY, '1'));
     return;
   }
   if (dlg.open) { stash = remote; return; } // forms edit the objects in `data`, so wait until it closes
@@ -144,7 +153,7 @@ function route() {
   else if (view === 'money') main.innerHTML = moneyView(t);
   else if (view === 'rules') main.innerHTML = rulesView(t);
   else if (view === 'settings') { main.innerHTML = settingsView(); fillShare(); }
-  else if (view === 'join') main.innerHTML = joinView(parts[1], parts[2]);
+  else if (view === 'join') main.innerHTML = joinView(parts[1], parts[2], parts[3]);
   else if (view === 'jobs') main.innerHTML = jobsView(t);
   else if (view === 'todo') main.innerHTML = todoView(t);
   else if (view === 'contacts') main.innerHTML = contactsView();
@@ -1420,6 +1429,7 @@ function mailCard() {
     <label class="field"><span>Your email</span><input type="email" data-mailto value="${esc(s.mailTo || '')}" placeholder="you@example.com" autocomplete="email"></label>
     <label class="field"><span>Send at about <small>UK time</small></span><select data-mailhour>${[6, 7, 8, 9, 10, 12, 18].map((h) => `<option value="${h}" ${(s.mailHour ?? 8) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
     <label class="check"><input type="checkbox" data-act="mail-on" ${s.mailOn ? 'checked' : ''}><span>Email me reminders</span></label>
+    <label class="check"><input type="checkbox" data-maildetail ${s.mailDetail ? 'checked' : ''}><span>Show what's due in the email <small>${s.mailDetail ? 'Titles (e.g. “EPC expires”) and property names go to the reminder server and the email service.' : 'Off: emails only say what kind of thing is due (e.g. “A certificate, licence or check”, in 30 days). Only dates and these labels leave your devices.'}</small></span></label>
     ${status}
     ${s.mailOn ? '<button type="button" class="btn btn-block" data-act="mail-test">Send me a test email</button>' : ''}
     <p class="muted small">The list on the server updates whenever you change something here, and every day you open the app. If no device opens the app for 60 days, the emails stop.</p>`}
@@ -1439,11 +1449,16 @@ async function mailCall(path, body) {
   }
   return j;
 }
+// Unless you choose to show details, emails say only what kind of thing is due: no titles or property names
+// leave your devices.
+const MAIL_KIND = { compliance: 'A certificate, licence or check', mortgage: 'A mortgage date', insurance: 'An insurance renewal', tenancy: 'A tenancy date', lease: 'A lease date', tax: 'A tax deadline', company: 'A company deadline', job: 'A maintenance visit', todo: 'A to-do', custom: 'One of your reminders' };
 /** Upcoming dates for the next 2 years, with the days before each that should trigger an email. */
 function mailItems(t) {
+  const detail = !!data.settings.mailDetail;
   return buildEvents(data, t, 25).filter((e) => e.date >= t).slice(0, 400).map((e) => ({
-    id: e.uid, date: e.date, title: e.title, lead: e.lead || data.settings.leadDays,
-    where: e.propertyId ? prop(e.propertyId)?.name || '' : e.companyId ? data.companies.find((c) => c.id === e.companyId)?.name || '' : '',
+    id: e.uid, date: e.date, lead: e.lead || data.settings.leadDays,
+    title: detail ? e.title : MAIL_KIND[e.kind] || 'Something',
+    where: !detail ? '' : e.propertyId ? prop(e.propertyId)?.name || '' : e.companyId ? data.companies.find((c) => c.id === e.companyId)?.name || '' : '',
   }));
 }
 const mailBody = (t = today()) => ({ email: data.settings.mailTo, hour: data.settings.mailHour ?? 8, items: mailItems(t), appUrl: location.href.split('#')[0] });
@@ -1485,6 +1500,8 @@ async function mailSettingChanged(el) {
     if (!next) s.mailOn = false;
   } else if (el.matches('[data-mailhour]')) {
     s.mailHour = Number(el.value);
+  } else if (el.matches('[data-maildetail]')) {
+    s.mailDetail = el.checked;
   } else {
     if (el.checked && !validEmail(s.mailTo)) { el.checked = false; toast('Add your email address first.'); $('[data-mailto]')?.focus(); return; }
     if (!el.checked && s.mailTo) mailCall('/mail/stop', { email: s.mailTo }).catch(() => {});
@@ -1513,6 +1530,7 @@ function shareCard() {
     return `<section class="card" id="share-card">
       <h2>Share with your partner</h2>
       <p class="muted">Keep one portfolio in sync between your phones and computers. Either of you can add and update things, and you both get the same reminders. Only devices that join with your invite link can see it.</p>
+      <p class="e2e">🔒 <span><b>Encrypted end to end.</b> Everything is encrypted on this device before it's uploaded, with a key that only your devices and the invite link hold. The cloud copy (Google Firebase) is unreadable without it, including in the Firebase console.</span></p>
       <label class="field"><span>Name for this device</span><input name="devname" value="${esc(share.name)}" placeholder="e.g. Alex's iPhone"></label>
       <button type="button" class="btn btn-primary btn-block" data-act="share-create" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Sharing…' : 'Share this portfolio'}</button>
       <details class="fold"><summary>Join your partner's portfolio</summary>
@@ -1526,8 +1544,10 @@ function shareCard() {
   return `<section class="card" id="share-card">
     <h2>Shared with your partner</h2>
     <p>${syncPill()}</p>
+    ${share.key ? '<p class="e2e">🔒 <span><b>Encrypted end to end.</b> The cloud copy can only be read with the key in the invite link.</span></p>'
+    : '<p class="e2e warn">⚠️ <span><b>Not encrypted.</b> This portfolio was shared before encryption was added, so the cloud copy is readable in the Firebase console. To encrypt it: download a backup, choose “Stop sharing on this device” on every device, then share again from one device and send the new link.</span></p>'}
     ${syncStatus.message ? `<p class="muted small">${esc(syncStatus.message)}</p>` : ''}
-    ${removed ? '' : `<label class="field"><span>Invite link <small>send it to your partner; opening it adds their device</small></span>
+    ${removed ? '' : `<label class="field"><span>Invite link <small>send it privately (it holds the key); opening it adds their device. Keep a copy somewhere safe, such as a password manager: it's also how a new device gets the key.</small></span>
       <span class="affix"><input id="invite-link" readonly value="Loading…"><button type="button" class="btn btn-sm" data-act="share-copy">Copy</button></span></label>
     <button type="button" class="link-btn" data-act="share-newcode">Make a new link (the old one stops working)</button>
     <h3>Devices</h3><ul class="plain" id="share-members"><li class="muted small">Loading…</li></ul>`}
@@ -1540,8 +1560,8 @@ async function fillShare() {
   try {
     const code = await cloud.inviteCode(share.pid);
     const el = $('#invite-link');
-    if (el) el.value = cloud.inviteLink(share.pid, code);
-    const list = await cloud.members(share.pid);
+    if (el) el.value = cloud.inviteLink(share.pid, code, share.key);
+    const list = await cloud.members(share.pid, share.key);
     const ul = $('#share-members');
     if (ul) ul.innerHTML = list.map((m) => `<li class="member"><span><b>${esc(m.name || 'Unnamed device')}</b>${m.me ? ' <small>(this device)</small>' : ''}<small>joined ${esc(fmtDate(String(m.at).slice(0, 10)))}</small></span>
       ${m.me ? '' : `<button type="button" class="btn btn-sm" data-act="share-remove" data-id="${esc(m.uid)}">Remove</button>`}</li>`).join('');
@@ -1552,8 +1572,8 @@ async function fillShare() {
     if (ul) ul.innerHTML = `<li class="muted small">${esc(e.message)}</li>`;
   }
 }
-function joinView(pid, code) {
-  const ok = pid && code && /^[0-9A-Za-z]{20,40}$/.test(pid) && /^[0-9A-Za-z]{20,40}$/.test(code);
+function joinView(pid, code, key = '') {
+  const ok = pid && code && /^[0-9A-Za-z]{20,40}$/.test(pid) && /^[0-9A-Za-z]{20,40}$/.test(code) && (!key || cloud.isKey(key));
   return `<header class="page-head"><h1>Join a shared portfolio</h1></header>
   <section class="card">
     ${!ok ? '<p>This invite link isn\'t complete. Ask for it to be sent again.</p>'
@@ -1562,19 +1582,20 @@ function joinView(pid, code) {
       ${data.properties.length ? '<p class="banner">What\'s on this device now will be replaced by the shared portfolio. Download a backup first if you want to keep it.</p>' : ''}
       ${share.pid ? '<p class="muted">This device will leave the portfolio it shares now.</p>' : ''}
       <label class="field"><span>Name for this device</span><input name="devname" value="${esc(share.name)}" placeholder="e.g. Sam's phone"></label>
-      <button type="button" class="btn btn-primary btn-block" data-act="share-join" data-pid="${esc(pid)}" data-code="${esc(code)}" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Joining…' : 'Join'}</button>`}
+      ${key ? '<p class="e2e">🔒 <span>Encrypted end to end: this link holds the key that unlocks the shared copy. Keep it private, and don't forward it.</span></p>' : ''}
+      <button type="button" class="btn btn-primary btn-block" data-act="share-join" data-pid="${esc(pid)}" data-code="${esc(code)}" data-key="${esc(key)}" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Joining…' : 'Join'}</button>`}
   </section>`;
 }
-async function doJoin(pid, code) {
+async function doJoin(pid, code, key = '') {
   const name = $('input[name="devname"]')?.value.trim() || '';
   shareBusy = true; rerender();
   try {
-    await cloud.join(pid, code, name);
+    await cloud.join(pid, code, name, key);
     stopListen?.();
-    share = cloud.setSync({ pid, name });
+    share = cloud.setSync({ pid, name, key });
     const keep = data.settings;
     data = defaultData();
-    for (const k of ['notify', 'notified', 'lastBackup']) data.settings[k] = keep[k];
+    for (const k of DEVICE_SETTINGS) if (keep[k] !== undefined) data.settings[k] = keep[k];
     setBase(JSON.parse(JSON.stringify(data)));
     localStorage.removeItem(DIRTY_KEY);
     saveLocal();
@@ -2058,8 +2079,9 @@ document.addEventListener('click', async (e) => {
       const name = $('input[name="devname"]')?.value.trim() || '';
       rerender();
       try {
-        const { pid: p } = await cloud.create(sharedMeta(data), name);
-        share = cloud.setSync({ pid: p, name });
+        const key = cloud.newKey();
+        const { pid: p } = await cloud.create(sharedMeta(data), name, key);
+        share = cloud.setSync({ pid: p, name, key });
         setBase(fromShared(sharedMeta(data), [], data.settings));
         localStorage.removeItem(DIRTY_KEY);
         save(); // uploads every property, policy, certificate…
@@ -2070,11 +2092,11 @@ document.addEventListener('click', async (e) => {
       shareBusy = false; rerender();
       break;
     }
-    case 'share-join': doJoin(el.dataset.pid, el.dataset.code); break;
+    case 'share-join': doJoin(el.dataset.pid, el.dataset.code, el.dataset.key || ''); break;
     case 'share-join-paste': {
       const inv = cloud.parseInvite($('input[name="invite"]')?.value);
       if (!inv) { toast('That doesn\'t look like an invite link.'); break; }
-      if (!data.properties.length || confirm('Replace what\'s on this device with the shared portfolio?')) doJoin(inv.pid, inv.code);
+      if (!data.properties.length || confirm('Replace what\'s on this device with the shared portfolio?')) doJoin(inv.pid, inv.code, inv.key);
       break;
     }
     case 'share-copy': {
@@ -2094,7 +2116,7 @@ document.addEventListener('click', async (e) => {
     case 'share-leave':
       if (!confirm('Stop sharing on this device? It keeps a copy of everything as it is now; your partner keeps the shared portfolio.')) break;
       stopListen?.(); stopListen = null;
-      share = cloud.setSync({ pid: '' });
+      share = cloud.setSync({ pid: '', key: '' });
       base = null; localStorage.removeItem(BASE_KEY); localStorage.removeItem(DIRTY_KEY);
       syncStatus = { state: 'local' };
       saveLocal(); rerender(); toast('This device is on its own now.');
@@ -2117,7 +2139,7 @@ document.addEventListener('change', async (e) => {
     if (el.checked) toast('Done ✓', { label: 'Undo', run: () => { x.done = ''; save(); rerender(); } });
     return;
   }
-  if (el.matches('[data-act="mail-on"], [data-mailto], [data-mailhour]')) { mailSettingChanged(el); return; }
+  if (el.matches('[data-act="mail-on"], [data-mailto], [data-mailhour], [data-maildetail]')) { mailSettingChanged(el); return; }
   if (el.matches('[data-contacttrade]')) { contactTrade = el.value; rerender(); return; }
   if (el.matches('[data-pasttenants]')) { showPastTenants = el.checked; rerender(); return; }
   if (el.matches('[data-proj]')) { save(); return; } // saved (and shared) when the slider is let go

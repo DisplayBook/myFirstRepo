@@ -1,5 +1,5 @@
 // Landlord Hub service worker: offline cache for the app shell. Bump VERSION after changing files.
-const VERSION = 'landlordhub-v1.9.0';
+const VERSION = 'landlordhub-v1.10.0';
 const SHELL = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const SHELL = [
   './js/agenda.js',
   './js/example.js',
   './js/sync.js',
+  './js/crypt.js',
   './js/config.js',
   './icons/icon.svg',
   './icons/icon-192.png',

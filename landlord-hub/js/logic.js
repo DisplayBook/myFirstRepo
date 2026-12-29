@@ -467,7 +467,7 @@ export function toCSV(rows) {
 export const SYNC_KINDS = { properties: 'property', mortgages: 'mortgage', insurances: 'insurance', records: 'record', dates: 'date', costs: 'cost', contacts: 'contact', jobs: 'job', tenants: 'tenant', companies: 'company' };
 /** Settings that belong to this device, not the shared portfolio. */
 // Email reminders are per person: each of you can have your own address and time.
-export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded', 'mailOn', 'mailTo', 'mailHour', 'mailSent', 'mailState'];
+export const DEVICE_SETTINGS = ['notify', 'notified', 'lastBackup', 'onboarded', 'mailOn', 'mailTo', 'mailHour', 'mailDetail', 'mailSent', 'mailState'];
 const clean = (o) => JSON.parse(JSON.stringify(o)); // drops undefined, which Firestore refuses
 
 export function sharedMeta(data) {
