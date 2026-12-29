@@ -5,6 +5,9 @@ rules_version = '2';
 // Access model
 // - A trip id is a long random code. The VIEW link contains only the trip id:
 //   anyone using the app who has it can read the trip. Nobody can list trips.
+// - Shared trips are encrypted end to end: their links also carry a key, after
+//   the "#" (never sent to a server), and the database only stores scrambled
+//   text ({ e: ... }, plus each document's size), which only phones with the key can read.
 // - Editing is limited to ADMIN devices. Each device signs in anonymously and
 //   has its own uid; trips/{tripId}/admins/{uid} marks a device as an admin.
 // - The device that creates a trip is its owner and first admin.
@@ -20,6 +23,13 @@ service cloud.firestore {
       return signedIn() && exists(/databases/$(database)/documents/trips/$(tripId)/admins/$(request.auth.uid));
     }
     function canRead(tripId) { return signedIn() && validTripId(tripId); }
+    // An end-to-end encrypted entry: just { e: <scrambled text> } (see travel-planner/js/crypt.js).
+    // Its contents can't be checked here, only its size.
+    function sealedDoc(max) {
+      return request.resource.data.keys().hasOnly(['e'])
+        && request.resource.data.e is string
+        && request.resource.data.e.size() <= max;
+    }
 
     match /trips/{tripId} {
       allow get: if canRead(tripId);
@@ -68,22 +78,22 @@ service cloud.firestore {
         allow read, delete: if canRead(tripId);
         allow create, update: if canRead(tripId)
           && entryId.size() <= 40
-          && request.resource.data.keys().hasOnly(['kind', 'name', 'who', 'category', 'qty', 'done', 'at', 'by'])
+          && (sealedDoc(2000) || (request.resource.data.keys().hasOnly(['kind', 'name', 'who', 'category', 'qty', 'done', 'at', 'by'])
           && request.resource.data.kind in ['person', 'item']
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
-          && request.resource.data.name.size() <= 120;
+          && request.resource.data.name.size() <= 120));
       }
 
       match /todos/{todoId} {
         allow read, delete: if canRead(tripId);
         allow create, update: if canRead(tripId)
           && todoId.size() <= 40
-          && request.resource.data.keys().hasOnly(['text', 'done', 'due', 'who', 'note', 'source', 'at', 'by', 'doneAt', 'doneBy'])
+          && (sealedDoc(3000) || (request.resource.data.keys().hasOnly(['text', 'done', 'due', 'who', 'note', 'source', 'at', 'by', 'doneAt', 'doneBy'])
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 200
-          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 500));
+          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 500))));
       }
 
       // Spending not tied to a booking (coffee, lift passes, shopping...).
@@ -92,7 +102,7 @@ service cloud.firestore {
         allow read, delete: if canRead(tripId);
         allow create, update: if canRead(tripId)
           && expenseId.size() <= 40
-          && request.resource.data.keys().hasOnly(['text', 'amount', 'currency', 'cat', 'date', 'who', 'note', 'at', 'by'])
+          && (sealedDoc(3000) || (request.resource.data.keys().hasOnly(['text', 'amount', 'currency', 'cat', 'date', 'who', 'note', 'at', 'by'])
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 120
@@ -100,7 +110,7 @@ service cloud.firestore {
           && request.resource.data.amount >= 0
           && request.resource.data.amount < 10000000
           && (!('currency' in request.resource.data) || (request.resource.data.currency is string && request.resource.data.currency.size() <= 3))
-          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 500));
+          && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 500))));
       }
 
       match /items/{itemId} {
@@ -108,8 +118,8 @@ service cloud.firestore {
         allow create, update: if isAdmin(tripId)
           && itemId.size() <= 40
           && request.resource.data.size() < 40
-          && request.resource.data.type in ['flight', 'hotel', 'car', 'drive', 'activity', 'transport',
-               'rail', 'ferry', 'cruise', 'restaurant', 'tour', 'concert', 'theater', 'meeting', 'parking', 'note', 'map'];
+          && (sealedDoc(900000) || request.resource.data.type in ['flight', 'hotel', 'car', 'drive', 'activity', 'transport',
+               'rail', 'ferry', 'cruise', 'restaurant', 'tour', 'concert', 'theater', 'meeting', 'parking', 'note', 'map']);
         allow delete: if isAdmin(tripId);
       }
 

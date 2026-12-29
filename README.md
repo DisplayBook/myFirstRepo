@@ -189,9 +189,23 @@ Each shared trip has two links, under **Settings → Share**:
 - The phone that creates a trip is its first admin. Admins can see the admin link and **Make a new admin link**, which stops the old one working (phones that are already admins stay admins).
 - This is enforced by the database rules, not just hidden in the app: a view-only phone that tries to write is refused.
 - Admin rights belong to the *device* (each phone signs in anonymously and gets its own id). If you delete the app, clear Safari's website data or change phone, open your admin link again, so keep it somewhere safe (e.g. a locked note). On iPhone the home-screen app and Safari count as different devices: open admin links from inside the app (**Trips → Join a shared trip**, paste the link).
-- The links contain long random codes that can't be guessed, and nobody can list trips. But anyone with either link can see booking references and attached documents, so don't upload passport scans and only send links to people you trust.
+- The links contain long random codes that can't be guessed, and nobody can list trips. They also carry the trip's encryption key (see below), so anyone with either link can see booking references and attached documents: only send links to people you trust.
 
 The free Firebase tier (50k reads / 20k writes per day) is far more than a family trip needs.
+
+### End-to-end encryption
+
+Shared trips are **encrypted end to end**, so friends and family can share a trip without worrying that whoever runs the database (you, as the Firebase owner, or Google) can read it.
+
+- Everything on the trip is encrypted on the phone before it's uploaded (AES-256-GCM, [`travel-planner/js/crypt.js`](travel-planner/js/crypt.js)): the trip's details and settings, bookings, attached documents and their text, packing, to-dos, spending, ideas and the names of the phones that edit it. Each piece is tied to where it's stored, so it can't be swapped with another piece unnoticed.
+- The key is made when the trip is shared. It's kept on each phone that has the trip and is part of both links, after the `#`, which browsers never send to a server. **Anyone with a link can read the trip**, so send links privately, only to people you trust.
+- The Firebase console shows only scrambled text, plus how many bookings, documents and so on there are, document sizes, and when things changed.
+- **Reminders** are sent to the trip server sealed, under a general title such as "✈️ Flight day". Each phone unlocks the text when the notification arrives, so the server (and your Cloudflare dashboard) can't read it.
+- **Features that use outside services** send only what each request needs, when you use them. Through the trip server: the AI features (chat, scanning, planning, live flight status) send trip details to Anthropic, place search sends what you typed to Google, and flight look-up sends the flight number to AeroDataBox. The trip server doesn't keep any of it. Straight from the phone: weather sends the trip's map positions to Open-Meteo, and the map and drive times use OpenStreetMap.
+- A phone that has the trip but not its key (for example, it opened an old link) shows the trip as **🔒 Locked** until it opens the current link.
+- **Trips shared before encryption** show *⚠️ Not encrypted* in **Settings → Share**. An admin taps **Encrypt this trip**: everything is uploaded again, encrypted, and the links change. Send everyone the new links: old ones stop opening the trip. If it's interrupted, tap it again and it carries on with the same key.
+- Trips kept only on this device are never uploaded, so they don't need encrypting.
+- *Needs the updated `firestore.rules` pasted into Firebase*, so the database accepts encrypted entries.
 
 ## Turn on scanning (optional)
 

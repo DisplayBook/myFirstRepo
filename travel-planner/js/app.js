@@ -87,8 +87,8 @@ function toast(msg, action) {
 
 function parseRoute() {
   const h = location.hash.replace(/^#\/?/, '');
-  const [name = '', arg = '', arg2 = ''] = h.split('/');
-  return { name, arg: decodeURIComponent(arg), arg2: decodeURIComponent(arg2) };
+  const [name = '', arg = '', arg2 = '', arg3 = ''] = h.split('/');
+  return { name, arg: decodeURIComponent(arg), arg2: decodeURIComponent(arg2), arg3: decodeURIComponent(arg3) };
 }
 const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 window.addEventListener('hashchange', () => {
@@ -118,7 +118,11 @@ function openTrip(id, kind) {
     if (data.meta.name) store.rememberTrip({ id, name: data.meta.name, kind });
     const sig = JSON.stringify([data.meta, data.items, S.files.map((f) => [f.id, f.itemId]), S.packing, S.todos, S.expenses]);
     if (sig !== S.sig || roleChanged) { S.sig = sig; render({ fromData: true }); queueReminderSync(); }
-  }, (st) => { S.status = st; renderStatus(); });
+  }, (st) => {
+    const lockChanged = (st.state === 'locked') !== (S.status.state === 'locked');
+    S.status = st; renderStatus();
+    if (lockChanged) render({ fromData: true });
+  });
   renderStatus();
 }
 
@@ -162,7 +166,11 @@ function queueReminderSync(delay = 4000) {
     if (S.trip?.id !== tripId) return;
     try {
       const list = await tripReminders();
-      await notify.syncSchedule(await remAuth(), list, remindersHash(list));
+      const key = store.tripKeyOf(tripId);
+      if (key) await notify.savePushKey(tripId, key);
+      // Encrypted trips: the trip server gets the reminder text sealed (each phone unlocks it).
+      const out = key ? await notify.sealReminders(list, key, tripId) : list;
+      await notify.syncSchedule(await remAuth(), out, `${remindersHash(list)}${key ? 'e' : ''}`);
     } catch { /* tried again on the next change */ }
   }, delay);
 }
@@ -220,6 +228,8 @@ async function write(fn) {
 async function createTrip({ name, start, end, count = 0, people = [] }) {
   const id = uid(22);
   const kind = store.cloudConfigured() ? 'cloud' : 'local';
+  // Shared trips are encrypted end to end: the key stays on this phone and in the trip's links.
+  if (kind === 'cloud') store.rememberTrip({ id, kind, key: store.newKey() });
   const meta = cleanItem({ name: name || 'My trip', start, end, bufferPct: 10, currency: homeCurrency({}), createdAt: new Date().toISOString(), travellers: count || undefined });
   store.rememberTrip({ id, name: meta.name, kind });
   const backendNew = store.backendFor(kind);
@@ -231,10 +241,12 @@ async function createTrip({ name, start, end, count = 0, people = [] }) {
   go('#/today');
 }
 
-function joinTrip(id, code = '') {
-  // Don't leave the admin code in the address bar or browser history.
+function joinTrip(id, code = '', key = '') {
+  // Don't leave the admin code or the key in the address bar or browser history.
   history.replaceState(null, '', `${location.pathname}#/today`);
   const known = store.myTrips().find((t) => t.id === id);
+  // The link's key unlocks the trip (a newer link replaces an older key).
+  if (store.isKey(key) && known?.kind !== 'local') store.rememberTrip({ id, name: known?.name || 'Shared trip', kind: 'cloud', key });
   if (known?.kind === 'local') { openTrip(known.id, 'local'); render(); return; }
   if (!store.cloudConfigured()) {
     go('#/trips');
@@ -252,8 +264,12 @@ function joinTrip(id, code = '') {
       : `Couldn't add you as an admin: ${e.message}`));
 }
 
-const viewLink = () => `${location.origin}${location.pathname}#/join/${S.trip.id}`;
-const adminLink = (code) => `${location.origin}${location.pathname}#/join/${S.trip.id}/${code}`;
+// The key goes after the "#", so it's never sent to any server.
+const tripKey = () => store.tripKeyOf(S.trip.id);
+const viewLink = () => `${location.origin}${location.pathname}#/join/${S.trip.id}${tripKey() ? `/v/${tripKey()}` : ''}`;
+const adminLink = (code) => `${location.origin}${location.pathname}#/join/${S.trip.id}/${code}${tripKey() ? `/${tripKey()}` : ''}`;
+/** Shared and encrypted end to end (or being encrypted). */
+const tripEncrypted = () => S.trip?.kind === 'cloud' && !!tripKey() && !!S.meta.enc;
 
 // ---------- status pill ----------
 
@@ -270,10 +286,11 @@ function renderStatus() {
     offline: ['Offline · saved', 'warn'],
     copy: [`Offline copy · ${S.status.at ? new Date(S.status.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''}`, 'warn'],
     error: [S.status.message || 'Sync error', 'bad'],
+    locked: ['🔒 Locked', 'bad'],
     idle: ['', 'muted'],
   };
   let [text, cls] = map[S.status.state] || map.idle;
-  if (S.trip.kind === 'cloud' && !canEdit() && !['error', 'copy'].includes(S.status.state)) [text, cls] = ['👁 View only', 'muted'];
+  if (S.trip.kind === 'cloud' && !canEdit() && !['error', 'copy', 'locked'].includes(S.status.state)) [text, cls] = ['👁 View only', 'muted'];
   el.hidden = !text;
   el.className = `sync ${cls}`;
   el.textContent = text;
@@ -287,7 +304,7 @@ for (const ev of ['touchstart', 'wheel', 'keydown', 'mousedown']) window.addEven
 
 function render({ fromData = false } = {}) {
   const r = parseRoute();
-  if (r.name === 'join') { if (isTripId(r.arg)) joinTrip(r.arg, /^[0-9A-Za-z]{20,40}$/.test(r.arg2) ? r.arg2 : ''); else go('#/trips'); return; }
+  if (r.name === 'join') { if (isTripId(r.arg)) joinTrip(r.arg, /^[0-9A-Za-z]{20,40}$/.test(r.arg2) ? r.arg2 : '', r.arg3); else go('#/trips'); return; }
   if (isTripId(r.arg2) && r.arg2 !== S.trip?.id && (r.name === 'today' || r.name === 'trip')) {
     const t = store.myTrips().find((x) => x.id === r.arg2);
     if (t) openTrip(t.id, t.kind);
@@ -338,6 +355,21 @@ function render({ fromData = false } = {}) {
 }
 
 function loadingOrMissing() {
+  if (S.trip?.kind === 'cloud' && S.status.state === 'locked') {
+    main.innerHTML = `<section class="card"><h1>🔒 This trip is locked</h1>
+      <p>${esc(S.status.message || 'This trip is encrypted and this device doesn\'t have its key.')}</p>
+      <p class="muted small">Shared trips are encrypted end to end: only phones that opened the trip's link can read it. Ask whoever shared it to send you the link again from <strong>Settings → Share</strong>, then open it on this phone (or paste it in <strong>Trips → Join a shared trip</strong>).</p>
+      <p class="row"><a class="btn" href="#/trips">Your trips</a><button type="button" class="btn ghost" id="forget-locked">Remove from this device</button></p></section>`;
+    $('#forget-locked').onclick = () => {
+      const { id } = S.trip;
+      if (S.close) S.close();
+      store.forgetTrip(id);
+      S.trip = null;
+      store.setSettings({ currentTrip: '' });
+      go('#/trips');
+    };
+    return true;
+  }
   if (S.exists === null) { main.innerHTML = '<p class="empty">Loading trip…</p>'; return true; }
   if (S.exists === false && S.trip.kind === 'cloud' && !S.items.length) {
     main.innerHTML = `<section class="card"><h1>Trip not found yet</h1>
@@ -2159,13 +2191,13 @@ function wireReminders() {
     remDraft = { trip: S.trip.id, kinds: chosen() };
     showNext();
     if (!notify.tripKinds(S.trip.id)) return;
-    try { await notify.enable(await remAuth(), chosen(), S.settings.name); queueReminderSync(0); toast('Reminders updated'); } catch (x) { toast(x.message); }
+    try { await notify.enable(await remAuth(), chosen(), tripKey() ? '' : S.settings.name); queueReminderSync(0); toast('Reminders updated'); } catch (x) { toast(x.message); }
   };
   const onBtn = $('#rem-on', card);
   if (onBtn) onBtn.onclick = async () => {
     busy(onBtn, 'Turning on…');
     try {
-      const phones = await notify.enable(await remAuth(), chosen(), S.settings.name);
+      const phones = await notify.enable(await remAuth(), chosen(), tripKey() ? '' : S.settings.name);
       queueReminderSync(0);
       toast(`Reminders on${phones > 1 ? ` (${phones} phones on this trip)` : ''}`);
     } catch (x) { toast(x.message); }
@@ -2191,7 +2223,20 @@ function renderTripSettings() {
   const cloud = S.trip.kind === 'cloud';
   const configured = store.cloudConfigured();
   const admin = canEdit();
-  const share = cloud ? `
+  const enc = !cloud ? '' : tripEncrypted() ? `
+      <div class="enc-box ok"><strong>🔒 End-to-end encrypted</strong>
+        <p class="small">Everything on this trip is encrypted on the phone before it's uploaded. Only phones that opened one of its links can read it: the database (and whoever runs it) sees only scrambled text.</p>
+        <details class="small"><summary>What else sees what</summary>
+          <p>The key is part of the links below, after the "#", which is never sent to any server. So anyone with a link can read the trip: send links only to people you trust, privately.</p>
+          <p>When you use them, the AI features (chat, scanning, live flight status), place search and flight look-up send what that request needs to Anthropic, Google or AeroDataBox; weather, the map and drive times use Open-Meteo and OpenStreetMap. Nothing is kept by the trip's server. Reminders are sent encrypted and only unlocked on each phone. The database still sees how many bookings and documents there are, document sizes, and when things change.</p>
+        </details></div>` : admin ? `
+      <div class="enc-box warn"><strong>⚠️ Not encrypted</strong>
+        <p class="small">This trip was shared before encryption was added, so whoever runs the database could read it. Encrypt it so only phones with its links can.</p>
+        <button type="button" class="btn" id="encrypt-trip">Encrypt this trip</button>
+        <p class="muted small">After that, send everyone the new links below: old links won't open the trip any more.</p></div>` : `
+      <div class="enc-box warn"><strong>⚠️ Not encrypted</strong>
+        <p class="small">This trip was shared before encryption was added. An admin can encrypt it in Settings; you'll then need the new link.</p></div>`;
+  const share = cloud ? `${enc}
       <h3>👁 View link</h3>
       <p>For family and friends. They see the whole plan, documents and budget, updated live, but can't change anything.</p>
       <div class="sharebox"><input id="view-link" readonly value="${esc(viewLink())}" aria-label="View link"></div>
@@ -2349,11 +2394,25 @@ function renderTripSettings() {
     };
     const sa = $('#show-admin');
     if (sa) sa.onclick = () => showAdmin(false);
+    const encBtn = $('#encrypt-trip');
+    if (encBtn) encBtn.onclick = async () => {
+      if (!navigator.onLine) { toast('Connect to the internet to encrypt the trip'); return; }
+      if (!confirm('Encrypt this trip?\n\nEverything is uploaded again, encrypted. Then the current links stop opening the trip: send everyone the new links from this screen.')) return;
+      encBtn.disabled = true; encBtn.textContent = 'Encrypting…';
+      try {
+        await store.encryptTrip(S.trip.id);
+        toast('Trip encrypted. Send everyone the new links.');
+      } catch (x) {
+        toast(x.code === 'permission-denied' ? 'Encryption needs the updated database rules (see README: paste firestore.rules again).' : `Couldn't finish: ${x.message}. Try again: it carries on where it stopped.`);
+      }
+      render({ fromData: true });
+    };
     $('#forget-trip').onclick = () => {
       if (!confirm(`Remove "${S.meta.name}" from this device? ${admin ? 'It stays shared for everyone else. You can open it again with your link.' : 'You can add it again with the view link.'}`)) return;
       const { id } = S.trip;
       if (S.close) S.close();
       store.forgetTrip(id);
+      notify.forgetPushKey(id);
       S.trip = null;
       store.setSettings({ currentTrip: '' });
       go('#/trips');
@@ -2471,10 +2530,10 @@ function renderTrips() {
   if (j) j.onsubmit = (e) => {
     e.preventDefault();
     const v = new FormData(e.target).get('link').trim();
-    const m = v.match(/join\/([0-9A-Za-z]{20,40})(?:\/([0-9A-Za-z]{20,40}))?/);
+    const m = v.match(/join\/([0-9A-Za-z]{20,40})(?:\/([0-9A-Za-z]{20,40}|v))?(?:\/([A-Za-z0-9_-]{43}))?/);
     const id = m?.[1] || (isTripId(v) ? v : '');
     if (!id) { toast('That doesn\'t look like a trip link'); return; }
-    joinTrip(id, m?.[2] || '');
+    joinTrip(id, m?.[2] && m[2] !== 'v' ? m[2] : '', m?.[3] || '');
   };
 }
 

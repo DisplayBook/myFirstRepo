@@ -1,7 +1,8 @@
 // Reminder notifications on this phone: turning them on/off (Web Push) and
 // sending the trip's reminder list to the trip server (workers/trip-ai).
 
-import { ALL_KINDS } from './reminders.js';
+import { ALL_KINDS, REMINDER_KINDS } from './reminders.js';
+import { seal } from './crypt.js';
 
 const PREFS = 'tp:reminders';   // { [tripId]: kinds[] } for trips this phone gets reminders for
 const SENT = 'tp:remhash';      // { [tripId]: hash } last list sent from this phone
@@ -97,4 +98,39 @@ export async function syncSchedule(auth, list, hash) {
   const out = await api(auth.base, auth, '/push/schedule', { reminders: list, hash });
   sent[auth.tripId] = hash; save(SENT, sent);
   return out.stored;
+}
+
+// ---------- encrypted reminders ----------
+// On an encrypted trip the reminder text is sealed with the trip's key before it goes to the trip
+// server; the service worker unlocks it when the notification arrives (sw.js). The key is kept in
+// IndexedDB because a service worker can't read localStorage.
+
+function keyStore(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('tp-push', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('keys');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const tx = req.result.transaction('keys', mode);
+      fn(tx.objectStore('keys'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    };
+  });
+}
+export const savePushKey = (tripId, key) => keyStore('readwrite', (st) => st.put(key, tripId)).catch(() => {});
+export const forgetPushKey = (tripId) => keyStore('readwrite', (st) => st.delete(tripId)).catch(() => {});
+
+const TITLE_FOR = Object.fromEntries(REMINDER_KINDS.map(([k, label]) => [k, label]));
+
+/** The reminders with their text sealed (title and body together, in the body: the server keeps 300 characters). */
+export async function sealReminders(list, key, tripId) {
+  return Promise.all(list.map(async (r) => {
+    let b = String(r.body || '');
+    const t = String(r.title || '').slice(0, 80);
+    let body = await seal(key, { t, b }, `push/${tripId}`);
+    while (body.length > 300 && b.length) { b = b.slice(0, Math.max(0, b.length - Math.ceil((body.length - 300) * 0.75) - 2)); body = await seal(key, { t, b: b ? `${b}…` : '' }, `push/${tripId}`); }
+    if (body.length > 300) body = await seal(key, { t: t.slice(0, 40), b: '' }, `push/${tripId}`);
+    return { ...r, title: TITLE_FOR[r.kind] || '🔔 Trip reminder', body };
+  }));
 }
