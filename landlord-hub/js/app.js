@@ -1582,7 +1582,7 @@ function joinView(pid, code, key = '') {
       ${data.properties.length ? '<p class="banner">What\'s on this device now will be replaced by the shared portfolio. Download a backup first if you want to keep it.</p>' : ''}
       ${share.pid ? '<p class="muted">This device will leave the portfolio it shares now.</p>' : ''}
       <label class="field"><span>Name for this device</span><input name="devname" value="${esc(share.name)}" placeholder="e.g. Sam's phone"></label>
-      ${key ? '<p class="e2e">🔒 <span>Encrypted end to end: this link holds the key that unlocks the shared copy. Keep it private, and don't forward it.</span></p>' : ''}
+      ${key ? '<p class="e2e">🔒 <span>Encrypted end to end: this link holds the key that unlocks the shared copy. Keep it private and do not forward it.</span></p>' : ''}
       <button type="button" class="btn btn-primary btn-block" data-act="share-join" data-pid="${esc(pid)}" data-code="${esc(code)}" data-key="${esc(key)}" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Joining…' : 'Join'}</button>`}
   </section>`;
 }
