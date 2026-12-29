@@ -16,6 +16,7 @@
 
 import { firebaseConfig } from './config.js';
 import { importKey, exportKey, keyFits, openLock, makeLock, sealMeta, openMeta, sealRecord, openRecord } from './crypto.js';
+import { vget, vset, vremove, vrefresh, vaultOn } from './vault.js';
 
 const FIREBASE_VERSION = '10.14.1';
 const SETTINGS = 'ff:settings';
@@ -25,10 +26,11 @@ const KEY = (id) => `ff:key:${id}`;
 const BACKUP = (id) => `ff:backup:${id}`;
 
 const readJSON = (k, fallback) => {
-  try { const v = JSON.parse(localStorage.getItem(k)); return v ?? fallback; } catch { return fallback; }
+  try { const v = JSON.parse(vget(k)); return v ?? fallback; } catch { return fallback; }
 };
+// Values that hold figures go through the device encryption when it is on (vault.js).
 const writeJSON = (k, v) => {
-  try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; }
+  try { vset(k, JSON.stringify(v)); return true; } catch { return false; }
 };
 
 // ---------- device-only preferences ----------
@@ -43,14 +45,15 @@ export const markBackup = (id) => localStorage.setItem(BACKUP(id), new Date().to
 
 /** Everything this device keeps about a household (not the shared copy). */
 export function forgetDevice(id) {
-  for (const k of [LOCAL(id), SNAP(id), KEY(id), BACKUP(id), `ff:chat:${id}`]) localStorage.removeItem(k);
+  for (const k of [LOCAL(id), SNAP(id), KEY(id), `ff:chat:${id}`]) { try { vremove(k); } catch { localStorage.removeItem(k); } }
+  localStorage.removeItem(BACKUP(id));
   keys.delete(id);
 }
 /** Carry this device's backup date and chat history over to a household's new id. */
 export function carryOver(from, to) {
   for (const k of [BACKUP, (id) => `ff:chat:${id}`]) {
-    const v = localStorage.getItem(k(from));
-    if (v) localStorage.setItem(k(to), v);
+    const v = vget(k(from));
+    if (v) vset(k(to), v);
   }
 }
 
@@ -70,7 +73,7 @@ function emitLocal(id) {
   for (const cb of listeners.get(id) || []) cb(d);
 }
 window.addEventListener('storage', (e) => {
-  if (e.key && e.key.startsWith('ff:house:')) emitLocal(e.key.slice(9));
+  if (e.key && e.key.startsWith('ff:house:')) vrefresh(e.key).then(() => emitLocal(e.key.slice(9)));
 });
 function mutateLocal(id, fn) {
   const d = readJSON(LOCAL(id), { meta: {}, records: {} });
@@ -118,7 +121,9 @@ function loadCloud() {
     if (emulators) authMod.connectAuthEmulator(auth, `http://${emulators.auth}`, { disableWarnings: true });
     let db;
     try {
-      db = fs.initializeFirestore(app, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) });
+      // With this device encrypted, Firebase's own offline copy stays in memory: the
+      // app keeps its sealed copy for opening offline.
+      db = fs.initializeFirestore(app, { localCache: vaultOn() ? fs.memoryLocalCache() : fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) });
     } catch {
       db = fs.getFirestore(app);
     }
@@ -154,12 +159,12 @@ const resends = new Map(); // household id -> redo the last update (after unlock
 
 async function keyFor(id) {
   if (keys.has(id)) return keys.get(id);
-  const b64 = localStorage.getItem(KEY(id));
+  const b64 = vget(KEY(id));
   if (!b64) return null;
   try { const k = await importKey(b64); keys.set(id, k); return k; } catch { return null; }
 }
-async function keepKey(id, key) { keys.set(id, key); localStorage.setItem(KEY(id), await exportKey(key)); }
-function dropKey(id) { keys.delete(id); localStorage.removeItem(KEY(id)); }
+async function keepKey(id, key) { keys.set(id, key); vset(KEY(id), await exportKey(key)); }
+function dropKey(id) { keys.delete(id); try { vremove(KEY(id)); } catch { /* locked */ } }
 
 /** The shared copy, opened with this device's key. */
 async function decode(id, meta, records) {
@@ -205,7 +210,7 @@ const cloud = {
       locks.set(id, raw.lock || null);
       if (raw.owner) owners.set(id, raw.owner);
       // The other device turned encryption off: forget the old key.
-      if (!raw.lock && metaExists && metaMeta && !metaMeta.fromCache && !metaMeta.hasPendingWrites && localStorage.getItem(KEY(id))) dropKey(id);
+      if (!raw.lock && metaExists && metaMeta && !metaMeta.fromCache && !metaMeta.hasPendingWrites && vget(KEY(id))) dropKey(id);
       const out = await decode(id, raw, records);
       if (my !== seq || stopped) return;
       live = true;

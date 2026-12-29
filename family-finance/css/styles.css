@@ -534,3 +534,6 @@ details.plan:not([open]) .plan-sum::after { display: none; }
   body.has-dock .plan-side .plan-people, body.has-dock .plan-side .plan-groups { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 }
 @media (min-width: 1200px) { body.dock-closed { padding-right: 2.6rem; } }
+
+
+.vault-set .actions { margin-top: .5rem; }
