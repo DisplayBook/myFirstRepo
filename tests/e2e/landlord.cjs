@@ -274,6 +274,14 @@ async function main() {
       assert.match(await page.locator('.ccard', { hasText: 'A1 Gas Services' }).locator('a.btn-wa').getAttribute('href'), /wa\.me\/447700900111/);
     });
 
+    await check('Dates: Later shows dates beyond 12 months, such as the 10-year EPC', async () => {
+      await page.goto(`${BASE}#/dates`);
+      await page.locator('[data-datefilter="later"]').click();
+      await page.getByText(/Energy Performance Certificate.*expires/).first().waitFor();
+      await page.getByText(/mortgage term ends/).first().waitFor();
+      await page.locator('[data-datefilter="upcoming"]').click();
+    });
+
     await check('calendar export produces an .ics with alarms', async () => {
       await page.goto(`${BASE}#/dates`);
       const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Add to calendar/ }).click()]);

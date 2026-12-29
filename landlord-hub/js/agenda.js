@@ -5,8 +5,9 @@ import { propertyRequirements, landlordRequirements, recordLabel, mtdStatus, com
 
 const pname = (data, id) => data.properties.find((p) => p.id === id)?.name || '';
 
-/** All dated events from (today − 1 year) to (today + horizonMonths), sorted by date. */
-export function buildEvents(data, today, horizonMonths = 24) {
+/** All dated events from (today − 1 year) onwards, sorted by date. No end by default, so a 10-year EPC,
+ *  a 5-year EICR, a mortgage term end or a lease dropping to 80 years decades away are all included. */
+export function buildEvents(data, today, horizonMonths = 1200) {
   const warn = num(data.settings.warnDays) || 60;
   const end = addMonths(today, horizonMonths);
   const ev = [];
