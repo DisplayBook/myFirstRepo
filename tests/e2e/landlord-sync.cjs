@@ -92,6 +92,42 @@ async function main() {
       await shot(phone, 'sync-02-phone-insurance');
     });
 
+    await check('encrypted end to end: the key is in the link, and the stored copy has nothing readable', async () => {
+      assert.match(invite, /#\/join\/[0-9A-Za-z]{24}\/[0-9A-Za-z]{24}\/[A-Za-z0-9_-]{43}$/);
+      const pid = invite.match(/join\/([0-9A-Za-z]{24})/)[1];
+      const get = async (p) => (await fetch(`http://127.0.0.1:8085/v1/projects/demo-trips/databases/(default)/documents/${p}?pageSize=1000`, { headers: { authorization: 'Bearer owner' } })).json();
+      const [items, port, members] = await Promise.all([get(`portfolios/${pid}/items`), get(`portfolios/${pid}`), get(`portfolios/${pid}/members`)]);
+      assert.ok(items.documents.length > 30);
+      const raw = JSON.stringify({ items, port, members });
+      for (const secret of ['Oak Street', 'Victoria', 'Riverside', 'Jo Example', '07700', 'Example HMO Insurance', 'Gas', 'Laptop', 'Phone', 'tenant', 'mortgage']) assert.ok(!raw.includes(secret), `found "${secret}" in the stored copy`);
+      for (const d of items.documents) assert.deepEqual(Object.keys(d.fields).sort(), ['_k', 'e']);
+      // The laptop still shows both device names (it decrypts them).
+      await laptop.goto(`${BASE}#/home`);
+      await laptop.goto(`${BASE}#/settings`);
+      await laptop.locator('#share-members').getByText('Phone').waitFor(T);
+      await laptop.locator('#share-card .e2e').getByText('Encrypted end to end').waitFor(T);
+    });
+
+    await check('a device that joins without the key can\'t read anything', async () => {
+      const { page: stranger, context } = await device('stranger', { viewport: { width: 1000, height: 800 } });
+      await stranger.goto(invite.replace(/\/[A-Za-z0-9_-]{43}$/, ''));
+      await stranger.locator('input[name="devname"]').fill('Stranger');
+      await stranger.getByRole('button', { name: 'Join' }).click();
+      await stranger.waitForURL(/#\/home/);
+      await stranger.locator('.sync-error').first().waitFor(T);
+      assert.equal(await stranger.getByText('12 Oak Street').count(), 0);
+      await stranger.goto(`${BASE}#/settings`);
+      await stranger.getByText(/encrypted and this device has no key/).waitFor(T);
+      await context.close();
+      // Tidy up: the laptop removes it.
+      await laptop.goto(`${BASE}#/home`);
+      await laptop.goto(`${BASE}#/settings`);
+      const row = laptop.locator('#share-members li', { hasText: 'Stranger' });
+      await row.waitFor(T);
+      await row.locator('[data-act="share-remove"]').click();
+      await row.waitFor({ state: 'detached', timeout: 15000 });
+    });
+
     await check('a certificate recorded on the phone shows up on the laptop', async () => {
       await laptop.goto(`${BASE}#/p/ex-hmo`);
       await laptop.locator('details.req', { hasText: 'Fire risk assessment (HMO)' }).locator('.st-overdue').waitFor(T);
@@ -215,7 +251,17 @@ async function main() {
       await laptop.locator('#form-dialog').getByRole('button', { name: 'Save' }).click();
       await new Promise((r) => setTimeout(r, 4500));
       const last = mailCalls.filter((c) => c.path === '/mail/schedule').at(-1);
-      assert.ok(mailCalls.length > before && last.body.items.some((i) => i.title === 'Renew the parking permit' && i.date === '2027-03-03' && i.lead.includes(1)));
+      // By default only the kind of thing and its date leave the device, never titles or property names.
+      assert.ok(mailCalls.length > before && last.body.items.some((i) => i.title === 'A to-do' && i.date === '2027-03-03' && i.lead.includes(1)));
+      assert.ok(last.body.items.every((i) => i.where === '' && !/Oak|Victoria|Riverside|parking|EPC|Gas/.test(i.title)));
+      // With details on, titles and property names are sent.
+      await laptop.goto(`${BASE}#/settings`);
+      await laptop.locator('#mail-card [data-maildetail]').check();
+      await new Promise((r) => setTimeout(r, 1500));
+      const detailed = mailCalls.filter((c) => c.path === '/mail/schedule').at(-1);
+      assert.ok(detailed.body.items.some((i) => i.title === 'Renew the parking permit'));
+      assert.ok(detailed.body.items.some((i) => /Oak Street|Victoria|Riverside/.test(i.where)));
+      await laptop.locator('#mail-card [data-maildetail]').uncheck();
       // The address is this device's own: the phone isn't signed up.
       await phone.goto(`${BASE}#/settings`);
       assert.equal(await phone.locator('#mail-card [data-mailto]').inputValue(), '');
