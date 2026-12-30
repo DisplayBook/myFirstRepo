@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Lease Compare</title>
+  <meta name="description" content="Work out the total cost of leasing each car, compare them side by side and see which is the best value for money. Your data stays on your device.">
+  <meta name="theme-color" content="#4fb3e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#124a70" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Lease Compare">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="band top">
+    <div class="wrap">
+      <p class="brand">Lease Compare</p>
+      <h1 id="headline">Compare car leases</h1>
+      <p id="reason"></p>
+      <div class="row">
+        <button type="button" class="main" id="add">Add a car</button>
+        <button type="button" id="clear-examples" hidden>Start with my own cars</button>
+        <button type="button" id="copy" hidden>Copy summary</button>
+      </div>
+      <p id="example-note" class="small" hidden>These cars and prices are made-up examples.</p>
+    </div>
+  </header>
+
+  <main class="band">
+    <div class="wrap">
+      <section id="compare" hidden aria-labelledby="compare-h">
+        <div class="head">
+          <h2 id="compare-h">Average cost per month</h2>
+          <div class="seg" role="radiogroup" aria-label="Rank cars by">
+            <label><input type="radio" name="rank" id="rank-value" value="value"><span>Best value</span></label>
+            <label><input type="radio" name="rank" id="rank-cost" value="cost"><span>Lowest cost</span></label>
+          </div>
+        </div>
+        <p id="rank-help" class="muted"></p>
+        <ul id="legend" class="legend"></ul>
+        <ol id="cars" class="cars"></ol>
+        <div id="gaps" class="note" hidden></div>
+      </section>
+
+      <section id="empty" class="empty" hidden>
+        <h2>No cars yet</h2>
+        <p>Add the figures from a lease quote. Once you have two cars, you’ll see which is better value.</p>
+      </section>
+
+      <section id="details" hidden aria-labelledby="details-h">
+        <h2 id="details-h">Total cost of each lease</h2>
+        <div class="scroll" tabindex="0" role="region" aria-labelledby="details-h"><table id="table"></table></div>
+      </section>
+
+      <section aria-labelledby="set-h">
+        <h2 id="set-h">Your driving and prices</h2>
+        <p class="muted">Used for every car, so the comparison is fair. The prices are only starting points: change them to what you pay.</p>
+        <form id="settings" class="grid" novalidate>
+          <label><span id="l-distance">Miles you drive a year</span><input id="s-distance" name="distance" type="number" inputmode="decimal" min="0" step="any"></label>
+          <label><span>Petrol, per litre</span><input id="s-petrol" name="petrol" type="number" inputmode="decimal" min="0" step="any"></label>
+          <label><span>Diesel, per litre</span><input id="s-diesel" name="diesel" type="number" inputmode="decimal" min="0" step="any"></label>
+          <label><span>Electricity, per kWh</span><input id="s-electric" name="electric" type="number" inputmode="decimal" min="0" step="any"></label>
+          <label><span>Distances in</span><select id="s-unit" name="unit"><option value="mi">Miles</option><option value="km">Kilometres</option></select></label>
+          <label><span>Currency (amounts aren’t converted)</span><select id="s-currency" name="currency"></select></label>
+        </form>
+      </section>
+
+      <section aria-labelledby="how-h">
+        <h2 id="how-h">How it’s worked out</h2>
+        <div class="how">
+          <p><b>Total cost</b> is everything you pay over the lease: payments, deposit (less anything refunded), fees, excess mileage, insurance, tax, servicing, and fuel or charging.</p>
+          <p><b>Best value</b> is the lowest yearly cost as a share of the car’s value. It favours a car worth more for what you pay, so the winner may not be the cheapest.</p>
+          <p><b>Lowest cost</b> is the lowest average cost per month. Use it when your budget matters more than the car. Averages keep leases of different lengths comparable.</p>
+        </div>
+        <p class="small muted">Saved only in this browser. An estimate to help you compare, not financial advice: check the figures in your lease agreement.</p>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="car-dialog" aria-labelledby="car-title">
+    <form id="car-form" novalidate autocomplete="off">
+      <header>
+        <h2 id="car-title">Add a car</h2>
+        <button type="button" id="car-cancel">Cancel</button>
+      </header>
+      <div id="car-fields"></div>
+      <footer>
+        <p id="car-preview" aria-live="polite"></p>
+        <button type="submit" class="main" id="car-save">Save car</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" hidden><span id="toast-text"></span><button type="button" id="toast-undo">Undo</button></div>
+</body>
+</html>

@@ -378,3 +378,21 @@ Until you verify a domain, Resend only delivers to the address you signed up wit
 URL once GitHub Pages is on: `https://<user>.github.io/<repo>/landlord-hub/`
 
 Tests: `npm test` (includes `tests/unit/landlord-hub.test.js`), `npm run test:e2e:landlord`, `npm run test:e2e:landlord-sync` (two devices against the Firebase emulators) and `npm run test:rules`. Icons: `npm run icons:landlord`. After changing files, bump `VERSION` in `landlord-hub/sw.js`.
+
+---
+
+# Lease Compare (in `lease-compare/`)
+
+Works out what leasing each car really costs, compares them side by side and picks the best value for money.
+
+- **Add each car:** value, length of lease, monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge, insurance, road tax, servicing, and fuel economy. Only the value, length and monthly payment are required. Edit, duplicate or remove a car, with undo.
+- **Best value** is the lowest yearly cost as a share of the car's value. **Lowest cost** is the lowest average cost per month. Switch between them; both cars are always tagged, as they are often different.
+- **Side by side:** a bar per car showing where the money goes, and a table with the total, monthly average, cost per mile and share of value. Leases of different lengths are compared on averages.
+- **Your driving and prices** (yearly mileage, petrol, diesel, electricity) apply to every car. The defaults are only starting points. Miles or km, with a choice of currency.
+- **Warns when it isn't like for like**, e.g. insurance filled in for one car but blank for another.
+
+It opens with made-up examples; **Start with my own cars** clears them. No accounts and no network requests: data stays in the browser. The sums are in [`lease-compare/js/logic.js`](lease-compare/js/logic.js).
+
+URL once GitHub Pages is on: `https://<user>.github.io/<repo>/lease-compare/`
+
+Tests: `npm test` (includes `tests/unit/lease-compare.test.js`) and `npm run test:e2e:lease`. Icons: `npm run icons:lease`. After changing files, bump `VERSION` in `lease-compare/sw.js`.
