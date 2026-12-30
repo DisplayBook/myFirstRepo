@@ -447,4 +447,15 @@ const hot = window.claude?.hot;
 hot?.snapshot?.(() => ({ state, editing, draft: $('car-dialog').open ? readForm() : null }));
 if (hot?.ready) hot.ready(start); else start(hot?.data);
 
-if ('serviceWorker' in navigator && !window.claude) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && !window.claude) {
+  // When a new version has been fetched, switch to it straight away, unless a car is being typed in.
+  const hadVersion = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadVersion || reloading) return;
+    reloading = true;
+    if ($('car-dialog').open) $('car-dialog').addEventListener('close', () => setTimeout(() => location.reload()), { once: true });
+    else location.reload();
+  });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
