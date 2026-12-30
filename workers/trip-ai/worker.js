@@ -500,6 +500,15 @@ async function mailIndex(kv, key, at) {
 
 /** /mail/* requests (already checked: origin, sign-in, portfolio membership). */
 async function handleMail(path, body, { kv, pid, cfg, env, cors, fetchImpl, now = Date.now() }) {
+  if (path === '/mail/forget') {
+    // The shared portfolio is being deleted: drop every address's reminder list for it.
+    const index = (await kv.get('m:index', 'json')) || {};
+    const prefix = `m:sched:${pid}:`;
+    let removed = 0;
+    for (const k of Object.keys(index)) if (k.startsWith(prefix)) { await kv.delete(k); delete index[k]; removed++; }
+    if (removed) await kv.put('m:index', JSON.stringify(index));
+    return jsonResponse({ ok: true, removed }, cors);
+  }
   const email = String(body.email || '').trim().toLowerCase().slice(0, 120);
   if (!email.includes('@')) return errorResponse(400, 'invalid_request_error', 'add your email address first', cors);
   const key = await mailKey(pid, email);

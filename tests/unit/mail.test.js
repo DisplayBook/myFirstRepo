@@ -98,3 +98,14 @@ test('mail: lists not refreshed for 60 days are dropped', async () => {
   await sendMailDue(env, { now: Date.now() + 61 * 86400000, fetchImpl });
   assert.deepEqual(await kv.get('m:index', 'json'), {});
 });
+
+test('mail: forget drops every address for a portfolio being deleted', async () => {
+  const { kv, call } = setup();
+  await call('/mail/schedule', { email: ME, items });
+  await call('/mail/schedule', { email: 'partner@example.com', items });
+  assert.equal(Object.keys(await kv.get('m:index', 'json')).length, 2);
+  const r = await call('/mail/forget', {});
+  assert.equal((await r.json()).removed, 2);
+  assert.deepEqual(await kv.get('m:index', 'json'), {});
+  assert.ok(![...kv.m.keys()].some((k) => k.startsWith('m:sched:')));
+});

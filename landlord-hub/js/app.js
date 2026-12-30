@@ -1552,6 +1552,10 @@ function shareCard() {
     <button type="button" class="link-btn" data-act="share-newcode">Make a new link (the old one stops working)</button>
     <h3>Devices</h3><ul class="plain" id="share-members"><li class="muted small">Loading…</li></ul>`}
     <button type="button" class="btn btn-block" data-act="share-leave">Stop sharing on this device</button>
+    ${removed ? '' : `<details class="fold"><summary>Delete the shared copy</summary>
+      <p class="muted small">Deletes everything stored in the cloud for this portfolio, for both of you, and stops sharing on every device. Each device keeps its own copy as it is now. Email reminder lists on the reminder server are deleted too. This can't be undone.</p>
+      <button type="button" class="btn btn-danger btn-block" data-act="share-delete" ${shareBusy ? 'disabled' : ''}>${shareBusy ? 'Deleting…' : 'Delete the shared copy'}</button>
+    </details>`}
     <p class="muted small">On iPhone, add the app to your Home Screen first, then open the invite link and paste it under Settings → Join in the Home Screen app: Safari and the Home Screen app count as different devices.</p>
   </section>`;
 }
@@ -2113,6 +2117,27 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Remove this device? It keeps its own copy but stops seeing changes.')) break;
       try { await cloud.removeMember(share.pid, id); fillShare(); } catch (err) { toast(err.message); }
       break;
+    case 'share-delete': {
+      if (!confirm('Delete the shared copy for both of you?\n\nEverything stored in the cloud is deleted and every device stops sharing. Each device keeps its own copy as it is now. This can\'t be undone.')) break;
+      const pid = share.pid;
+      shareBusy = true; rerender();
+      try {
+        if (mailAvailable()) await mailCall('/mail/forget', {}).catch(() => {}); // while still a member
+        stopListen?.(); stopListen = null;
+        const { gone } = await cloud.deleteShared(pid);
+        share = cloud.setSync({ pid: '', key: '' });
+        base = null; localStorage.removeItem(BASE_KEY); localStorage.removeItem(DIRTY_KEY);
+        syncStatus = { state: 'local' };
+        Object.assign(data.settings, { mailOn: false, mailSent: '', mailState: null });
+        saveLocal();
+        toast(gone ? 'Shared copy deleted. This device keeps its own copy.' : 'Shared copy deleted (publish the latest database rules to remove its last empty entry too). This device keeps its own copy.');
+      } catch (err) {
+        toast(err.message || 'Couldn\'t delete the shared copy. Try again when you\'re online.');
+        if (share.pid) startSync();
+      }
+      shareBusy = false; rerender();
+      break;
+    }
     case 'share-leave':
       if (!confirm('Stop sharing on this device? It keeps a copy of everything as it is now; your partner keeps the shared portfolio.')) break;
       stopListen?.(); stopListen = null;
