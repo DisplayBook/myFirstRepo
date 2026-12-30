@@ -52,6 +52,9 @@ async function main() {
   await check('opens with examples ranked by value', async () => {
     assert.match(await text('#headline'), /Electric hatchback is the best value/);
     assert.equal(await page.locator('#cars > li').count(), 3);
+    // 2,601 + 35 × 289 = 12,716, over 36 months of a £32,000 car
+    assert.match(await text('.deal >> nth=0'), /Good deal\. The lease alone costs £12,716, or 39\.7% .*1\.10% a month.*£13,440 in that time, £724 more than/);
+    assert.match(await text('#table'), /Is it a good deal\?\s+Good deal\s+Fair deal\s+Fair deal/);
     await noOverflow();
     await shot('1-examples');
   });

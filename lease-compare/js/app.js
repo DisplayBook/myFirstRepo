@@ -1,7 +1,7 @@
 // Lease Compare: screen and storage. The sums are in logic.js.
 import {
   PARTS, FUELS, NUMBERS, DEFAULT_SETTINGS, EXAMPLES,
-  MAKES, parseCar, costCar, rankCars, gaps, convertUnits, upgradeCar, carLabel, reviewKey, reviewLinks, readReviews,
+  MAKES, dealFor, parseCar, costCar, rankCars, gaps, convertUnits, upgradeCar, carLabel, reviewKey, reviewLinks, readReviews,
 } from './logic.js';
 import { reviewServer } from './config.js';
 
@@ -41,6 +41,7 @@ const money = (v, digits = 0) => new Intl.NumberFormat(undefined, {
   minimumFractionDigits: digits, maximumFractionDigits: digits,
 }).format(v);
 const pct = (v) => `${(v * 100).toFixed(1)}%`;
+const pct2 = (v) => `${(v * 100).toFixed(2)}%`;
 const num = (v) => new Intl.NumberFormat().format(v);
 const unitWord = () => (state.settings.unit === 'km' ? 'km' : 'mile');
 const units = () => (state.settings.unit === 'km' ? 'km' : 'miles');
@@ -56,21 +57,22 @@ function verdict() {
   const [w, second] = best;
   const name = label(w.car);
   const cost = `${money(w.cost.perMonth)} a month all in`;
+  const deal = `As a lease, it’s a ${dealFor(w.car, w.cost).label.toLowerCase()} for a car worth ${money(w.car.value)}.`;
   const yearly = `${money(w.cost.perYear)} a year`;
-  if (!second) return [`${name} costs ${cost}`, `That’s ${yearly}, or ${money(w.cost.total)} over ${w.car.term} months. Add another car to compare it with.`];
+  if (!second) return [`${name} costs ${cost}`, `That’s ${yearly}, or ${money(w.cost.total)} over ${w.car.term} months. ${deal} Add another car to compare it with.`];
 
   if (rank === 'cost') {
     const gap = Math.round(second.cost.perMonth) - Math.round(w.cost.perMonth);
     return [`${name} costs the least`, gap
-      ? `It works out at ${cost} (${yearly}), ${money(gap)} a month less than the next cheapest, ${label(second.car)}.`
-      : `It works out at ${cost} (${yearly}), about the same as ${label(second.car)}.`];
+      ? `It works out at ${cost} (${yearly}), ${money(gap)} a month less than the next cheapest, ${label(second.car)}. ${deal}`
+      : `It works out at ${cost} (${yearly}), about the same as ${label(second.car)}. ${deal}`];
   }
   const cheap = rankCars(cars, settings, 'cost')[0];
   const lead = `It works out at ${cost}. That’s ${yearly}, or ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${label(second.car)}.`;
   const extra = Math.round(w.cost.perMonth) - Math.round(cheap.cost.perMonth);
   const tail = cheap.car.id === w.car.id || extra <= 0 ? 'It’s also the lowest monthly cost.'
     : `If you just want the lowest bill, ${label(cheap.car)} is ${money(extra)} a month cheaper.`;
-  return [`${name} is the best value for money`, `${lead} ${tail}`];
+  return [`${name} is the best value for money`, `${lead} ${deal} ${tail}`];
 }
 
 function render() {
@@ -114,11 +116,16 @@ function renderCars() {
     }).join('');
     const deal = [`${num(car.term)} months`, `${money(car.monthly, car.monthly % 1 ? 2 : 0)} a month`,
       car.deposit ? `${money(car.deposit)} deposit` : 'no deposit', `worth ${money(car.value)}`].join(', ');
+    const d = dealFor(car, cost);
+    const gap = d.loss == null ? 0 : Math.round(d.loss - d.lease);
+    const against = d.loss == null ? '' : ` A typical car at this price loses about ${money(d.loss)} in that time, ${
+      gap > 0 ? `${money(gap)} more than the lease costs` : gap < 0 ? `${money(-gap)} less than the lease costs` : 'the same as the lease costs'}.`;
     const lender = car.lender ? `<p class="small">From ${esc(car.lender)}</p>` : '';
     return `<li>
       <div><div class="title"><h3>${esc(car.name)}</h3>${tags}</div>${lender}<p class="muted small">${esc(deal)}</p></div>
       <div class="nums"><p class="fig">${money(cost.perMonth)}</p><p class="small">${money(cost.perYear)} a year</p><p class="muted small">${pct(cost.share)} of car value</p></div>
       <div class="track"><div class="bar" style="width:${(cost.perMonth / max) * 100}%">${bits}</div><p class="tip small muted" data-default="${money(cost.total)} over the lease">${money(cost.total)} over the lease</p></div>
+      <p class="deal"><b>${d.label}.</b> The lease alone costs ${money(d.lease)}, or ${pct(d.share)} of the car’s value over ${car.term} months. That’s ${pct2(d.monthly)} a month.${against}</p>
       ${reviewsHtml(car)}
       <div class="acts">
         <button type="button" data-act="edit" data-id="${id}" aria-label="Edit ${esc(label(car))}">Edit</button>
@@ -145,7 +152,9 @@ function renderTable() {
   }${row('Average per month', (r) => r.cost.perMonth, money0, { best: true })
   }${row('Average per year', (r) => r.cost.perYear, money0, { best: true })
   }${row(`Cost per ${unitWord()}`, (r) => r.cost.perDistance, (v) => money(v, 2), { best: true })
-  }${row('Yearly cost as a share of car value', (r) => r.cost.share, pct, { best: true })}</tbody>`;
+  }${row('Yearly cost as a share of car value', (r) => r.cost.share, pct, { best: true })
+  }${row('Lease alone, monthly share of value', (r) => dealFor(r.car, r.cost).monthly, pct2, { best: true })
+  }${row('Is it a good deal?', (r) => dealFor(r.car, r.cost).label, esc, { cls: 'words' })}</tbody>`;
 }
 const money0 = (v) => money(v);
 
@@ -306,7 +315,7 @@ function preview() {
   const { car, errors } = parseCar(readForm());
   if (Object.keys(errors).length) { $('car-preview').textContent = 'Add the value, length and monthly payment to see the cost.'; return; }
   const c = costCar(car, state.settings);
-  $('car-preview').innerHTML = `<b>${money(c.perMonth)} a month</b>, ${money(c.perYear)} a year, ${money(c.total)} in total`;
+  $('car-preview').innerHTML = `<b>${money(c.perMonth)} a month</b>, ${money(c.perYear)} a year, ${money(c.total)} in total. ${dealFor(car, c).label}`;
 }
 
 function showErrors(errors, only) {
@@ -425,7 +434,7 @@ for (const [type, on] of [['mouseover', true], ['focusin', true], ['mouseout', f
 $('copy').addEventListener('click', async () => {
   const [head, reason] = verdict();
   const lines = rankCars(state.cars, state.settings, state.rank).map(({ car, cost }, i) =>
-    `${i + 1}. ${car.name}${car.lender ? `, ${car.lender}` : ''}: ${money(cost.perMonth)} a month, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} over ${car.term} months`);
+    `${i + 1}. ${car.name}${car.lender ? `, ${car.lender}` : ''}: ${money(cost.perMonth)} a month, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} over ${car.term} months. ${dealFor(car, cost).label}`);
   try {
     await navigator.clipboard.writeText([head, reason, '', ...lines].join('\n'));
     toast('Summary copied');
