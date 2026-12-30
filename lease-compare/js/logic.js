@@ -33,24 +33,78 @@ export const NUMBERS = {
   efficiency: { label: 'Fuel economy', min: 0.1 },
 };
 
+// Makes offered as you type. Also used to split the single name that cars had before make and model.
+export const MAKES = ['Abarth', 'Alfa Romeo', 'Alpine', 'Aston Martin', 'Audi', 'Bentley', 'BMW', 'BYD', 'Chery', 'Citroen', 'Citroën', 'Cupra', 'Dacia', 'DS', 'Fiat', 'Ford', 'Genesis', 'GWM', 'Honda', 'Hyundai', 'Ineos', 'Jaecoo', 'Jaguar', 'Jeep', 'Kia', 'Land Rover', 'Leapmotor', 'Lexus', 'Lotus', 'Maserati', 'Mazda', 'Mercedes-Benz', 'Mercedes', 'MG', 'Mini', 'Mitsubishi', 'Nissan', 'Omoda', 'Peugeot', 'Polestar', 'Porsche', 'Renault', 'Seat', 'Skoda', 'Smart', 'Subaru', 'Suzuki', 'Tesla', 'Toyota', 'Vauxhall', 'Volkswagen', 'Volvo', 'VW', 'Xpeng'];
+
+/** Cars saved by earlier versions had one name and no leasing company. */
+export function upgradeCar(car) {
+  if (car.model !== undefined) return car;
+  const name = String(car.name || '');
+  const make = MAKES.find((m) => name.toLowerCase().startsWith(`${m.toLowerCase()} `));
+  const model = /^Car \d+$/.test(name) ? '' : make ? name.slice(make.length).trim() : name;
+  return { ...car, make: make || '', model, lender: '' };
+}
+
+/** What to call a car. Two quotes for the same car are told apart by leasing company. */
+export function carLabel(car, cars) {
+  const twin = cars.some((c) => c.id !== car.id && c.name.toLowerCase() === car.name.toLowerCase());
+  return twin && car.lender ? `${car.name} (${car.lender})` : car.name;
+}
+
+/* ---------- reviews ---------- */
+
+export const REVIEW_SITES = [
+  { site: 'What Car?', host: 'whatcar.com' }, { site: 'Auto Express', host: 'autoexpress.co.uk' }, { site: 'Parkers', host: 'parkers.co.uk' },
+];
+const REVIEW_DAYS = 60;
+
+/** One entry per make and model, so two quotes for the same car share it. '' when either is missing. */
+export const reviewKey = (car) => (car.make && car.model && !car.example ? `${car.make}|${car.model}`.toLowerCase() : '');
+
+/** Web searches limited to each site, for when reviews can't be pulled in. */
+export const reviewLinks = (car) => REVIEW_SITES.map(({ site, host }) => ({
+  site, url: `https://www.google.com/search?q=${encodeURIComponent(`${car.make} ${car.model} review site:${host}`)}`,
+}));
+
+/** Check an answer from the server (or storage) before showing it. Null if it isn't usable or is out of date. */
+export function readReviews(data, now = Date.now()) {
+  if (!data || !Array.isArray(data.reviews) || !/^\d{4}-\d\d-\d\d$/.test(data.checked)) return null;
+  if (now - Date.parse(data.checked) > REVIEW_DAYS * 86400000) return null;
+  const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  const reviews = data.reviews.filter((r) => {
+    const known = REVIEW_SITES.find((s) => s.site === r?.site);
+    try {
+      const u = new URL(r.url);
+      return known && u.protocol === 'https:' && (u.hostname === known.host || u.hostname.endsWith(`.${known.host}`));
+    } catch { return false; }
+  }).map((r) => ({
+    site: r.site, url: r.url, covers: String(r.covers || ''), rating: /^[\d.]+\/(5|10)$/.test(r.rating) ? r.rating : '',
+    summary: String(r.summary || ''), good: strings(r.good), bad: strings(r.bad),
+  }));
+  return { reviews, checked: data.checked };
+}
+
 const n = (v) => (Number.isFinite(v) ? v : 0);
 
 /** Turn raw form strings into a car. Blank optional numbers stay null, so "not known" differs from 0. */
 export function parseCar(raw) {
   const errors = {};
+  const text = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const make = text(raw.make), model = text(raw.model);
   const car = {
-    name: String(raw.name ?? '').trim(),
+    make, model, lender: text(raw.lender),
+    name: [make, model].filter(Boolean).join(' '),
     fuel: FUELS[raw.fuel] ? raw.fuel : 'petrol',
     firstIncluded: raw.firstIncluded === true || raw.firstIncluded === 'yes',
   };
   for (const [key, f] of Object.entries(NUMBERS)) {
-    const text = String(raw[key] ?? '').trim();
-    if (text === '') {
+    const typed = String(raw[key] ?? '').trim();
+    if (typed === '') {
       car[key] = null;
       if (f.req) errors[key] = `Enter the ${f.label.toLowerCase()}`;
       continue;
     }
-    const v = Number(text);
+    const v = Number(typed);
     car[key] = v;
     if (!Number.isFinite(v)) errors[key] = 'Enter a number';
     else if (v < f.min) errors[key] = f.min === 0 ? 'This can’t be negative' : `Enter ${f.min} or more`;
@@ -142,7 +196,7 @@ export function convertUnits(cars, settings, unit) {
 
 const base = { refund: null, fees: null, endFees: null, firstIncluded: true, example: true };
 export const EXAMPLES = [
-  { ...base, id: 'ex1', name: 'Electric hatchback', fuel: 'electric', value: 32000, term: 36, monthly: 289, deposit: 2601, allowance: 8000, excessRate: 0.09, insurance: 780, tax: 195, service: 180, efficiency: 3.8 },
-  { ...base, id: 'ex2', name: 'Petrol city car', fuel: 'petrol', value: 18500, term: 48, monthly: 209, deposit: 1254, fees: 250, allowance: 8000, excessRate: 0.07, insurance: 560, tax: 195, service: 260, efficiency: 52 },
-  { ...base, id: 'ex3', name: 'Diesel estate', fuel: 'diesel', value: 41000, term: 36, monthly: 445, deposit: 4005, allowance: 6000, excessRate: 0.12, insurance: 840, tax: 195, service: 380, efficiency: 55 },
+  { ...base, id: 'ex1', make: '', model: 'Electric hatchback', lender: 'Example Leasing', name: 'Electric hatchback', fuel: 'electric', value: 32000, term: 36, monthly: 289, deposit: 2601, allowance: 8000, excessRate: 0.09, insurance: 780, tax: 195, service: 180, efficiency: 3.8 },
+  { ...base, id: 'ex2', make: '', model: 'Petrol city car', lender: 'Sample Car Finance', name: 'Petrol city car', fuel: 'petrol', value: 18500, term: 48, monthly: 209, deposit: 1254, fees: 250, allowance: 8000, excessRate: 0.07, insurance: 560, tax: 195, service: 260, efficiency: 52 },
+  { ...base, id: 'ex3', make: '', model: 'Diesel estate', lender: 'Example Leasing', name: 'Diesel estate', fuel: 'diesel', value: 41000, term: 36, monthly: 445, deposit: 4005, allowance: 6000, excessRate: 0.12, insurance: 840, tax: 195, service: 380, efficiency: 55 },
 ];

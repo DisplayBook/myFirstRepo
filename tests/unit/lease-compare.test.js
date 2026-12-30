@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { upgradeCar, carLabel, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
-const car = (o = {}) => parseCar({ name: 'A', value: 24000, term: 36, monthly: 300, ...o }).car;
+const car = (o = {}) => parseCar({ model: 'A', value: 24000, term: 36, monthly: 300, ...o }).car;
 const near = (a, b, e = 0.01) => assert.ok(Math.abs(a - b) < e, `${a} is not close to ${b}`);
 
 test('lease only: payments plus deposit and fees', () => {
@@ -42,13 +42,13 @@ test('fuel cost in miles and km', () => {
 });
 
 test('best value and lowest cost can be different cars', () => {
-  const cars = [car({ name: 'Small', value: 15000, monthly: 200 }), car({ name: 'Big', value: 40000, monthly: 400 })];
+  const cars = [car({ model: 'Small', value: 15000, monthly: 200 }), car({ model: 'Big', value: 40000, monthly: 400 })];
   assert.equal(rankCars(cars, S, 'value')[0].car.name, 'Big');
   assert.equal(rankCars(cars, S, 'cost')[0].car.name, 'Small');
 });
 
 test('different lease lengths are compared fairly', () => {
-  const cars = [car({ name: 'Short', term: 24, monthly: 350 }), car({ name: 'Long', term: 48, monthly: 300 })];
+  const cars = [car({ model: 'Short', term: 24, monthly: 350 }), car({ model: 'Long', term: 48, monthly: 300 })];
   assert.equal(rankCars(cars, S, 'cost')[0].car.name, 'Long');
 });
 
@@ -60,7 +60,7 @@ test('form checks', () => {
 });
 
 test('uneven costs are reported, but 0 counts as filled in', () => {
-  const g = gaps([car({ name: 'A', insurance: 500, tax: 0 }), car({ name: 'B', tax: 0 })], S);
+  const g = gaps([car({ model: 'A', insurance: 500, tax: 0 }), car({ model: 'B', tax: 0 })], S);
   assert.equal(g.length, 1);
   assert.equal(g[0].car.name, 'B');
   assert.deepEqual(g[0].missing, ['insurance']);
@@ -77,4 +77,34 @@ test('switching units keeps the costs the same and switches back', () => {
   const back = convertUnits(km.cars, km.settings, 'mi');
   assert.deepEqual(back.cars, EXAMPLES);
   assert.equal(back.settings.distance, 10000);
+});
+
+test('make, model and leasing company; two quotes for one car are told apart', () => {
+  const a = { ...car({ make: ' Kia ', model: 'EV4', lender: 'Alpha' }), id: 'a' };
+  const b = { ...car({ make: 'kia', model: 'ev4', lender: 'Beta' }), id: 'b' };
+  assert.equal(a.name, 'Kia EV4');
+  assert.equal(carLabel(a, [a]), 'Kia EV4');
+  assert.equal(carLabel(a, [a, b]), 'Kia EV4 (Alpha)');
+  assert.equal(reviewKey(a), reviewKey(b));
+  assert.equal(reviewKey(car({ model: 'EV4' })), '');
+  assert.ok(reviewLinks(a).every((l) => l.url.includes('Kia%20EV4')));
+});
+
+test('cars saved with a single name are split into make and model', () => {
+  const up = (name) => { const c = upgradeCar({ name, monthly: 1 }); return [c.make, c.model, c.name, c.monthly]; };
+  assert.deepEqual(up('Land Rover Defender 90'), ['Land Rover', 'Defender 90', 'Land Rover Defender 90', 1]);
+  assert.deepEqual(up('Mercedes-Benz EQA'), ['Mercedes-Benz', 'EQA', 'Mercedes-Benz EQA', 1]);
+  assert.deepEqual(up('Work car'), ['', 'Work car', 'Work car', 1]);
+  assert.deepEqual(up('Car 2'), ['', '', 'Car 2', 1]);
+});
+
+test('reviews are checked before they are shown', () => {
+  const now = Date.parse('2026-12-30');
+  const r = (o) => ({ site: 'Parkers', url: 'https://www.parkers.co.uk/kia/ev4/review/', rating: '4.5/5', summary: 'x', good: ['a'], bad: null, ...o });
+  const read = (reviews, checked = '2026-12-01') => readReviews({ reviews, checked }, now);
+  assert.equal(read([r()]).reviews[0].rating, '4.5/5');
+  assert.deepEqual(read([r({ url: 'https://parkers.co.uk.evil.example/' }), r({ url: 'javascript:alert(1)' }), r({ site: 'Other' })]).reviews, []);
+  assert.equal(read([r({ rating: '<b>' })]).reviews[0].rating, '');
+  assert.equal(read([r()], '2026-09-01'), null);
+  assert.equal(readReviews(undefined), null);
 });

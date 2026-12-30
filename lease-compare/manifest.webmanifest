@@ -1,7 +1,7 @@
 {
   "name": "Lease Compare: total cost of car leasing",
   "short_name": "Lease Compare",
-  "description": "Work out the total cost of leasing each car and see which is the best value for money. Data stays on your device.",
+  "description": "Work out the total cost of leasing each car and see which is the best value for money..",
   "id": "./",
   "start_url": "./",
   "scope": "./",

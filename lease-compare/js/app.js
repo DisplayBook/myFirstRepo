@@ -1,8 +1,9 @@
 // Lease Compare: screen and storage. The sums are in logic.js.
 import {
   PARTS, FUELS, NUMBERS, DEFAULT_SETTINGS, EXAMPLES,
-  parseCar, costCar, rankCars, gaps, convertUnits,
+  MAKES, parseCar, costCar, rankCars, gaps, convertUnits, upgradeCar, carLabel, reviewKey, reviewLinks, readReviews,
 } from './logic.js';
+import { reviewServer } from './config.js';
 
 const KEY = 'leasecompare-v1';
 const CURRENCIES = ['GBP', 'EUR', 'USD', 'AUD', 'CAD', 'NZD', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'AED', 'ZAR', 'INR'];
@@ -10,7 +11,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
-let state = { cars: EXAMPLES, settings: { ...DEFAULT_SETTINGS }, rank: 'value' };
+let state = { cars: EXAMPLES, settings: { ...DEFAULT_SETTINGS }, rank: 'value', reviews: {} };
+const looking = new Map(); // review key -> 'busy' or an error message
+const openReviews = new Set(); // ids of cars whose reviews are unfolded
 let editing = null; // id of the car in the form, or null when adding
 let undo = null;
 let toastTimer;
@@ -20,9 +23,10 @@ let toastTimer;
 function load(saved) {
   if (!saved || !Array.isArray(saved.cars)) return;
   state = {
-    cars: saved.cars,
+    cars: saved.cars.map(upgradeCar),
     settings: { ...DEFAULT_SETTINGS, ...saved.settings },
     rank: saved.rank === 'cost' ? 'cost' : 'value',
+    reviews: saved.reviews && typeof saved.reviews === 'object' ? saved.reviews : {},
   };
 }
 
@@ -40,6 +44,7 @@ const pct = (v) => `${(v * 100).toFixed(1)}%`;
 const num = (v) => new Intl.NumberFormat().format(v);
 const unitWord = () => (state.settings.unit === 'km' ? 'km' : 'mile');
 const units = () => (state.settings.unit === 'km' ? 'km' : 'miles');
+const label = (car) => carLabel(car, state.cars);
 const list = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
 
 /* ---------- main screen ---------- */
@@ -49,7 +54,7 @@ function verdict() {
   if (!cars.length) return ['Which car lease is the best value?', 'Add each car you’re considering and see what it really costs, from the deposit to the last charge.'];
   const best = rankCars(cars, settings, rank);
   const [w, second] = best;
-  const name = w.car.name;
+  const name = label(w.car);
   const cost = `${money(w.cost.perMonth)} a month all in`;
   const yearly = `${money(w.cost.perYear)} a year`;
   if (!second) return [`${name} costs ${cost}`, `That’s ${yearly}, or ${money(w.cost.total)} over ${w.car.term} months. Add another car to compare it with.`];
@@ -57,14 +62,14 @@ function verdict() {
   if (rank === 'cost') {
     const gap = Math.round(second.cost.perMonth) - Math.round(w.cost.perMonth);
     return [`${name} costs the least`, gap
-      ? `It works out at ${cost} (${yearly}), ${money(gap)} a month less than the next cheapest, ${second.car.name}.`
-      : `It works out at ${cost} (${yearly}), about the same as ${second.car.name}.`];
+      ? `It works out at ${cost} (${yearly}), ${money(gap)} a month less than the next cheapest, ${label(second.car)}.`
+      : `It works out at ${cost} (${yearly}), about the same as ${label(second.car)}.`];
   }
   const cheap = rankCars(cars, settings, 'cost')[0];
-  const lead = `It works out at ${cost}. That’s ${yearly}, or ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${second.car.name}.`;
+  const lead = `It works out at ${cost}. That’s ${yearly}, or ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${label(second.car)}.`;
   const extra = Math.round(w.cost.perMonth) - Math.round(cheap.cost.perMonth);
   const tail = cheap.car.id === w.car.id || extra <= 0 ? 'It’s also the lowest monthly cost.'
-    : `If you just want the lowest bill, ${cheap.car.name} is ${money(extra)} a month cheaper.`;
+    : `If you just want the lowest bill, ${label(cheap.car)} is ${money(extra)} a month cheaper.`;
   return [`${name} is the best value for money`, `${lead} ${tail}`];
 }
 
@@ -109,14 +114,16 @@ function renderCars() {
     }).join('');
     const deal = [`${num(car.term)} months`, `${money(car.monthly, car.monthly % 1 ? 2 : 0)} a month`,
       car.deposit ? `${money(car.deposit)} deposit` : 'no deposit', `worth ${money(car.value)}`].join(', ');
+    const lender = car.lender ? `<p class="small">From ${esc(car.lender)}</p>` : '';
     return `<li>
-      <div><div class="title"><h3>${esc(car.name)}</h3>${tags}</div><p class="muted small">${esc(deal)}</p></div>
+      <div><div class="title"><h3>${esc(car.name)}</h3>${tags}</div>${lender}<p class="muted small">${esc(deal)}</p></div>
       <div class="nums"><p class="fig">${money(cost.perMonth)}</p><p class="small">${money(cost.perYear)} a year</p><p class="muted small">${pct(cost.share)} of car value</p></div>
       <div class="track"><div class="bar" style="width:${(cost.perMonth / max) * 100}%">${bits}</div><p class="tip small muted" data-default="${money(cost.total)} over the lease">${money(cost.total)} over the lease</p></div>
+      ${reviewsHtml(car)}
       <div class="acts">
-        <button type="button" data-act="edit" data-id="${id}" aria-label="Edit ${esc(car.name)}">Edit</button>
-        <button type="button" data-act="copy" data-id="${id}" aria-label="Duplicate ${esc(car.name)}">Duplicate</button>
-        <button type="button" data-act="remove" data-id="${id}" aria-label="Remove ${esc(car.name)}">Remove</button>
+        <button type="button" data-act="edit" data-id="${id}" aria-label="Edit ${esc(label(car))}">Edit</button>
+        <button type="button" data-act="copy" data-id="${id}" aria-label="Duplicate ${esc(label(car))}">Duplicate</button>
+        <button type="button" data-act="remove" data-id="${id}" aria-label="Remove ${esc(label(car))}">Remove</button>
       </div></li>`;
   }).join('');
 }
@@ -130,9 +137,10 @@ function renderTable() {
     return `<tr class="${cls}"><th scope="row"><span class="key">${dot && `<i class="dot" style="background:var(--${dot})"></i>`}${label}</span></th>${
       vals.map((v) => `<td class="${low !== null && v === low ? 'best' : ''}">${v == null ? 'n/a' : fmt(v)}</td>`).join('')}</tr>`;
   };
-  $('table').innerHTML = `<thead><tr><th scope="col">Over the whole lease</th>${ranked.map((r) => `<th scope="col">${esc(r.car.name)}</th>`).join('')}</tr></thead><tbody>${
+  $('table').innerHTML = `<thead><tr><th scope="col">Over the whole lease</th>${ranked.map((r) => `<th scope="col">${esc(label(r.car))}</th>`).join('')}</tr></thead><tbody>${
     PARTS.map((p) => row(p.label, (r) => r.cost.parts[p.id], money0, { dot: p.id })).join('')
   }${row('Total cost', (r) => r.cost.total, money0, { cls: 'sum' })
+  }${ranked.some((r) => r.car.lender) ? row('Leasing company', (r) => r.car.lender || 'Not given', esc, { cls: 'words' }) : ''
   }${row('Length of lease', (r) => r.car.term, (v) => `${v} months`)
   }${row('Average per month', (r) => r.cost.perMonth, money0, { best: true })
   }${row('Average per year', (r) => r.cost.perYear, money0, { best: true })
@@ -145,8 +153,64 @@ function renderGaps() {
   const g = gaps(state.cars, state.settings);
   $('gaps').hidden = !g.length;
   $('gaps').innerHTML = g.length ? `<b>The comparison isn’t like for like yet.</b> Blank figures count as nothing, so these totals may be too low:<ul>${
-    g.map(({ car, missing }) => `<li>${esc(car.name)}: add ${esc(list(missing))}</li>`).join('')}</ul>` : '';
+    g.map(({ car, missing }) => `<li>${esc(label(car))}: add ${esc(list(missing))}</li>`).join('')}</ul>` : '';
 }
+
+/* ---------- reviews ---------- */
+
+const reviewsFor = (car) => readReviews(state.reviews[reviewKey(car)]);
+const siteLinks = (car) => reviewLinks(car).map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}</a>`).join(', ');
+
+function reviewsHtml(car) {
+  if (car.example) return '';
+  const key = reviewKey(car);
+  if (!key) return '<p class="reviews small muted">Add the make and model to see reviews.</p>';
+  const found = reviewsFor(car);
+  if (found?.reviews.length) {
+    const scores = found.reviews.map((r) => `${esc(r.site)} <b>${r.rating || 'no score'}</b>`).join(', ');
+    const when = new Date(`${found.checked}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+    return `<details class="reviews" data-id="${esc(car.id)}" ${openReviews.has(car.id) ? 'open' : ''}><summary>Reviews: ${scores}</summary>
+      <div class="review-list">${found.reviews.map((r) => `<article>
+        <h4>${esc(r.site)}${r.rating ? `: ${r.rating}` : ''}</h4>
+        ${r.covers ? `<p class="small muted">${esc(r.covers)}</p>` : ''}
+        <p>${esc(r.summary)}</p>
+        ${r.good.length ? `<p><b>Good:</b> ${esc(r.good.join('; '))}</p>` : ''}
+        ${r.bad.length ? `<p><b>Not so good:</b> ${esc(r.bad.join('; '))}</p>` : ''}
+        <p><a href="${esc(r.url)}" target="_blank" rel="noopener">Read the ${esc(r.site)} review</a></p>
+      </article>`).join('')}</div>
+      <p class="small muted">Summarised by AI on ${esc(when)}. Read the full review before you decide.</p></details>`;
+  }
+  const status = looking.get(key);
+  if (status === 'busy') return '<p class="reviews small muted" role="status">Looking for reviews. This can take up to a minute.</p>';
+  const why = found ? 'No reviews found for this car. ' : status ? `${esc(status)} ` : '';
+  const button = canLookUp && !found ? `<button type="button" class="link" data-act="reviews" data-id="${esc(car.id)}">${status ? 'Try again' : 'Get reviews'}</button>` : '';
+  return `<p class="reviews small">${why}${button}${button ? ' or search' : 'Search for reviews on'} ${siteLinks(car)}</p>`;
+}
+
+// The review server only answers the app's own address, so a copy hosted elsewhere shows links instead.
+const canLookUp = Boolean(reviewServer) && !window.claude;
+
+async function getReviews(car) {
+  const key = reviewKey(car);
+  if (!key || !canLookUp || looking.get(key) === 'busy' || reviewsFor(car)) return;
+  looking.set(key, 'busy');
+  render();
+  try {
+    const res = await fetch(`${reviewServer}/v1/car-review`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make: car.make, model: car.model }),
+      signal: AbortSignal.timeout(120000),
+    });
+    const data = res.ok ? readReviews(await res.json()) : null;
+    if (data) { state.reviews[key] = data; looking.delete(key); save(); }
+    else looking.set(key, res.status === 429 ? 'Today’s limit for new reviews has been reached.' : 'Reviews couldn’t be loaded.');
+  } catch { looking.set(key, 'Reviews couldn’t be loaded.'); }
+  render();
+}
+
+$('cars').addEventListener('toggle', (e) => {
+  const { id } = e.target.dataset;
+  if (id) { if (e.target.open) openReviews.add(id); else openReviews.delete(id); }
+}, true);
 
 /* ---------- settings ---------- */
 
@@ -161,6 +225,8 @@ $('s-currency').innerHTML = CURRENCIES.map((c) => {
   try { name = new Intl.DisplayNames(undefined, { type: 'currency' }).of(c); } catch { /* code is fine */ }
   return `<option value="${c}">${esc(name)}</option>`;
 }).join('');
+
+$('makes').innerHTML = MAKES.filter((m) => !['Citroen', 'Mercedes', 'VW'].includes(m)).map((m) => `<option value="${esc(m)}">`).join('');
 
 $('settings').addEventListener('submit', (e) => e.preventDefault());
 $('settings').addEventListener('input', (e) => {
@@ -200,7 +266,9 @@ function buildForm() {
   const m = (t) => `${t} (${cur})`;
   $('car-fields').innerHTML = `
     <fieldset><legend>The lease</legend><div class="grid">
-      <div class="f wide"><label for="f-name">Car name</label><input id="f-name" name="name" type="text" maxlength="60" placeholder="Make and model"></div>
+      <div class="f"><label for="f-make">Make</label><input id="f-make" name="make" type="text" maxlength="40" list="makes" placeholder="For example Kia"></div>
+      <div class="f"><label for="f-model">Model</label><input id="f-model" name="model" type="text" maxlength="60" placeholder="For example EV4"><p class="hint">Keep to the model name to find reviews</p></div>
+      <div class="f wide"><label for="f-lender">Leasing company</label><input id="f-lender" name="lender" type="text" maxlength="60"></div>
       ${field('value', { label: m('Car value'), hint: 'The list price, with options' })}
       ${field('term', { label: 'Length of lease (months)' })}
       ${field('monthly', { label: m('Monthly payment') })}
@@ -255,7 +323,7 @@ function openForm(car, draft) {
   buildForm();
   const from = draft || car;
   if (from) {
-    for (const key of ['name', 'fuel', ...Object.keys(NUMBERS)]) $(`f-${key}`).value = from[key] ?? '';
+    for (const key of ['make', 'model', 'lender', 'fuel', ...Object.keys(NUMBERS)]) $(`f-${key}`).value = from[key] ?? '';
     $('f-firstIncluded').value = from.firstIncluded === true || from.firstIncluded === 'yes' ? 'yes' : 'no';
     if (!$('f-fuel').value) $('f-fuel').value = 'petrol';
   }
@@ -285,6 +353,7 @@ $('car-form').addEventListener('submit', (e) => {
   hideToast();
   save();
   render();
+  getReviews(car);
 });
 $('car-cancel').addEventListener('click', () => $('car-dialog').close());
 
@@ -329,10 +398,11 @@ $('cars').addEventListener('click', (e) => {
   const car = b && state.cars.find((c) => c.id === b.dataset.id);
   if (!car) return;
   if (b.dataset.act === 'edit') { openForm(car); return; }
+  if (b.dataset.act === 'reviews') { getReviews(car); return; }
   const before = state.cars;
   if (b.dataset.act === 'copy') {
     const { example, ...rest } = car;
-    state.cars = [...before, { ...rest, id: newId(), name: `${car.name} (copy)` }];
+    state.cars = [...before, { ...rest, id: newId() }];
     toast(`Duplicated ${car.name}`, before);
   } else {
     state.cars = before.filter((c) => c !== car);
@@ -355,7 +425,7 @@ for (const [type, on] of [['mouseover', true], ['focusin', true], ['mouseout', f
 $('copy').addEventListener('click', async () => {
   const [head, reason] = verdict();
   const lines = rankCars(state.cars, state.settings, state.rank).map(({ car, cost }, i) =>
-    `${i + 1}. ${car.name}: ${money(cost.perMonth)} a month, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} over ${car.term} months`);
+    `${i + 1}. ${car.name}${car.lender ? `, ${car.lender}` : ''}: ${money(cost.perMonth)} a month, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} over ${car.term} months`);
   try {
     await navigator.clipboard.writeText([head, reason, '', ...lines].join('\n'));
     toast('Summary copied');
