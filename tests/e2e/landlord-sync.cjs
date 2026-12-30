@@ -281,6 +281,22 @@ async function main() {
       await phone.locator('.sync-removed').waitFor({ timeout: 20000 });
     });
 
+    await check('delete the shared copy: everything in the cloud goes, the laptop keeps its own copy', async () => {
+      const pid = invite.match(/join\/([0-9A-Za-z]{24})/)[1];
+      await laptop.goto(`${BASE}#/home`);
+      await laptop.goto(`${BASE}#/settings`);
+      await laptop.locator('#share-card summary', { hasText: 'Delete the shared copy' }).click();
+      await laptop.locator('[data-act="share-delete"]').click();
+      await laptop.locator('#toast').getByText(/Shared copy deleted/).waitFor({ timeout: 20000 });
+      await laptop.getByRole('heading', { name: 'Share with your partner' }).waitFor(T);
+      const get = (p) => fetch(`http://127.0.0.1:8085/v1/projects/demo-trips/databases/(default)/documents/${p}`, { headers: { authorization: 'Bearer owner' } });
+      assert.equal((await get(`portfolios/${pid}`)).status, 404);
+      for (const c of ['items', 'members', 'invites']) assert.deepEqual(await (await get(`portfolios/${pid}/${c}`)).json(), {}, c);
+      assert.ok(mailCalls.some((c) => c.path === '/mail/forget' && c.headers['x-portfolio-id'] === pid));
+      await laptop.goto(`${BASE}#/properties`);
+      await laptop.locator('main b', { hasText: '12 Oak Street' }).first().waitFor(T);
+    });
+
     await check('no page errors', async () => assert.deepEqual(errors, []));
   } finally {
     await browser.close();

@@ -249,6 +249,38 @@ export async function newInvite(pid) {
   return code;
 }
 
+/**
+ * Deletes the shared copy for everyone: the other devices' entries first (so nothing new arrives), then
+ * invites and records, then the portfolio, and this device's own entry last. Each device keeps its own
+ * copy. If the published rules don't allow deleting the portfolio itself yet, it is emptied instead
+ * (only an anonymous owner id and a date remain). Returns { gone }.
+ */
+export async function deleteShared(pid) {
+  const { fs, db, auth } = await ready('Connect to the internet to delete the shared copy.');
+  await pushQueue;
+  await fs.waitForPendingWrites(db).catch(() => {});
+  const uid = auth.currentUser.uid;
+  const list = async (c) => (await fs.getDocsFromServer(fs.collection(db, 'portfolios', pid, c))).docs;
+  const remove = async (docs) => {
+    for (let i = 0; i < docs.length; i += 400) {
+      const b = fs.writeBatch(db);
+      docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+      await b.commit();
+    }
+  };
+  await remove((await list('members')).filter((d) => d.id !== uid));
+  await remove(await list('invites'));
+  await remove(await list('items'));
+  const ref = fs.doc(db, 'portfolios', pid);
+  let gone = true;
+  try { await fs.deleteDoc(ref); } catch {
+    gone = false;
+    await fs.setDoc(ref, { settings: {}, done: {}, at: new Date().toISOString() }, { mergeFields: ['settings', 'done', 'at'] });
+  }
+  await fs.deleteDoc(fs.doc(db, 'portfolios', pid, 'members', uid));
+  return { gone };
+}
+
 /** Devices in the portfolio: [{ uid, name, at, me }]. */
 export async function members(pid, key = '') {
   const { fs, db, auth } = await ready();

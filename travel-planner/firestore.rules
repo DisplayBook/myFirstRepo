@@ -221,7 +221,8 @@ service cloud.firestore {
       allow update: if isPortfolioMember(pid)
         && request.resource.data.owner == resource.data.owner
         && request.resource.data.keys().hasOnly(['owner', 'settings', 'done', 'at']);
-      allow delete: if false;
+      // "Delete the shared copy": a member deletes the devices, invites and records, then this.
+      allow delete: if isPortfolioMember(pid);
 
       match /members/{uid} {
         allow get: if signedIn() && (request.auth.uid == uid || isPortfolioMember(pid));
