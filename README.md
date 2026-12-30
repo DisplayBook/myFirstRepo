@@ -387,7 +387,7 @@ Works out what leasing each car really costs, compares them side by side and pic
 
 - **Add each car:** value, length of lease, monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge, insurance, road tax, servicing, and fuel economy. Only the value, length and monthly payment are required. Edit, duplicate or remove a car, with undo.
 - **Best value** is the lowest yearly cost as a share of the car's value. **Lowest cost** is the lowest average cost per month. Switch between them; both cars are always tagged, as they are often different.
-- **Side by side:** a bar per car showing where the money goes, and a table with the total, monthly average, cost per mile and share of value. Leases of different lengths are compared on averages.
+- **Side by side:** a bar per car showing where the money goes, and a table with the total, monthly and yearly averages, cost per mile and share of value. Leases of different lengths are compared on averages.
 - **Your driving and prices** (yearly mileage, petrol, diesel, electricity) apply to every car. The defaults are only starting points. Miles or km, with a choice of currency.
 - **Warns when it isn't like for like**, e.g. insurance filled in for one car but blank for another.
 

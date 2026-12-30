@@ -51,16 +51,17 @@ function verdict() {
   const [w, second] = best;
   const name = w.car.name;
   const cost = `${money(w.cost.perMonth)} a month all in`;
-  if (!second) return [`${name} costs ${cost}`, `That’s ${money(w.cost.total)} over ${w.car.term} months. Add another car to compare it with.`];
+  const yearly = `${money(w.cost.perYear)} a year`;
+  if (!second) return [`${name} costs ${cost}`, `That’s ${yearly}, or ${money(w.cost.total)} over ${w.car.term} months. Add another car to compare it with.`];
 
   if (rank === 'cost') {
     const gap = Math.round(second.cost.perMonth) - Math.round(w.cost.perMonth);
     return [`${name} costs the least`, gap
-      ? `It works out at ${cost}, ${money(gap)} a month less than the next cheapest, ${second.car.name}.`
-      : `It works out at ${cost}, about the same as ${second.car.name}.`];
+      ? `It works out at ${cost} (${yearly}), ${money(gap)} a month less than the next cheapest, ${second.car.name}.`
+      : `It works out at ${cost} (${yearly}), about the same as ${second.car.name}.`];
   }
   const cheap = rankCars(cars, settings, 'cost')[0];
-  const lead = `It works out at ${cost}. Each year costs ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${second.car.name}.`;
+  const lead = `It works out at ${cost}. That’s ${yearly}, or ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${second.car.name}.`;
   const extra = Math.round(w.cost.perMonth) - Math.round(cheap.cost.perMonth);
   const tail = cheap.car.id === w.car.id || extra <= 0 ? 'It’s also the lowest monthly cost.'
     : `If you just want the lowest bill, ${cheap.car.name} is ${money(extra)} a month cheaper.`;
@@ -110,7 +111,7 @@ function renderCars() {
       car.deposit ? `${money(car.deposit)} deposit` : 'no deposit', `worth ${money(car.value)}`].join(', ');
     return `<li>
       <div><div class="title"><h3>${esc(car.name)}</h3>${tags}</div><p class="muted small">${esc(deal)}</p></div>
-      <div class="nums"><p class="fig">${money(cost.perMonth)}</p><p class="muted small">${pct(cost.share)} of value a year</p></div>
+      <div class="nums"><p class="fig">${money(cost.perMonth)}</p><p class="small">${money(cost.perYear)} a year</p><p class="muted small">${pct(cost.share)} of car value</p></div>
       <div class="track"><div class="bar" style="width:${(cost.perMonth / max) * 100}%">${bits}</div><p class="tip small muted" data-default="${money(cost.total)} over the lease">${money(cost.total)} over the lease</p></div>
       <div class="acts">
         <button type="button" data-act="edit" data-id="${id}" aria-label="Edit ${esc(car.name)}">Edit</button>
@@ -134,6 +135,7 @@ function renderTable() {
   }${row('Total cost', (r) => r.cost.total, money0, { cls: 'sum' })
   }${row('Length of lease', (r) => r.car.term, (v) => `${v} months`)
   }${row('Average per month', (r) => r.cost.perMonth, money0, { best: true })
+  }${row('Average per year', (r) => r.cost.perYear, money0, { best: true })
   }${row(`Cost per ${unitWord()}`, (r) => r.cost.perDistance, (v) => money(v, 2), { best: true })
   }${row('Yearly cost as a share of car value', (r) => r.cost.share, pct, { best: true })}</tbody>`;
 }
@@ -236,7 +238,7 @@ function preview() {
   const { car, errors } = parseCar(readForm());
   if (Object.keys(errors).length) { $('car-preview').textContent = 'Add the value, length and monthly payment to see the cost.'; return; }
   const c = costCar(car, state.settings);
-  $('car-preview').innerHTML = `<b>${money(c.perMonth)} a month</b>, ${money(c.total)} in total`;
+  $('car-preview').innerHTML = `<b>${money(c.perMonth)} a month</b>, ${money(c.perYear)} a year, ${money(c.total)} in total`;
 }
 
 function showErrors(errors, only) {
@@ -353,7 +355,7 @@ for (const [type, on] of [['mouseover', true], ['focusin', true], ['mouseout', f
 $('copy').addEventListener('click', async () => {
   const [head, reason] = verdict();
   const lines = rankCars(state.cars, state.settings, state.rank).map(({ car, cost }, i) =>
-    `${i + 1}. ${car.name}: ${money(cost.perMonth)} a month, ${money(cost.total)} over ${car.term} months, ${pct(cost.share)} of value a year`);
+    `${i + 1}. ${car.name}: ${money(cost.perMonth)} a month, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} over ${car.term} months`);
   try {
     await navigator.clipboard.writeText([head, reason, '', ...lines].join('\n'));
     toast('Summary copied');

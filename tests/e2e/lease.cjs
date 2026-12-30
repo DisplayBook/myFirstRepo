@@ -64,6 +64,8 @@ async function main() {
     // 3600 + 35 × 400 + 3 × 600 = 19,400
     assert.match(await text('#headline'), /Big is the best value/);
     assert.match(await text('tr.sum'), /£19,400\s+£6,000/);
+    assert.match(await text('#cars > li:first-child .nums'), /£6,467 a year\s+16\.2% of car value/);
+    assert.match(await text('#table'), /Average per year\s+£6,467\s+£3,000/);
     assert.match(await text('#gaps'), /Small<\/b>: add insurance/);
     await noOverflow();
   });
