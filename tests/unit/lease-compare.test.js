@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { upgradeCar, carLabel, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, typicalLoss, upgradeCar, carLabel, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 const car = (o = {}) => parseCar({ model: 'A', value: 24000, term: 36, monthly: 300, ...o }).car;
@@ -107,4 +107,23 @@ test('reviews are checked before they are shown', () => {
   assert.equal(read([r({ rating: '<b>' })]).reviews[0].rating, '');
   assert.equal(read([r()], '2026-09-01'), null);
   assert.equal(readReviews(undefined), null);
+});
+
+test('deal verdict: lease cost only, against the car value', () => {
+  const deal = (o) => { const c = car({ value: 30000, term: 36, ...o }); return dealFor(c, costCar(c, S)); };
+  assert.equal(deal({ monthly: 300 }).id, 'great');
+  assert.equal(deal({ monthly: 301 }).id, 'great', 'shown as 1.00%');
+  assert.equal(deal({ monthly: 375 }).id, 'good');
+  assert.equal(deal({ monthly: 450 }).id, 'fair');
+  assert.equal(deal({ monthly: 460 }).id, 'poor');
+  assert.equal(deal({ monthly: 300, deposit: 3600, fees: 360 }).id, 'fair', 'the deposit and fees count');
+  assert.equal(deal({ monthly: 300, insurance: 5000, efficiency: 10 }).id, 'great', 'running costs do not');
+  assert.equal(deal({ monthly: 300 }).lease, 10800);
+});
+
+test('typical loss in value', () => {
+  near(typicalLoss(10000, 36), 4200);
+  near(typicalLoss(10000, 18), 2500);
+  near(typicalLoss(10000, 60), 6000);
+  assert.equal(typicalLoss(10000, 72), null);
 });

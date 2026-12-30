@@ -149,6 +149,38 @@ export function costCar(car, s) {
   };
 }
 
+/* ---------- is it a good deal? ---------- */
+
+// The lease on its own (payments, deposit and fees, not running costs), averaged per month, as a share of the
+// car's list price. These are common rules of thumb, not an official standard: about 1% a month is the usual
+// mark of a strong deal, and 1.5% the point where a lease starts to look expensive.
+export const DEALS = [
+  { id: 'great', label: 'Great deal', max: 0.01 },
+  { id: 'good', label: 'Good deal', max: 0.0125 },
+  { id: 'fair', label: 'Fair deal', max: 0.015 },
+  { id: 'poor', label: 'Poor deal', max: Infinity },
+];
+
+// Average share of its price a new car has lost after 0, 1, 2... years (webuyanycar.com, December 2026).
+const LOST = [0, 0.19, 0.31, 0.42, 0.51, 0.60];
+
+/** What an average car of this value loses over the lease, or null beyond the years we have figures for. */
+export function typicalLoss(value, months) {
+  const years = months / 12, i = Math.floor(years);
+  if (years > LOST.length - 1) return null;
+  const from = LOST[i], to = LOST[i + 1] ?? from;
+  return value * (from + (to - from) * (years - i));
+}
+
+/** Judge the lease against the car's value. */
+export function dealFor(car, cost) {
+  const lease = cost.parts.rent + cost.parts.upfront;
+  const monthly = lease / car.term / car.value;
+  // Judge the figure as shown (two decimals of a percent), so 1.25% on screen is never "over 1.25%".
+  const shown = Math.round(monthly * 1e4) / 1e4;
+  return { ...DEALS.find((d) => shown <= d.max), lease, monthly, share: lease / car.value, loss: typicalLoss(car.value, car.term) };
+}
+
 export const RANKS = { value: 'share', cost: 'perMonth' };
 
 /** Cars with their costs, best first. Ties keep the order the cars were added. */
