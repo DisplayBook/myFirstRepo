@@ -385,7 +385,9 @@ Tests: `npm test` (includes `tests/unit/landlord-hub.test.js`), `npm run test:e2
 
 Works out what leasing each car really costs, compares them side by side and picks the best value for money.
 
-- **Add each car:** make, model, leasing company, value, length of lease, monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge, insurance, road tax, servicing, and fuel economy. Only the value, length and monthly payment are required. Edit, duplicate or remove a car, with undo.
+- **Add each car:** make, model, value and running costs (insurance, road tax, servicing, fuel economy). Edit, duplicate or remove a car, with undo.
+- **Several quotes per car:** any number of contract lengths and leasing companies, each with its own monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge. The cheapest per month is used unless you choose another. Only the car value and each quote's length and monthly payment are required.
+- **Compare 2 or 3 cars:** tick them to see just those side by side. With none ticked, every car is compared.
 - **Best value** is the lowest yearly cost as a share of the car's value. **Lowest cost** is the lowest average cost per month. Switch between them; both cars are always tagged, as they are often different.
 - **Is it a good deal?** Judges each lease against the car's list price: payments, deposit and fees, averaged per month. Up to 1% of the price is great, 1.25% good, 1.5% fair, above that poor (rules of thumb, in `DEALS`). Also compares the lease with what an average car loses in value over the same time.
 - **Side by side:** a bar per car showing where the money goes, and a table with the total, monthly and yearly averages, cost per mile and share of value. Leases of different lengths are compared on averages.

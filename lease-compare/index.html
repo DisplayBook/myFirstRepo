@@ -36,25 +36,32 @@
     <div class="wrap">
       <section id="compare" hidden aria-labelledby="compare-h">
         <div class="head">
-          <h2 id="compare-h">Average cost per month</h2>
+          <h2 id="compare-h" tabindex="-1">Average cost per month</h2>
           <div class="seg" role="radiogroup" aria-label="Rank cars by">
             <label><input type="radio" name="rank" id="rank-value" value="value"><span>Best value</span></label>
             <label><input type="radio" name="rank" id="rank-cost" value="cost"><span>Lowest cost</span></label>
           </div>
         </div>
         <p id="rank-help" class="muted"></p>
+        <div id="picker" class="picker">
+          <p id="picker-text" role="status"></p>
+          <button type="button" class="link" id="see-table">See side by side</button>
+          <button type="button" class="link" id="compare-all" hidden>Compare all cars</button>
+        </div>
         <ul id="legend" class="legend"></ul>
         <ol id="cars" class="cars"></ol>
         <div id="gaps" class="note" hidden></div>
+        <h2 id="others-h" class="others" hidden>Not in this comparison</h2>
+        <ol id="others" class="cars"></ol>
       </section>
 
       <section id="empty" class="empty" hidden>
         <h2>No cars yet</h2>
-        <p>Add the figures from a lease quote. Once you have two cars, you’ll see which is better value.</p>
+        <p>Add a car and the figures from each lease quote. Once you have two cars, you’ll see which is better value.</p>
       </section>
 
       <section id="details" hidden aria-labelledby="details-h">
-        <h2 id="details-h">Total cost of each lease</h2>
+        <h2 id="details-h" tabindex="-1">Side by side</h2>
         <div class="scroll" tabindex="0" role="region" aria-labelledby="details-h"><table id="table"></table></div>
       </section>
 
@@ -77,6 +84,7 @@
           <p><b>Total cost</b> is everything you pay over the lease: payments, deposit (less anything refunded), fees, excess mileage, insurance, tax, servicing, and fuel or charging.</p>
           <p><b>Best value</b> is the lowest yearly cost as a share of the car’s value. It favours a car worth more for what you pay, so the winner may not be the cheapest.</p>
           <p><b>Lowest cost</b> is the lowest average cost per month. Use it when your budget matters more than the car. Averages keep leases of different lengths comparable.</p>
+          <p><b>Several quotes for one car:</b> the cheapest per month, all in, is used unless you choose another.</p>
           <p><b>Is it a good deal?</b> This looks at the lease alone (payments, deposit and fees), averaged per month, as a share of the car’s list price. Up to 1% is a great deal, up to 1.25% good, up to 1.5% fair, and above that poor. These are rules of thumb, not an official standard. Short leases usually score worse.</p>
           <p><b>Typical loss in value</b> is what an average car loses if you buy it new: about 19% after one year, 31% after two, 42% after three and 51% after four, from <a href="https://www.webuyanycar.com/car-valuation/car-value-after-3-years/" target="_blank" rel="noopener">webuyanycar</a>. Your model may hold its value better or worse.</p>
         </div>
