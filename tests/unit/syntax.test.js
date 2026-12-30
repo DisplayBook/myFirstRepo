@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const dirs = ['landlord-hub/js', 'family-finance/js', 'travel-planner/js', 'workers/trip-ai'];
+const dirs = ['landlord-hub/js', 'family-finance/js', 'travel-planner/js', 'lease-compare/js', 'workers/trip-ai'];
 test('every app script parses', () => {
   for (const d of dirs) {
     if (!fs.existsSync(d)) continue;
