@@ -37,12 +37,15 @@ async function main() {
   const shot = async (name, fullPage = true) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage }); };
   const text = (sel) => page.locator(sel).innerText();
   const noOverflow = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page scrolls sideways');
-  const addCar = async (values) => {
+  const CAR = ['make', 'model', 'value', 'insurance', 'tax', 'service', 'fuel', 'efficiency'];
+  /** Fill in the open form (the last quote in it, unless told which) without saving. */
+  const fill = async (values, quote = page.locator('.quote').last()) => {
     for (const [k, v] of Object.entries(values)) {
-      if (k === 'fuel' || k === 'firstIncluded') await page.selectOption(`#f-${k}`, v); else await page.fill(`#f-${k}`, v);
+      const el = CAR.includes(k) ? page.locator(`#f-${k}`) : quote.locator(`[name=${k}]`);
+      if (k === 'fuel' || k === 'firstIncluded') await el.selectOption(v); else await el.fill(v);
     }
-    await page.click('#car-save');
   };
+  const addCar = async (values) => { await fill(values); await page.click('#car-save'); };
   let failed = 0;
   const check = async (name, fn) => {
     try { await fn(); console.log('PASS', name); } catch (e) { failed++; console.log('FAIL', name, '-', e.message.split('\n').slice(0, 3).join(' ')); }
@@ -52,8 +55,8 @@ async function main() {
   await check('opens with examples ranked by value', async () => {
     assert.match(await text('#headline'), /Electric hatchback is the best value/);
     assert.equal(await page.locator('#cars > li').count(), 3);
-    // 2,601 + 35 × 289 = 12,716, over 36 months of a £32,000 car
-    assert.match(await text('.deal >> nth=0'), /Good deal\. The lease alone costs £12,716, or 39\.7% .*1\.10% a month.*£13,440 in that time, £724 more than/);
+    // Cheapest of its four quotes: 957 + 35 × 319 = 12,122, over 36 months of a £32,000 car
+    assert.match(await text('.deal >> nth=0'), /Good deal\. The lease alone costs £12,122, or 37\.9% .*1\.05% a month.*£13,440 in that time, £1,318 more than/);
     assert.match(await text('#table'), /Is it a good deal\?\s+Good deal\s+Fair deal\s+Fair deal/);
     await noOverflow();
     await shot('1-examples');
@@ -108,12 +111,12 @@ async function main() {
     await page.click('[aria-label="Duplicate Kia Big"]');
     await page.click('[aria-label^="Edit Kia Big"] >> nth=1');
     await addCar({ lender: 'Gamma' });
-    assert.match(await text('#table thead'), /Kia Big \(Alpha Leasing\)[\s\S]*Kia Big \(Gamma\)/);
-    await page.click('[aria-label="Remove Kia Big (Gamma)"]');
+    assert.match(await text('#table thead'), /Kia Big \(1\)[\s\S]*Kia Big \(2\)/);
+    await page.click('[aria-label="Remove Kia Big (2)"]');
   });
   await check('edit, remove and undo', async () => {
     await page.click('[aria-label="Edit Kia Big"]');
-    assert.equal(await page.inputValue('#f-firstIncluded'), 'yes');
+    assert.equal(await page.inputValue('.quote [name=firstIncluded]'), 'yes');
     await addCar({ monthly: '900' });
     assert.match(await text('#headline'), /Small<\/b> is the best value/);
     await page.click('[aria-label="Remove Kia Big"]');
@@ -121,11 +124,77 @@ async function main() {
     await page.click('#toast-undo');
     assert.equal(await page.locator('#cars > li').count(), 2);
   });
+  await check('several quotes for one car: the cheapest is used unless another is chosen', async () => {
+    await page.click('[aria-label="Add a quote for Kia Big"]');
+    assert.equal(await page.locator('.quote').count(), 2);
+    assert.equal(await page.inputValue('.quote >> nth=1 >> [name=lender]'), 'Alpha Leasing', 'copied from the quote before');
+    await fill({ term: '48', monthly: '380', deposit: '1000', firstIncluded: 'no' });
+    await page.click('#add-quote');
+    await fill({ lender: 'Delta', term: '24', monthly: '' });
+    await page.click('#car-save');
+    assert.equal(await page.locator('.err:visible').count(), 1, 'every quote is checked');
+    await shot('6-quotes-form', false);
+    await fill({ monthly: '450', deposit: '0', firstIncluded: 'no' });
+    await page.click('#car-save');
+    const big = page.locator('#cars > li', { hasText: 'Kia Big' });
+    assert.equal(await big.locator('.quotes label').count(), 3);
+    // (1,000 + 48 × 380) ÷ 48, plus £50 a month insurance
+    assert.match(await big.locator('.fig').innerText(), /£451/);
+    await big.locator('.quotes label', { hasText: 'Delta' }).click();
+    assert.match(await big.locator('.fig').innerText(), /£500/);
+    assert.match(await text('#table'), /Leasing company\s+(Not given\s+)?Delta/);
+    assert.ok(await page.evaluate(() => document.activeElement.dataset.pick), 'keyboard focus stays on the choice');
+    await page.reload();
+    assert.match(await big.locator('.fig').innerText(), /£500/, 'the choice is remembered');
+    await big.locator('.quotes label').first().click();
+    assert.match(await big.locator('.fig').innerText(), /£451/);
+    await page.click('[aria-label="Edit Kia Big"]');
+    await page.locator('.quote >> nth=2 >> [data-drop]').click();
+    await page.click('#car-save');
+    assert.equal(await big.locator('.quotes label').count(), 2);
+    await noOverflow();
+  });
+  await check('ticking 2 or 3 cars compares just those', async () => {
+    for (const [model, monthly] of [['Two', '300'], ['Three', '310']]) {
+      await page.click('#add');
+      await addCar({ model, value: '20000', term: '36', monthly });
+    }
+    const heads = () => page.locator('#table thead th').count();
+    assert.equal(await heads(), 5);
+    await page.check('[aria-label="Compare Two"]');
+    assert.match(await text('#picker-text'), /Tick one or two more cars to compare with Two/);
+    assert.equal(await heads(), 5);
+    await page.check('[aria-label="Compare Three"]');
+    assert.equal(await heads(), 3);
+    assert.match(await text('#headline'), /Two is the best value/);
+    assert.equal(await page.locator('#others > li').count(), 2);
+    assert.equal(await page.locator('#others .tag').count(), 0);
+    await page.check('[aria-label="Compare Kia Big"]');
+    assert.equal(await heads(), 4);
+    assert.ok(await page.isDisabled('[aria-label="Compare <b>Small</b>"]'), 'no more than three');
+    await noOverflow();
+    await shot('7-compare');
+    await page.click('[aria-label="Remove Kia Big"]');
+    assert.ok(await page.isEnabled('[aria-label="Compare <b>Small</b>"]'));
+    await page.click('#toast-undo');
+    await page.click('#compare-all');
+    assert.equal(await heads(), 5);
+  });
   await check('settings: mileage and units', async () => {
     await page.fill('#s-distance', '10000');
     await page.selectOption('#s-unit', 'km');
     assert.equal(await page.inputValue('#s-distance'), '16093');
     assert.match(await text('#table'), /Cost per km/);
+  });
+  await check('cars saved by the version before are kept, and quotes for the same car are joined', async () => {
+    const old = (id, lender, term, monthly) => ({ id, make: 'Kia', model: 'Old', name: 'Kia Old', fuel: 'petrol', lender, value: 30000, term, monthly, deposit: 900, firstIncluded: false, refund: null, fees: null, endFees: null, allowance: 8000, excessRate: 0.1, insurance: 600, tax: null, service: null, efficiency: null });
+    await page.evaluate((cars) => localStorage.setItem('leasecompare-v1', JSON.stringify({ cars, rank: 'cost', settings: { distance: 8000 }, reviews: {} })), [old('a', 'Alpha', 36, 300), old('b', 'Beta', 24, 350)]);
+    await page.reload();
+    assert.equal(await page.locator('#cars > li').count(), 1);
+    assert.equal(await page.locator('.quotes label').count(), 2);
+    // (900 + 36 × 300) ÷ 36, plus £50 insurance
+    assert.match(await text('.fig'), /£375/);
+    assert.match(await text('.quotes'), /Alpha[\s\S]*£375[\s\S]*Beta[\s\S]*£438/);
   });
   await check('no errors in the console', async () => assert.deepEqual(errors.filter((e) => !/status of 404/.test(e)), []));
 

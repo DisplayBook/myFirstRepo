@@ -1,4 +1,8 @@
 // Lease Compare: all the sums. No DOM here, so it can be tested with node.
+//
+// A car holds what stays the same whoever you lease from (value, insurance, fuel economy...) and a list of
+// quotes, each with its own leasing company, length, payments and mileage terms. The sums work on an "offer":
+// one car with one of its quotes, as a flat object (see offersOf).
 
 export const LITRES_PER_GALLON = 4.54609;
 export const KM_PER_MILE = 1.609344;
@@ -16,9 +20,15 @@ export const FUELS = { petrol: 'Petrol', diesel: 'Diesel', electric: 'Electric' 
 
 export const DEFAULT_SETTINGS = { currency: 'GBP', unit: 'mi', distance: 8000, petrol: 1.35, diesel: 1.45, electric: 0.25 };
 
-// Every number on a car. `min` is the lowest allowed value; `req` fields must be filled in.
-export const NUMBERS = {
+// The numbers on a car and on a quote. `min` is the lowest allowed value; `req` fields must be filled in.
+export const CAR_NUMBERS = {
   value: { label: 'Car value', min: 1, req: true },
+  insurance: { label: 'Insurance', min: 0 },
+  tax: { label: 'Road tax', min: 0 },
+  service: { label: 'Servicing and tyres', min: 0 },
+  efficiency: { label: 'Fuel economy', min: 0.1 },
+};
+export const QUOTE_NUMBERS = {
   term: { label: 'Length of lease', min: 1, max: 120, req: true, whole: true },
   monthly: { label: 'Monthly payment', min: 0, req: true },
   deposit: { label: 'Deposit or initial payment', min: 0 },
@@ -27,28 +37,66 @@ export const NUMBERS = {
   endFees: { label: 'End-of-lease charges', min: 0 },
   allowance: { label: 'Yearly mileage allowance', min: 0 },
   excessRate: { label: 'Excess charge', min: 0 },
-  insurance: { label: 'Insurance', min: 0 },
-  tax: { label: 'Road tax', min: 0 },
-  service: { label: 'Servicing and tyres', min: 0 },
-  efficiency: { label: 'Fuel economy', min: 0.1 },
 };
 
 // Makes offered as you type. Also used to split the single name that cars had before make and model.
 export const MAKES = ['Abarth', 'Alfa Romeo', 'Alpine', 'Aston Martin', 'Audi', 'Bentley', 'BMW', 'BYD', 'Chery', 'Citroen', 'Citroën', 'Cupra', 'Dacia', 'DS', 'Fiat', 'Ford', 'Genesis', 'GWM', 'Honda', 'Hyundai', 'Ineos', 'Jaecoo', 'Jaguar', 'Jeep', 'Kia', 'Land Rover', 'Leapmotor', 'Lexus', 'Lotus', 'Maserati', 'Mazda', 'Mercedes-Benz', 'Mercedes', 'MG', 'Mini', 'Mitsubishi', 'Nissan', 'Omoda', 'Peugeot', 'Polestar', 'Porsche', 'Renault', 'Seat', 'Skoda', 'Smart', 'Subaru', 'Suzuki', 'Tesla', 'Toyota', 'Vauxhall', 'Volkswagen', 'Volvo', 'VW', 'Xpeng'];
 
-/** Cars saved by earlier versions had one name and no leasing company. */
-export function upgradeCar(car) {
-  if (car.model !== undefined) return car;
-  const name = String(car.name || '');
-  const make = MAKES.find((m) => name.toLowerCase().startsWith(`${m.toLowerCase()} `));
-  const model = /^Car \d+$/.test(name) ? '' : make ? name.slice(make.length).trim() : name;
-  return { ...car, make: make || '', model, lender: '' };
+const pickKeys = (from, keys) => Object.fromEntries(keys.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));
+const QUOTE_KEYS = ['lender', 'firstIncluded', ...Object.keys(QUOTE_NUMBERS)];
+const CAR_KEYS = ['id', 'make', 'model', 'name', 'fuel', 'example', ...Object.keys(CAR_NUMBERS)];
+
+/**
+ * Bring cars saved by earlier versions up to date. The first version had a single name; the next had make and
+ * model but one quote per car, so a car with several quotes was entered several times. Those are joined into
+ * one car, but only where everything about the car itself matches, so nothing typed in is lost.
+ */
+export function upgradeCars(saved) {
+  const out = [];
+  for (const old of saved) {
+    if (Array.isArray(old.quotes) && old.quotes.length) { out.push(old); continue; }
+    const c = { ...old };
+    if (c.model === undefined) {
+      const name = String(c.name || '');
+      c.make = MAKES.find((m) => name.toLowerCase().startsWith(`${m.toLowerCase()} `)) || '';
+      c.model = /^Car \d+$/.test(name) ? '' : name.slice(c.make.length).trim();
+    }
+    const car = { ...pickKeys(c, CAR_KEYS), pick: '', quotes: [{ lender: '', ...pickKeys(c, QUOTE_KEYS), id: `${c.id}q` }] };
+    const same = (o) => o.make && o.model && CAR_KEYS.every((k) => k === 'id'
+      || String(o[k] ?? '').toLowerCase() === String(car[k] ?? '').toLowerCase());
+    const twin = out.find(same);
+    if (twin) twin.quotes.push(...car.quotes); else out.push(car);
+  }
+  return out;
 }
 
-/** What to call a car. Two quotes for the same car are told apart by leasing company. */
+/** What to call a car. Two with the same name are numbered. */
 export function carLabel(car, cars) {
-  const twin = cars.some((c) => c.id !== car.id && c.name.toLowerCase() === car.name.toLowerCase());
-  return twin && car.lender ? `${car.name} (${car.lender})` : car.name;
+  const same = cars.filter((c) => c.name.toLowerCase() === car.name.toLowerCase());
+  return same.length > 1 ? `${car.name} (${same.findIndex((c) => c.id === car.id) + 1})` : car.name;
+}
+
+/** A car's quotes as offers the sums can use. `id` is the car's, `quoteId` the quote's. */
+export const offersOf = (car) => car.quotes.map(({ id, ...quote }) => {
+  const { quotes, pick, ...rest } = car;
+  return { ...rest, ...quote, quoteId: id };
+});
+
+/** All of a car's offers with their costs, cheapest per month first. (That is also best value, as the car is the same.) */
+export const costOffers = (car, settings) => rankCars(offersOf(car), settings, 'cost');
+
+/** The offer a car is compared on: the one picked, or else the cheapest. */
+export function chosenOffer(car, settings) {
+  const all = costOffers(car, settings);
+  return all.find((o) => o.car.quoteId === car.pick) || all[0];
+}
+
+export const MAX_COMPARE = 3;
+
+/** The cars being compared: the two or three ticked, or every car when fewer than two are ticked. */
+export function comparedCars(cars, ticked) {
+  const some = cars.filter((c) => ticked.includes(c.id)).slice(0, MAX_COMPARE);
+  return some.length > 1 ? some : cars;
 }
 
 /* ---------- reviews ---------- */
@@ -86,33 +134,46 @@ export function readReviews(data, now = Date.now()) {
 
 const n = (v) => (Number.isFinite(v) ? v : 0);
 
-/** Turn raw form strings into a car. Blank optional numbers stay null, so "not known" differs from 0. */
-export function parseCar(raw) {
-  const errors = {};
-  const text = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
-  const make = text(raw.make), model = text(raw.model);
-  const car = {
-    make, model, lender: text(raw.lender),
-    name: [make, model].filter(Boolean).join(' '),
-    fuel: FUELS[raw.fuel] ? raw.fuel : 'petrol',
-    firstIncluded: raw.firstIncluded === true || raw.firstIncluded === 'yes',
-  };
-  for (const [key, f] of Object.entries(NUMBERS)) {
+const tidy = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+function parseNumbers(raw, fields) {
+  const values = {}, errors = {};
+  for (const [key, f] of Object.entries(fields)) {
     const typed = String(raw[key] ?? '').trim();
     if (typed === '') {
-      car[key] = null;
+      values[key] = null;
       if (f.req) errors[key] = `Enter the ${f.label.toLowerCase()}`;
       continue;
     }
     const v = Number(typed);
-    car[key] = v;
+    values[key] = v;
     if (!Number.isFinite(v)) errors[key] = 'Enter a number';
     else if (v < f.min) errors[key] = f.min === 0 ? 'This can’t be negative' : `Enter ${f.min} or more`;
     else if (f.max && v > f.max) errors[key] = `Enter ${f.max} or less`;
     else if (f.whole && !Number.isInteger(v)) errors[key] = 'Enter a whole number';
   }
-  if (!errors.refund && n(car.refund) > n(car.deposit)) errors.refund = 'This can’t be more than the deposit';
-  return { car, errors };
+  return { values, errors };
+}
+
+/**
+ * Turn raw form strings into a car with quotes. Blank optional numbers stay null, so "not known" differs from 0.
+ * `errors` is for the car's own fields; `quoteErrors` has one object per quote.
+ */
+export function parseCar(raw) {
+  const own = parseNumbers(raw, CAR_NUMBERS);
+  const make = tidy(raw.make), model = tidy(raw.model);
+  const quoteErrors = [];
+  const quotes = (raw.quotes || []).map((q) => {
+    const { values, errors } = parseNumbers(q, QUOTE_NUMBERS);
+    if (!errors.refund && n(values.refund) > n(values.deposit)) errors.refund = 'This can’t be more than the deposit';
+    quoteErrors.push(errors);
+    return { id: q.id, lender: tidy(q.lender), firstIncluded: q.firstIncluded === true || q.firstIncluded === 'yes', ...values };
+  });
+  return {
+    car: { make, model, name: [make, model].filter(Boolean).join(' '), fuel: FUELS[raw.fuel] ? raw.fuel : 'petrol', ...own.values, quotes },
+    errors: own.errors, quoteErrors,
+    ok: quotes.length > 0 && [own.errors, ...quoteErrors].every((e) => !Object.keys(e).length),
+  };
 }
 
 /** Cost of fuel or electricity per mile (or km). Null when fuel economy isn't known. */
@@ -124,7 +185,7 @@ export function fuelPerDistance(car, s) {
   return car.fuel === 'electric' ? price / e : (LITRES_PER_GALLON / e) * price; // miles per kWh, or UK mpg
 }
 
-/** Everything one car costs over its whole lease. */
+/** Everything one offer costs over its whole lease. */
 export function costCar(car, s) {
   const years = car.term / 12;
   const distance = n(s.distance) * years;
@@ -183,7 +244,7 @@ export function dealFor(car, cost) {
 
 export const RANKS = { value: 'share', cost: 'perMonth' };
 
-/** Cars with their costs, best first. Ties keep the order the cars were added. */
+/** Offers with their costs, best first. Ties keep the order they were added. */
 export function rankCars(cars, settings, by = 'value') {
   const key = RANKS[by] || 'share';
   return cars.map((car) => ({ car, cost: costCar(car, settings) })).sort((a, b) => a.cost[key] - b.cost[key]);
@@ -194,14 +255,17 @@ const CHECKS = [
   ['insurance', 'insurance'], ['tax', 'road tax'], ['service', 'servicing and tyres'], ['efficiency', 'fuel economy'],
 ];
 
-/** What's blank for some cars but filled in for others, or needed for the excess mileage sum. */
+/** What's blank for some cars or quotes but filled in for others, or needed for the excess mileage sum. */
 export function gaps(cars, settings) {
   const out = [];
+  const anyAllowance = cars.some((c) => c.quotes.some((q) => q.allowance != null));
   for (const car of cars) {
     const missing = CHECKS.filter(([k]) => car[k] == null && cars.some((c) => c[k] != null)).map(([, l]) => l);
-    if (car.allowance == null && cars.some((c) => c.allowance != null)) missing.push('mileage allowance');
-    if (car.allowance != null && n(settings.distance) > car.allowance && car.excessRate == null) missing.push('excess mileage charge');
     if (missing.length) out.push({ car, missing });
+    for (const quote of car.quotes) {
+      if (quote.allowance == null && anyAllowance) out.push({ car, quote, missing: ['mileage allowance'] });
+      else if (quote.allowance != null && n(settings.distance) > quote.allowance && quote.excessRate == null) out.push({ car, quote, missing: ['excess mileage charge'] });
+    }
   }
   return out;
 }
@@ -219,16 +283,30 @@ export function convertUnits(cars, settings, unit) {
     settings: { ...settings, unit, distance: dist(settings.distance) },
     cars: cars.map((c) => ({
       ...c,
-      allowance: dist(c.allowance),
-      excessRate: c.excessRate == null ? null : sig(c.excessRate / k, d),
+      quotes: c.quotes.map((q) => ({ ...q, allowance: dist(q.allowance), excessRate: q.excessRate == null ? null : sig(q.excessRate / k, d) })),
       efficiency: c.efficiency == null ? null : sig((c.fuel === 'electric' ? 100 / KM_PER_MILE : mpg) / c.efficiency, d),
     })),
   };
 }
 
-const base = { refund: null, fees: null, endFees: null, firstIncluded: true, example: true };
+const quote = (id, lender, term, monthly, deposit, allowance, excessRate, fees = null) => ({
+  id, lender, term, monthly, deposit, firstIncluded: true, refund: null, fees, endFees: null, allowance, excessRate,
+});
+const example = { example: true, make: '', pick: '', tax: 195 };
 export const EXAMPLES = [
-  { ...base, id: 'ex1', make: '', model: 'Electric hatchback', lender: 'Example Leasing', name: 'Electric hatchback', fuel: 'electric', value: 32000, term: 36, monthly: 289, deposit: 2601, allowance: 8000, excessRate: 0.09, insurance: 780, tax: 195, service: 180, efficiency: 3.8 },
-  { ...base, id: 'ex2', make: '', model: 'Petrol city car', lender: 'Sample Car Finance', name: 'Petrol city car', fuel: 'petrol', value: 18500, term: 48, monthly: 209, deposit: 1254, fees: 250, allowance: 8000, excessRate: 0.07, insurance: 560, tax: 195, service: 260, efficiency: 52 },
-  { ...base, id: 'ex3', make: '', model: 'Diesel estate', lender: 'Example Leasing', name: 'Diesel estate', fuel: 'diesel', value: 41000, term: 36, monthly: 445, deposit: 4005, allowance: 6000, excessRate: 0.12, insurance: 840, tax: 195, service: 380, efficiency: 55 },
+  {
+    ...example, id: 'ex1', model: 'Electric hatchback', name: 'Electric hatchback', fuel: 'electric', value: 32000, insurance: 780, service: 180, efficiency: 3.8,
+    quotes: [
+      quote('ex1a', 'Example Leasing', 24, 335, 3015, 8000, 0.09), quote('ex1b', 'Example Leasing', 36, 289, 2601, 8000, 0.09),
+      quote('ex1c', 'Sample Car Finance', 36, 319, 957, 8000, 0.1), quote('ex1d', 'Sample Car Finance', 48, 345, 1035, 8000, 0.1),
+    ],
+  },
+  {
+    ...example, id: 'ex2', model: 'Petrol city car', name: 'Petrol city car', fuel: 'petrol', value: 18500, insurance: 560, service: 260, efficiency: 52,
+    quotes: [quote('ex2a', 'Sample Car Finance', 48, 209, 1254, 8000, 0.07, 250), quote('ex2b', 'Example Leasing', 36, 229, 1374, 8000, 0.08)],
+  },
+  {
+    ...example, id: 'ex3', model: 'Diesel estate', name: 'Diesel estate', fuel: 'diesel', value: 41000, insurance: 840, service: 380, efficiency: 55,
+    quotes: [quote('ex3a', 'Example Leasing', 36, 445, 4005, 6000, 0.12)],
+  },
 ];
