@@ -1,5 +1,5 @@
 // Lease Compare service worker: offline cache for the app shell. Bump VERSION after changing files.
-const VERSION = 'leasecompare-v1.1.0';
+const VERSION = 'leasecompare-v1.2.0';
 const SHELL = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const SHELL = [
   './css/styles.css',
   './js/app.js',
   './js/logic.js',
+  './js/config.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

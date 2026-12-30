@@ -23,6 +23,17 @@ async function main() {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  // Stand in for the review server: reviews for one car, an error for the other.
+  const asked = [];
+  await ctx.route('https://trip-ai.ybk9dngrdm.workers.dev/**', (route) => {
+    const body = route.request().postDataJSON();
+    asked.push(`${body.make} ${body.model}`);
+    if (body.model === 'Broken') return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '{}' });
+    const one = (site, url, rating) => ({ site, url, rating, covers: 'Kia Big, 2026', summary: 'Made-up <i>test</i> verdict.', good: ['Roomy', 'Comfortable'], bad: ['Dull to drive'] });
+    return route.fulfill({ json: { checked: new Date().toISOString().slice(0, 10), reviews: [
+      one('What Car?', 'https://www.whatcar.com/kia/big', '4/5'), one('Auto Express', 'https://www.autoexpress.co.uk/kia/big', '4.5/5'), one('Parkers', 'https://www.parkers.co.uk/kia/big', ''),
+    ] }, headers: { 'access-control-allow-origin': '*' } });
+  });
   const shot = async (name, fullPage = true) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage }); };
   const text = (sel) => page.locator(sel).innerText();
   const noOverflow = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page scrolls sideways');
@@ -57,12 +68,12 @@ async function main() {
     await shot('2-form', false);
   });
   await check('adds two cars and compares them', async () => {
-    await addCar({ name: '<b>Small</b>', value: '15000', term: '24', monthly: '200', deposit: '1200' });
+    await addCar({ model: '<b>Small</b>', value: '15000', term: '24', monthly: '200', deposit: '1200' });
     assert.match(await text('#headline'), /<b>Small<\/b> costs £250 a month/);
     await page.click('#add');
-    await addCar({ name: 'Big', value: '40000', term: '36', monthly: '400', deposit: '3600', firstIncluded: 'yes', insurance: '600' });
+    await addCar({ make: 'Kia', model: 'Big', lender: 'Alpha Leasing', value: '40000', term: '36', monthly: '400', deposit: '3600', firstIncluded: 'yes', insurance: '600' });
     // 3600 + 35 × 400 + 3 × 600 = 19,400
-    assert.match(await text('#headline'), /Big is the best value/);
+    assert.match(await text('#headline'), /Kia Big is the best value/);
     assert.match(await text('tr.sum'), /£19,400\s+£6,000/);
     assert.match(await text('#cars > li:first-child .nums'), /£6,467 a year\s+16\.2% of car value/);
     assert.match(await text('#table'), /Average per year\s+£6,467\s+£3,000/);
@@ -71,14 +82,38 @@ async function main() {
   });
   await check('everything is still there after a reload', async () => {
     await page.reload();
-    assert.match(await text('#headline'), /Big is the best value/);
+    assert.match(await text('#headline'), /Kia Big is the best value/);
+  });
+  await check('leasing company and reviews', async () => {
+    assert.match(await text('#cars > li:first-child'), /From Alpha Leasing/);
+    assert.match(await text('#table'), /Leasing company\s+Alpha Leasing\s+Not given/);
+    assert.match(await text('.reviews summary'), /What Car\? 4\/5, Auto Express 4\.5\/5, Parkers no score/);
+    await page.click('.reviews summary');
+    assert.match(await text('.review-list'), /Made-up <i>test<\/i> verdict/);
+    assert.equal(await page.getAttribute('.review-list a', 'href'), 'https://www.whatcar.com/kia/big');
+    assert.match(await text('#cars > li:last-child .reviews'), /Add the make and model/);
+    assert.deepEqual(asked, ['Kia Big'], 'saved reviews are not fetched again');
+    await noOverflow();
+    await shot('5-reviews');
+  });
+  await check('links to the review sites when the server can\'t help, and same-car quotes are told apart', async () => {
+    await page.click('#add');
+    await addCar({ make: 'Kia', model: 'Broken', lender: 'Beta', value: '20000', term: '24', monthly: '300' });
+    await page.waitForSelector('text=Reviews couldn’t be loaded');
+    assert.equal(await page.locator('.reviews a[href*="site%3Aparkers.co.uk"]').count(), 1);
+    await page.click('[aria-label="Remove Kia Broken"]');
+    await page.click('[aria-label="Duplicate Kia Big"]');
+    await page.click('[aria-label^="Edit Kia Big"] >> nth=1');
+    await addCar({ lender: 'Gamma' });
+    assert.match(await text('#table thead'), /Kia Big \(Alpha Leasing\)[\s\S]*Kia Big \(Gamma\)/);
+    await page.click('[aria-label="Remove Kia Big (Gamma)"]');
   });
   await check('edit, remove and undo', async () => {
-    await page.click('[aria-label="Edit Big"]');
+    await page.click('[aria-label="Edit Kia Big"]');
     assert.equal(await page.inputValue('#f-firstIncluded'), 'yes');
     await addCar({ monthly: '900' });
     assert.match(await text('#headline'), /Small<\/b> is the best value/);
-    await page.click('[aria-label="Remove Big"]');
+    await page.click('[aria-label="Remove Kia Big"]');
     assert.equal(await page.locator('#cars > li').count(), 1);
     await page.click('#toast-undo');
     assert.equal(await page.locator('#cars > li').count(), 2);
@@ -89,7 +124,7 @@ async function main() {
     assert.equal(await page.inputValue('#s-distance'), '16093');
     assert.match(await text('#table'), /Cost per km/);
   });
-  await check('no errors in the console', async () => assert.deepEqual(errors, []));
+  await check('no errors in the console', async () => assert.deepEqual(errors.filter((e) => !/status of 404/.test(e)), []));
 
   if (SHOTS) {
     for (const [name, colorScheme, width] of [['3-desktop', 'light', 1100], ['4-dark', 'dark', 720]]) {

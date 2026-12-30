@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Lease Compare</title>
-  <meta name="description" content="Work out the total cost of leasing each car, compare them side by side and see which is the best value for money. Your data stays on your device.">
+  <meta name="description" content="Work out the total cost of leasing each car, compare them side by side and see which is the best value for money.">
   <meta name="theme-color" content="#4fb3e8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#124a70" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Lease Compare">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://trip-ai.ybk9dngrdm.workers.dev; manifest-src 'self'; worker-src 'self'">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -78,10 +78,12 @@
           <p><b>Best value</b> is the lowest yearly cost as a share of the car’s value. It favours a car worth more for what you pay, so the winner may not be the cheapest.</p>
           <p><b>Lowest cost</b> is the lowest average cost per month. Use it when your budget matters more than the car. Averages keep leases of different lengths comparable.</p>
         </div>
-        <p class="small muted">Saved only in this browser. An estimate to help you compare, not financial advice: check the figures in your lease agreement.</p>
+        <p class="small muted">Your cars and figures are saved only in this browser. To find reviews, the app sends just a car’s make and model. An estimate to help you compare, not financial advice: check the figures in your lease agreement.</p>
       </section>
     </div>
   </main>
+
+  <datalist id="makes"></datalist>
 
   <dialog id="car-dialog" aria-labelledby="car-title">
     <form id="car-form" novalidate autocomplete="off">

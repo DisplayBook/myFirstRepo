@@ -182,3 +182,48 @@ test('proxy: the finance adviser checks household membership instead of a trip',
   const pre = await h(new Request('https://trip-ai.example.workers.dev/v1/messages', { method: 'OPTIONS', headers: { origin: ORIGIN } }), env());
   assert.match(pre.headers.get('access-control-allow-headers'), /x-household-id/);
 });
+
+// ---------- car reviews (Lease Compare) ----------
+
+const reviewReq = (body, origin = ORIGIN) => new Request('https://trip-ai.example.workers.dev/v1/car-review', {
+  method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+});
+const PARKERS = 'https://www.parkers.co.uk/kia/ev4/review/';
+const review = (o = {}) => ({ url: PARKERS, covers: 'Kia EV4, 2026', rating: '4.5 out of 5', summary: 'Good.', good: ['a', 'b', 'c', 'd'], bad: [], ...o });
+const searched = { type: 'web_search_tool_result', content: [{ type: 'web_search_result', url: PARKERS }, { type: 'web_search_result', url: 'https://example.com/kia' }] };
+const reported = (reviews) => ({ stop_reason: 'tool_use', content: [searched, { type: 'tool_use', name: 'report_car_reviews', input: { reviews } }] });
+
+test('car reviews: only real results from the allowed sites, and the answer is kept', async () => {
+  const f = fakeFetch({ upstream: () => Response.json(reported([
+    review(), review({ rating: '1/5' }), review({ url: 'https://example.com/kia' }), review({ url: 'https://www.whatcar.com/made-up' }),
+  ])) });
+  const e = env({ USAGE: new FakeKV() });
+  const handle = makeHandler({ fetch: f });
+  const data = await (await handle(reviewReq({ make: 'Kia', model: 'EV4' }), e)).json();
+  assert.deepEqual(data.reviews.map((r) => [r.site, r.rating, r.good.length]), [['Parkers', '4.5/5', 3]]);
+  const sent = JSON.parse(f.calls[0].init.body);
+  assert.deepEqual(sent.tools[0].allowed_domains, ['whatcar.com', 'autoexpress.co.uk', 'parkers.co.uk']);
+  assert.deepEqual(await (await handle(reviewReq({ make: 'KIA', model: ' ev4 ' }), e)).json(), data);
+  assert.equal(f.calls.length, 1, 'the second look-up comes from the saved copy');
+});
+
+test('car reviews: continues a paused search, and asks again if there was no report', async () => {
+  const replies = [{ stop_reason: 'pause_turn', content: [searched] }, { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done' }] }, { stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'report_car_reviews', input: { reviews: [review()] } }] }];
+  const f = fakeFetch({ upstream: () => Response.json(replies.shift()) });
+  const data = await (await makeHandler({ fetch: f })(reviewReq({ make: 'Kia', model: 'EV4' }), env({ USAGE: new FakeKV() }))).json();
+  assert.equal(data.reviews.length, 1);
+  assert.deepEqual(JSON.parse(f.calls[2].init.body).messages.map((m) => m.role), ['user', 'assistant', 'assistant', 'user']);
+});
+
+test('car reviews: refuses other addresses, odd input and look-ups over the daily limit', async () => {
+  const f = fakeFetch({ upstream: () => Response.json(reported([])) });
+  const handle = makeHandler({ fetch: f });
+  const e = env({ USAGE: new FakeKV(), REVIEW_DAILY_LIMIT: '1' });
+  assert.equal((await handle(reviewReq({ make: 'Kia', model: 'EV4' }, 'https://evil.example'), e)).status, 403);
+  for (const model of ['', 'x'.repeat(61), 'EV4"}', '<b>', undefined]) assert.equal((await handle(reviewReq({ make: 'Kia', model }), e)).status, 400);
+  assert.equal((await handle(reviewReq({ make: 'Kia', model: 'EV4' }), env())).status, 500, 'needs somewhere to count');
+  assert.equal(f.calls.length, 0);
+  assert.equal((await handle(reviewReq({ make: 'Kia', model: 'EV4' }), e)).status, 200);
+  assert.equal((await handle(reviewReq({ make: 'Kia', model: 'EV6' }), e)).status, 429);
+  assert.equal((await makeHandler({ fetch: fakeFetch({ upstream: () => new Response('no', { status: 529 }) }) })(reviewReq({ make: 'Kia', model: 'EV4' }), env({ USAGE: new FakeKV() }))).status, 502);
+});

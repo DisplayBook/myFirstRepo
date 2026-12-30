@@ -385,13 +385,16 @@ Tests: `npm test` (includes `tests/unit/landlord-hub.test.js`), `npm run test:e2
 
 Works out what leasing each car really costs, compares them side by side and picks the best value for money.
 
-- **Add each car:** value, length of lease, monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge, insurance, road tax, servicing, and fuel economy. Only the value, length and monthly payment are required. Edit, duplicate or remove a car, with undo.
+- **Add each car:** make, model, leasing company, value, length of lease, monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge, insurance, road tax, servicing, and fuel economy. Only the value, length and monthly payment are required. Edit, duplicate or remove a car, with undo.
 - **Best value** is the lowest yearly cost as a share of the car's value. **Lowest cost** is the lowest average cost per month. Switch between them; both cars are always tagged, as they are often different.
 - **Side by side:** a bar per car showing where the money goes, and a table with the total, monthly and yearly averages, cost per mile and share of value. Leases of different lengths are compared on averages.
+- **Reviews:** when you save a car with a make and model, the app looks up What Car?, Auto Express and Parkers and shows each site's rating, a short AI summary and a link to the full review. See below to turn it on. Without it, you get search links to the same sites.
 - **Your driving and prices** (yearly mileage, petrol, diesel, electricity) apply to every car. The defaults are only starting points. Miles or km, with a choice of currency.
 - **Warns when it isn't like for like**, e.g. insurance filled in for one car but blank for another.
 
-It opens with made-up examples; **Start with my own cars** clears them. No accounts and no network requests: data stays in the browser. The sums are in [`lease-compare/js/logic.js`](lease-compare/js/logic.js).
+It opens with made-up examples; **Start with my own cars** clears them. No accounts: cars and figures stay in the browser. The only thing sent anywhere is a car's make and model, to look up reviews. The sums are in [`lease-compare/js/logic.js`](lease-compare/js/logic.js).
+
+**Turn on reviews:** they use the Trip Planner's AI server (the `trip-ai` Cloudflare Worker), with its `ANTHROPIC_API_KEY` secret and `USAGE` KV binding. In the Cloudflare dashboard open **Workers & Pages → trip-ai → Edit code**, replace everything with the latest [`workers/trip-ai/worker.js`](workers/trip-ai/worker.js), then **Deploy**. Each new car is a paid look-up (up to 4 web searches plus tokens). Answers are kept for 30 days and shared by everyone using the app. As this app has no sign-in, the server allows only 20 new look-ups a day in total; change that with a **Text** variable `REVIEW_DAILY_LIMIT` (`0` turns look-ups off). The server's address is in [`lease-compare/js/config.js`](lease-compare/js/config.js).
 
 URL once GitHub Pages is on: `https://<user>.github.io/<repo>/lease-compare/`
 
