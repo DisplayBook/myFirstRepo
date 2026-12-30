@@ -11,6 +11,7 @@ import { buildContext, ask, renderMarkdown, answerFrom, errorText, emptyAnswerTe
 import { aiProxyUrl } from './config.js';
 import { COUNTRIES, countryOf, travelCost, travelChecks, taxesLump, CHECKED } from './countries.js';
 import { lockSettings, saveLockSettings, biometricsAvailable, biometricName, createLock, verifyUser, cancelVerify } from './applock.js';
+import { vget, vset, vremove, vaultOn, vaultOpen, vaultInfo, enableVault, disableVault, unlockWithPass, unlockWithBiometric, cancelBiometric, addBiometric, removeBiometric, changePass, setAfter, lockVault, eraseVault, purgeSyncCache, vflush } from './vault.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 
@@ -2131,6 +2132,7 @@ function viewSettings() {
   <section class="card"><h2>On this device</h2>
     <label class="field"><span>Your name (shows who changed what)</span><input id="my-name" value="${esc(s.name)}"></label>
     <div id="applock-setting"></div>
+    <div id="vault-setting"></div>
   </section>
   <section class="card"><div class="sec-head"><h2>People</h2><button class="btn small" data-person="">＋ Add person</button></div>
     ${ppl.length ? `<ul class="list">${ppl.map((p) => `<li class="row" data-person="${p.id}"><div class="rmain"><b>${esc(p.name)}</b><span class="muted">${p.dob ? `age ${Math.floor(ageOn(p.dob))}` : 'no date of birth'} · retires at ${esc(p.retireAge || 67)} · State Pension at ${esc(ageLabel(Number(p.spa) || statePensionAge(p.dob)?.age || 67))}${statePensionAge(p.dob) && Number(p.spa) && Math.abs(Number(p.spa) - statePensionAge(p.dob).age) >= 0.05 ? ` <span class="warn">(law says ${esc(statePensionAge(p.dob).label)})</span>` : ''}${p.salary ? ` · salary ${money(p.salary)}` : ''}${p.bonus ? ` · bonus ${money(p.bonus)}` : ''}</span></div><div class="rside">›</div></li>`).join('')}</ul>` : empty('Add the two of you.')}
@@ -2253,7 +2255,7 @@ function toDeviceSheet() {
       stopListening = null;
       await (wipe ? store.wipe(id) : store.leave(id));
     } catch (err) {
-      localStorage.removeItem(`ff:house:${nid}`);
+      vremove(`ff:house:${nid}`);
       const m = f.querySelector('[data-msg]'); m.textContent = `Could not move: ${err.message}`; m.hidden = false;
       if (btn) btn.disabled = false;
       if (!stopListening) start();
@@ -2281,7 +2283,7 @@ const LOCK_SNOOZE = 'ff:applock-snooze';
 function showLockBanner() {
   const el = $('#lock-banner');
   const show = !!getSettings().household && state.ready && !state.locked && state.member
-    && !lockSettings() && appLock.canBio && Date.now() >= Number(localStorage.getItem(LOCK_SNOOZE) || 0);
+    && !lockSettings() && !vaultOn() && appLock.canBio && Date.now() >= Number(localStorage.getItem(LOCK_SNOOZE) || 0);
   if (!show) { el.hidden = true; el.innerHTML = ''; return; }
   if (!el.hidden) return;
   const name = biometricName();
@@ -2321,6 +2323,7 @@ function backupNag() {
 
 // The Face ID lock: a setting for this device only.
 async function lockSettingHtml() {
+  if (vaultOn()) return '';
   const on = lockSettings();
   const name = biometricName();
   if (!on && !(await biometricsAvailable())) return '';
@@ -2358,6 +2361,7 @@ async function bindLockSetting() {
 async function bindSettings() {
   const s = getSettings();
   bindLockSetting();
+  bindVaultSetting();
   $('#my-name').addEventListener('change', (e) => { setSettings({ name: e.target.value.trim() }); toast('Saved'); });
   main.querySelectorAll('[data-person]').forEach((b) => b.addEventListener('click', () => editPerson(b.dataset.person)));
   $('#assume').addEventListener('submit', (e) => {
@@ -2591,16 +2595,16 @@ function chatLog() {
   const hid = getSettings().household;
   if (chat.household !== hid || !chat.log) {
     chat.household = hid;
-    try { chat.log = JSON.parse(localStorage.getItem(chatKey()) || '[]'); } catch { chat.log = []; }
+    try { chat.log = JSON.parse(vget(chatKey()) || '[]'); } catch { chat.log = []; }
   }
   return chat.log;
 }
 function saveChat() {
   const keep = chat.log.filter((m) => !m.pending && !m.error).slice(-40);
-  try { localStorage.setItem(chatKey(), JSON.stringify(keep)); } catch { /* storage full: keep in memory */ }
+  try { vset(chatKey(), JSON.stringify(keep)); } catch { /* storage full or locked: keep in memory */ }
 }
 const sharedAdviser = () => !!aiProxyUrl && getSettings().kind === 'cloud';
-const ownKey = () => localStorage.getItem(KEY_STORE) || '';
+const ownKey = () => vget(KEY_STORE) || '';
 
 async function adviserAuth() {
   if (sharedAdviser()) return { baseURL: aiProxyUrl, apiKey: await idToken(), headers: { 'x-household-id': getSettings().household } };
@@ -2754,7 +2758,7 @@ function bindChat(root) {
     e.preventDefault();
     const key = e.target.key.value.trim();
     if (!/^sk-ant-/.test(key)) { toast('That doesn’t look like an Anthropic key (sk-ant-…)'); return; }
-    localStorage.setItem(KEY_STORE, key);
+    vset(KEY_STORE, key);
     route.last = null;
     route();
   });
@@ -3360,6 +3364,157 @@ function start() {
   showStatus();
 }
 
+// ---------- encryption on this device ----------
+
+const AFTER_OPTS = [[0, 'straight away'], [1, 'after 1 minute'], [5, 'after 5 minutes'], [15, 'after 15 minutes'], [60, 'after an hour']];
+async function vaultSettingHtml() {
+  const v = vaultInfo();
+  const name = biometricName();
+  const canBio = await biometricsAvailable();
+  if (!v) {
+    return `<div class="vault-set"><p><b>Encrypt what this device keeps</b><br><span class="small muted">Your figures, the adviser chat and saved keys are sealed (AES-256) on this device, and the app asks for ${canBio ? `${esc(name)} or ` : ''}a device passphrase when it opens. ${state.encrypted ? 'Your shared copy is already encrypted with the household passphrase; this protects this device’s copy too.' : getSettings().kind === 'cloud' ? 'This doesn’t encrypt the shared copy: for that, set a household passphrase below.' : ''} This device only.</span></p>
+      <div class="actions"><button class="btn small" id="vault-on">🔐 Encrypt this device…</button></div></div>`;
+  }
+  return `<div class="vault-set">
+    <p><b>🔐 This device is encrypted</b> <span class="muted small">since ${dateFmt(v.since)}</span><br><span class="small">Unlocks with ${v.bio ? `${esc(name)} or ` : ''}your device passphrase.</span></p>
+    <label class="field"><span>Lock again when I leave the app</span><select id="vault-after">${AFTER_OPTS.map(([n, t]) => `<option value="${n}" ${Number(v.after ?? 1) === n ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <div class="actions">
+      ${v.bio ? `<button class="btn small" data-vault-bio-off>Stop using ${esc(name)}</button>` : canBio ? `<button class="btn small" data-vault-bio>Also unlock with ${esc(name)}</button>` : ''}
+      <button class="btn small" data-vault-pass>Change passphrase</button>
+      <button class="btn small danger" data-vault-off>Turn off</button>
+    </div></div>`;
+}
+function vaultPassSheet(mode, canBio) {
+  const name = biometricName();
+  const Name = `${name[0].toUpperCase()}${name.slice(1)}`;
+  openSheet(`<form class="form" id="vault-form"><header class="sheet-head"><h2>${mode === 'change' ? 'New device passphrase' : 'Encrypt this device'}</h2><button type="button" class="iconbtn" data-close aria-label="Close">✕</button></header>
+    ${mode === 'change' ? '' : `<p class="small">Everything the app keeps on this device about your money is sealed, and it asks for ${canBio ? `${esc(name)} or ` : ''}this passphrase when it opens. It isn’t the household passphrase and never leaves this device.</p>`}
+    <label class="field"><span>Device passphrase</span><input name="p1" type="password" autocomplete="new-password" minlength="8" required><small>At least 8 characters.</small></label>
+    <label class="field"><span>Type it again</span><input name="p2" type="password" autocomplete="new-password" required></label>
+    ${mode !== 'change' && canBio ? `<label class="check"><input type="checkbox" name="bio" checked> Also unlock with ${esc(name)}</label>` : ''}
+    ${mode === 'change' ? '' : `<p class="small warn">Write it down. If you forget it${canBio ? ` and ${esc(name)} can’t open it` : ''}, what’s on this device can’t be opened: a shared household comes back from your partner’s invite link, a household kept on this device only needs a backup.</p>`}
+    <p class="warn small" data-msg hidden></p>
+    <div class="actions"><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${mode === 'change' ? 'Save passphrase' : 'Encrypt this device'}</button></div></form>`);
+  const f = $('#vault-form');
+  f.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeSheet));
+  f.p1.focus();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const m = f.querySelector('[data-msg]');
+    const bad = (t) => { m.textContent = t; m.hidden = false; };
+    if (f.p1.value.length < 8) return bad('Use at least 8 characters.');
+    if (f.p1.value !== f.p2.value) return bad('The two don’t match.');
+    const btn = e.submitter; const label = btn?.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = mode === 'change' ? 'Saving…' : 'Encrypting…'; }
+    try {
+      if (mode === 'change') {
+        await changePass(f.p1.value);
+        closeSheet(); toast('Passphrase changed'); bindVaultSetting();
+        return;
+      }
+      await enableVault(f.p1.value, { after: Number(lockSettings()?.after ?? 1) });
+      // The encryption now locks the app, so the separate Face ID screen lock isn't needed.
+      saveLockSettings(null);
+      if (f.bio?.checked) {
+        try { await addBiometric(getSettings().name); } catch (err) { toast(err?.name === 'NotAllowedError' ? `${Name} wasn’t set up (cancelled): use the passphrase` : err.message); }
+      }
+      closeSheet();
+      if (getSettings().kind === 'cloud') { toast('Encrypted. Restarting to clear the old copy…'); setTimeout(() => location.reload(), 900); return; }
+      toast('This device is encrypted');
+      bindVaultSetting(); bindLockSetting(); showLockButton(); showLockBanner();
+    } catch (err) { bad(`Could not ${mode === 'change' ? 'save' : 'encrypt'}: ${err.message}`); if (btn) { btn.disabled = false; btn.textContent = label; } }
+  });
+}
+async function bindVaultSetting() {
+  const box = $('#vault-setting');
+  if (!box) return;
+  box.innerHTML = await vaultSettingHtml();
+  const name = biometricName();
+  const Name = `${name[0].toUpperCase()}${name.slice(1)}`;
+  const again = () => { bindVaultSetting(); bindLockSetting(); showLockButton(); showLockBanner(); };
+  $('#vault-on', box)?.addEventListener('click', async () => vaultPassSheet('on', await biometricsAvailable()));
+  $('[data-vault-pass]', box)?.addEventListener('click', () => vaultPassSheet('change', false));
+  $('#vault-after', box)?.addEventListener('change', (e) => { setAfter(Number(e.target.value)); toast('Saved'); });
+  $('[data-vault-bio]', box)?.addEventListener('click', async () => {
+    try { await addBiometric(getSettings().name); toast(`${Name} unlocks this device now`); } catch (err) { toast(err?.name === 'NotAllowedError' ? 'Cancelled' : err.message); }
+    again();
+  });
+  $('[data-vault-bio-off]', box)?.addEventListener('click', () => { removeBiometric(); toast('Passphrase only from now on'); again(); });
+  $('[data-vault-off]', box)?.addEventListener('click', async () => {
+    if (!confirm('Turn off encryption on this device? Your figures will be stored here unencrypted again.')) return;
+    await disableVault();
+    if (getSettings().kind === 'cloud') { toast('Turned off. Restarting…'); setTimeout(() => location.reload(), 900); return; }
+    toast('Encryption on this device turned off');
+    again();
+  });
+}
+
+// Lock: forget the key and every figure in memory, and ask to unlock.
+async function lockDevice() {
+  if (!vaultOn()) return;
+  if (chat.busy) chat.controller?.abort();
+  stopListening?.();
+  stopListening = null;
+  Object.assign(state, { ready: false, meta: {}, records: [], whatIf: null, taxCalc: null });
+  chat.log = null;
+  chat.household = '';
+  await lockVault();
+  route.last = null;
+  main.innerHTML = '';
+  syncDock(null);
+  vaultScreen();
+}
+function vaultScreen() {
+  coverApp(false);
+  appLock.locked = true;
+  if (sheet.open) closeSheet();
+  const v = vaultInfo();
+  const name = biometricName();
+  lockEl.innerHTML = `<div class="applock-box" role="dialog" aria-modal="true" aria-labelledby="applock-h">
+    <p class="applock-icon" aria-hidden="true">🔐</p>
+    <h2 id="applock-h">Family Finance is locked</h2>
+    <p class="small muted">Your figures on this device are encrypted.</p>
+    ${v?.bio ? `<button class="btn primary" id="vault-bio">Unlock with ${esc(name)}</button><p class="small muted">or</p>` : ''}
+    <form id="vault-unlock" class="invite"><input name="pass" type="password" autocomplete="current-password" aria-label="Device passphrase" placeholder="Device passphrase"><button class="btn ${v?.bio ? '' : 'primary'}">Unlock</button></form>
+    <p class="warn small" id="applock-msg" hidden></p>
+    <details class="small muted"><summary>Forgot the passphrase?</summary><p>Without it${v?.bio ? ` or ${esc(name)}` : ''}, what’s on this device can’t be opened. You can erase this device’s copy and start again: a shared household comes back (open your partner’s invite link if asked), a household kept on this device only needs a backup to load.</p><button class="btn small danger" id="vault-erase">Erase this device’s copy</button></details>
+  </div>`;
+  const msg = $('#applock-msg', lockEl);
+  const done = () => { appLock.locked = false; uncover(); start(); };
+  $('#vault-bio', lockEl)?.addEventListener('click', () => bioUnlock(true, done));
+  $('#vault-unlock', lockEl).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.submitter; if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    const ok = await unlockWithPass(e.target.pass.value);
+    if (ok) { done(); return; }
+    msg.textContent = 'That passphrase isn’t right.'; msg.hidden = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Unlock'; }
+    e.target.pass.select();
+  });
+  $('#vault-erase', lockEl).addEventListener('click', () => {
+    if (!confirm('Erase everything this app keeps on this device? A household kept on this device only is lost unless you have a backup.')) return;
+    eraseVault();
+    appLock.locked = false;
+    uncover();
+    start();
+  });
+  if (v?.bio) bioUnlock(false, done); else $('#vault-unlock input', lockEl).focus();
+}
+async function bioUnlock(tapped, done) {
+  if (appLock.verifying && !tapped) return;
+  appLock.verifying = true;
+  const msg = $('#applock-msg', lockEl);
+  try {
+    await unlockWithBiometric();
+    done();
+  } catch (err) {
+    if (tapped && msg && err?.name !== 'AbortError') { const n = biometricName(); msg.textContent = err?.name === 'NotAllowedError' ? `${n[0].toUpperCase()}${n.slice(1)} didn’t confirm it’s you. Try again, or use the passphrase.` : err.message; msg.hidden = false; }
+  } finally {
+    appLock.verifying = false;
+  }
+}
+window.addEventListener('vault-error', () => toast('Could not save on this device: its storage may be full'));
+
 // ---------- Face ID lock (this device) ----------
 
 const lockEl = document.createElement('div');
@@ -3372,7 +3527,7 @@ biometricsAvailable().then((ok) => {
   showLockBanner();
 });
 
-function showLockButton() { $('#lock-now').hidden = !lockSettings(); }
+function showLockButton() { $('#lock-now').hidden = !(lockSettings() || vaultOn()); }
 
 // Cover the screen (in the app switcher too); with ask, also ask to unlock.
 function coverApp(ask) {
@@ -3417,11 +3572,18 @@ async function unlockApp(tapped) {
   }
 }
 function lockApp() {
-  if (!lockSettings()) return;
+  if (!lockSettings() || vaultOn()) return;
   coverApp(true);
   unlockApp(false);
 }
 document.addEventListener('visibilitychange', () => {
+  // Encrypted device: hide the figures when you leave; after the time chosen, lock.
+  if (vaultOn()) {
+    if (appLock.verifying || appLock.locked) return;
+    if (document.visibilityState === 'hidden') { appLock.hiddenAt = Date.now(); coverApp(false); vflush(); }
+    else if (Date.now() - appLock.hiddenAt >= Number(vaultInfo()?.after ?? 1) * 60000) lockDevice(); else uncover();
+    return;
+  }
   const s = lockSettings();
   if (!s || appLock.verifying) return;
   if (document.visibilityState === 'hidden') {
@@ -3431,13 +3593,14 @@ document.addEventListener('visibilitychange', () => {
     if (Date.now() - appLock.hiddenAt >= (Number(s.after ?? 1) * 60000)) lockApp(); else uncover();
   }
 });
-$('#lock-now').addEventListener('click', () => { cancelVerify(); coverApp(true); });
+$('#lock-now').addEventListener('click', () => { if (vaultOn()) { cancelBiometric(); lockDevice(); return; } cancelVerify(); coverApp(true); });
 showLockButton();
 if (lockSettings()) lockApp();
 
 window.addEventListener('hashchange', route);
 sheet.addEventListener('close', () => { if (state.ready) route(); });
-start();
+// Firebase's old readable copy goes first: that needs no key.
+purgeSyncCache().then(() => (vaultOn() && !vaultOpen() ? vaultScreen() : start()));
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

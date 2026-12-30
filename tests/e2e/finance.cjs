@@ -875,6 +875,51 @@ async function main() {
       await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
     });
 
+    await check('encrypt this device: figures sealed in the browser, locked until the passphrase', async () => {
+      await alex.goto(`${BASE}#/settings`);
+      await alex.locator('#vault-on').click();
+      const f = alex.locator('#vault-form');
+      await f.locator('[name=p1]').fill('device pass 123');
+      await f.locator('[name=p2]').fill('device pass 12');
+      await f.locator('button.primary').click();
+      await f.getByText('The two don’t match.').waitFor();
+      await f.locator('[name=p2]').fill('device pass 123');
+      await f.locator('button.primary').click();
+      // A synced household restarts to drop the browser's old copy, then asks.
+      await alex.getByText('Your figures on this device are encrypted.').waitFor({ timeout: 20000 });
+      await shot(alex, 'device-locked');
+      assert.ok(!/Mill Lane|Aviva/.test(await alex.evaluate(() => document.body.innerText)), 'nothing shown while locked');
+      const stored = await alex.evaluate(() => Object.keys(localStorage).filter((k) => /^ff:(house|snap|key|chat):/.test(k)).map((k) => localStorage.getItem(k)));
+      assert.ok(stored.length && stored.every((v) => v.startsWith('e1:')), 'figures kept sealed on the device');
+      assert.ok(!stored.join(' ').includes('Aviva'));
+      const dbs = await alex.evaluate(async () => ((await indexedDB.databases?.()) || []).map((d) => d.name));
+      assert.ok(!dbs.some((n) => n.startsWith('firestore/')), `no readable sync copy: ${dbs}`);
+      await alex.fill('#vault-unlock input', 'wrong one');
+      await alex.click('#vault-unlock button');
+      await alex.getByText('That passphrase isn’t right.').waitFor({ timeout: 15000 });
+      await alex.fill('#vault-unlock input', 'device pass 123');
+      await alex.click('#vault-unlock button');
+      await alex.locator('#applock').waitFor({ state: 'hidden', timeout: 15000 });
+      // Sync still works (Firebase's copy is in memory only).
+      await alex.goto(`${BASE}#/business`);
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor({ timeout: 15000 });
+      // Lock now clears the screen; the passphrase opens it again.
+      await alex.locator('#lock-now').click();
+      await alex.getByText('Your figures on this device are encrypted.').waitFor();
+      assert.ok(!(await alex.evaluate(() => document.body.innerText)).includes('Mill Lane'));
+      await alex.fill('#vault-unlock input', 'device pass 123');
+      await alex.click('#vault-unlock button');
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor({ timeout: 15000 });
+      // Turn it off: plain storage again, no lock on opening.
+      await alex.goto(`${BASE}#/settings`);
+      await alex.locator('[data-vault-off]').click();
+      await alex.locator('#vault-on').waitFor({ timeout: 20000 });
+      assert.equal(await alex.evaluate(() => localStorage.getItem('ff:vault')), null);
+      await alex.goto(`${BASE}#/business`);
+      await alex.getByRole('heading', { name: '14 Mill Lane' }).waitFor({ timeout: 15000 });
+      assert.equal(await alex.locator('#applock').isVisible(), false);
+    });
+
     await check('a big computer screen uses the whole window', async () => {
       await alex.setViewportSize({ width: 1920, height: 1080 });
       await alex.goto(`${BASE}#/home`);
