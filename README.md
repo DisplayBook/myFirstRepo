@@ -383,21 +383,21 @@ Tests: `npm test` (includes `tests/unit/landlord-hub.test.js`), `npm run test:e2
 
 # Lease Compare (in `lease-compare/`)
 
-Works out what leasing each car really costs, compares them side by side and picks the best value for money.
+Leasing a new car or buying a used one: works out what each really costs, compares them side by side and picks the best.
 
-- **Add each car:** make, model, value and running costs (insurance, road tax, servicing, fuel economy). Edit, duplicate or remove a car, with undo.
-- **Several quotes per car:** any number of contract lengths and leasing companies, each with its own monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge. The cheapest per month is used unless you choose another. Only the car value and each quote's length and monthly payment are required.
-- **Compare 2 or 3 cars:** tick them to see just those side by side. With none ticked, every car is compared.
-- **Best value** is the lowest yearly cost as a share of the car's value. **Lowest cost** is the lowest average cost per month. Switch between them; both cars are always tagged, as they are often different.
-- **Is it a good deal?** Judges each lease against the car's list price: payments, deposit and fees, averaged per month. Up to 1% of the price is great, 1.25% good, 1.5% fair, above that poor (rules of thumb, in `DEALS`). Also compares the lease with what an average car loses in value over the same time.
-- **Side by side:** a bar per car showing where the money goes, and a table with the total, monthly and yearly averages, cost per mile and share of value. Leases of different lengths are compared on averages.
-- **Reviews:** when you save a car with a make and model, the app looks up What Car?, Auto Express and Parkers and shows each site's rating, a short AI summary and a link to the full review. See below to turn it on. Without it, you get search links to the same sites.
-- **Your driving and prices** (yearly mileage, petrol, diesel, electricity) apply to every car. The defaults are only starting points. Miles or km, with a choice of currency.
+- **Compare:** the cheapest lease against the cheapest used car, then every car ranked by **best value** (lowest yearly cost as a share of what the car is worth) or **lowest cost** (lowest average per month), and a full table. Tick 2 or 3 cars to compare just those.
+- **Leases:** any number of quotes per car, each with its own leasing company, length, monthly payment, deposit (including "9 + 35" deals and refundable deposits), fees, mileage allowance and excess charge. The cheapest per month is used unless you choose another. Each is judged against the list price: payments, deposit and fees, averaged per month, up to 1% is great, 1.25% good, 1.5% fair (rules of thumb, in `DEALS`).
+- **Used cars:** year, mileage and price, with the price when new and the typical price now to show depreciation so far and whether it's a good price (`PRICES`). Estimates what it would sell for after 2, 3 or 4 years; the cost is what it loses in that time, plus fees, loan interest and running costs.
+- **Features:** set the car you have now, and see what each car would add or lose (heated seats, heated steering wheel and so on), the difference in size and boot space, and notes on comfort.
+- **Look up:** in the form, fills in blank prices, size and features for a make, model, version and year from What Car?, Auto Express and Parkers. Saving a car also gets those sites' ratings and a short AI summary of each review. See below to turn both on. Without them, type the figures in and use the search links.
+- **Settings** (yearly mileage, fuel prices, how much less you'd sell for than a dealer charges) apply to every car. The defaults are only starting points. Miles or km, with a choice of currency.
 - **Warns when it isn't like for like**, e.g. insurance filled in for one car but blank for another.
 
-It opens with made-up examples; **Start with my own cars** clears them. No accounts: cars and figures stay in the browser. The only thing sent anywhere is a car's make and model, to look up reviews. The sums are in [`lease-compare/js/logic.js`](lease-compare/js/logic.js).
+**Future values are averages, not valuations.** They follow webuyanycar's average depreciation for years 1 to 5 and about 80% lost by year 10 (Motorpoint, Motorway), with a straight line between and an assumed tenth of the value a year after that (`LOST`, `valueLeft`). Mileage isn't allowed for. The 10% selling gap is a starting guess.
 
-**Turn on reviews:** they use the Trip Planner's AI server (the `trip-ai` Cloudflare Worker), with its `ANTHROPIC_API_KEY` secret and `USAGE` KV binding. In the Cloudflare dashboard open **Workers & Pages → trip-ai → Edit code**, replace everything with the latest [`workers/trip-ai/worker.js`](workers/trip-ai/worker.js), then **Deploy**. Each new car is a paid look-up (up to 4 web searches plus tokens). Answers are kept for 30 days and shared by everyone using the app. As this app has no sign-in, the server allows only 20 new look-ups a day in total; change that with a **Text** variable `REVIEW_DAILY_LIMIT` (`0` turns look-ups off). The server's address is in [`lease-compare/js/config.js`](lease-compare/js/config.js).
+It opens with made-up examples; **Start with my own cars** clears them. No accounts: cars and figures stay in the browser. The only things sent anywhere are a car's make, model, version and year, for look-ups. The sums are in [`lease-compare/js/logic.js`](lease-compare/js/logic.js).
+
+**Turn on reviews and look-ups:** they use the Trip Planner's AI server (the `trip-ai` Cloudflare Worker), with its `ANTHROPIC_API_KEY` secret and `USAGE` KV binding. In the Cloudflare dashboard open **Workers & Pages → trip-ai → Edit code**, replace everything with the latest [`workers/trip-ai/worker.js`](workers/trip-ai/worker.js), then **Deploy**. Each new car is a paid look-up (up to 4 web searches for reviews, 5 for details, plus tokens). Answers are kept for 30 days and shared by everyone using the app. As this app has no sign-in, the server allows only 20 new look-ups a day in total, reviews and details together; change that with a **Text** variable `REVIEW_DAILY_LIMIT` (`0` turns look-ups off). The server's address is in [`lease-compare/js/config.js`](lease-compare/js/config.js).
 
 URL once GitHub Pages is on: `https://<user>.github.io/<repo>/lease-compare/`
 
