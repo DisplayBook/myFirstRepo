@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 // A car with one quote, both from the same flat list of fields; `full` keeps the quotes, `car` is the flat offer.
@@ -157,4 +157,73 @@ test('typical loss in value', () => {
   near(typicalLoss(10000, 18), 2500);
   near(typicalLoss(10000, 60), 6000);
   assert.equal(typicalLoss(10000, 72), null);
+});
+
+const YEAR = new Date().getFullYear();
+const used = (o = {}) => ({ ...parseCar({ kind: 'used', make: 'Kia', model: 'Sportage', year: YEAR - 3, price: 20000, ...o }).car, id: 'u' });
+
+test('average depreciation: published figures, then slower', () => {
+  [[0, 1], [1, 0.81], [3, 0.58], [5, 0.4], [10, 0.2], [2.5, 0.635], [11, 0.18]].forEach(([age, left]) => near(valueLeft(age), left, 1e-9));
+  for (let a = 0; a < 25; a += 0.5) assert.ok(valueLeft(a + 0.5) < valueLeft(a) && valueLeft(a) > 0);
+  near(ageOf({ year: 2023 }, new Date(2026, 6, 1)), 3, 1e-9);
+  assert.equal(ageOf({ year: 2026 }, new Date(2026, 0, 1)), 0);
+});
+
+test('buying used: loss in value, sale price and running costs', () => {
+  const s = { ...S, sellGap: 10 };
+  const c = used({ market: 21000, insurance: 600, repairs: 200, buyFees: 150, interest: 900 });
+  const left = valueLeft(ageOf(c) + 2) / valueLeft(ageOf(c));
+  near(saleValue(c, 2, s), 21000 * left * 0.9, 0.01);
+  const two = offersOf(c).map((o) => costCar(o, s))[0];
+  near(two.parts.rent, 20000 - two.sale, 0.01);
+  assert.equal(two.parts.upfront, 1050);
+  assert.equal(two.parts.keep, 1600);
+  near(two.total, two.parts.rent + 1050 + 1600, 0.01);
+  near(two.share, two.total / 2 / 21000, 1e-9);
+  assert.deepEqual(offersOf(c).map((o) => o.term), [24, 36, 48]);
+  assert.equal(chosenOffer(c, s).car.term, 36, '3 years unless picked');
+  assert.equal(chosenOffer({ ...c, pick: 'y4' }, s).car.term, 48);
+  assert.ok(saleValue(c, 4, s) < saleValue(c, 3, s) && saleValue(c, 3, s) < saleValue(c, 2, s));
+  near(saleValue(used(), 2, { ...s, sellGap: 0 }), 20000 * left, 0.01);
+});
+
+test('used price against new and typical', () => {
+  assert.equal(priceCheck(used()).label, null);
+  assert.equal(priceCheck(used({ market: 21100 })).label, 'Good price');
+  assert.equal(priceCheck(used({ market: 20000 })).label, 'Fair price');
+  assert.equal(priceCheck(used({ market: 19000 })).label, 'High price');
+  near(priceCheck(used({ market: 21000, newPrice: 30000 })).lost, 0.3, 1e-9);
+});
+
+test('used car form, saving and units', () => {
+  assert.deepEqual(Object.keys(parseCar({ kind: 'used' }).errors), ['year', 'price']);
+  assert.deepEqual(Object.keys(parseCar({ kind: 'used', year: YEAR + 1, price: 1, length: 4 }).errors), ['year', 'length']);
+  assert.equal(parseCar({ kind: 'current' }).ok, true);
+  const c = used({ miles: 30000, efficiency: 40, boot: 500, heatedSeats: 'yes', camera: 'maybe' });
+  assert.deepEqual([c.name, c.specs, c.features], [`${YEAR - 3} Kia Sportage`, { boot: 500 }, { heatedSeats: 'yes' }]);
+  assert.deepEqual(upgradeCars([c]), [c]);
+  assert.notEqual(reviewKey(c), reviewKey(used({ year: YEAR - 6 })));
+  const km = convertUnits([c], S, 'km');
+  assert.equal(km.cars[0].miles, 48280);
+  assert.equal(convertUnits(km.cars, km.settings, 'mi').cars[0].miles, 30000);
+  assert.deepEqual(gaps([c, full({ insurance: 5 })], S).map((g) => g.missing), [['insurance'], ['fuel economy']]);
+});
+
+test('features against the car you have now', () => {
+  const now = { specs: { length: 4200, boot: 400 }, features: { heatedSeats: 'no', camera: 'yes', leather: 'yes', keyless: 'no' } };
+  const next = { specs: { length: 4350, boot: 380, width: 1800 }, features: { heatedSeats: 'yes', camera: 'no', leather: 'some', phone: 'yes' } };
+  assert.deepEqual(compareFeatures(now, next), {
+    gains: [{ label: 'Heated front seats', some: false }],
+    losses: [{ label: 'Leather or similar seats', some: true }, { label: 'Reversing camera', some: false }],
+    sizes: [{ key: 'length', diff: 150 }, { key: 'boot', diff: -20 }],
+  });
+  assert.deepEqual(compareFeatures({}, next), { gains: [], losses: [], sizes: [] });
+});
+
+test('looked-up details are checked', () => {
+  assert.equal(readDetails(null), null);
+  assert.equal(readDetails({ newPrice: 0, usedLow: 5, specs: { length: 0 }, features: { x: 'yes' } }), null);
+  const d = readDetails({ newPrice: 30000, usedLow: 17000, usedHigh: 19500, specs: { length: 4515, boot: 99999 }, features: { camera: 'some', phone: '<b>' }, sources: ['https://www.parkers.co.uk/x', 'https://evil.example/parkers.co.uk', 'javascript:1'] });
+  assert.deepEqual([d.newPrice, d.market, d.specs, d.features, d.sources], [30000, 18300, { length: 4515 }, { camera: 'some' }, ['https://www.parkers.co.uk/x']]);
+  assert.equal(readDetails({ newPrice: 1000, usedLow: 9000, usedHigh: 200 }).market, null);
 });
