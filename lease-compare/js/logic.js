@@ -243,13 +243,19 @@ export function missingDetails(car) {
   ].filter((job) => job && !done.includes(job));
 }
 
+/** Moving from a car with `a` to one with `b` (each 'yes', 'some', 'no' or unknown): 'gain', 'maybe-gain', 'lose', 'maybe-lose' or ''. */
+export function featureChange(a, b) {
+  if (a === 'no') return { yes: 'gain', some: 'maybe-gain' }[b] || '';
+  if (a === 'yes') return { no: 'lose', some: 'maybe-lose' }[b] || '';
+  return '';
+}
+
 /** What you'd gain, lose and notice in size, moving from one car to another. Only counts what's known for both. */
 export function compareFeatures(from, to) {
   const gains = [], losses = [], sizes = [];
   for (const [k, label] of Object.entries(FEATURES)) {
-    const a = from.features?.[k], b = to.features?.[k];
-    if (a === 'no' && (b === 'yes' || b === 'some')) gains.push({ label, some: b === 'some' });
-    if (a === 'yes' && (b === 'no' || b === 'some')) losses.push({ label, some: b === 'some' });
+    const change = featureChange(from.features?.[k], to.features?.[k]);
+    if (change) (change.endsWith('gain') ? gains : losses).push({ label, some: change.startsWith('maybe') });
   }
   for (const k of ['length', 'width', 'height', 'boot']) {
     const a = from.specs?.[k], b = to.specs?.[k];

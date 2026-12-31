@@ -73,7 +73,14 @@ dd { margin: 0; font-weight: 600; }
 .moves article { border-top: 3px solid var(--ink); padding-top: 14px; }
 .moves h4 { margin-top: 14px; }
 .moves ul { margin: 4px 0 0; padding-left: 20px; }
-.new { background: var(--accent); color: #10223a; font-weight: 600; padding: 1px 8px; border-radius: 6px; }
+.change { position: relative; display: inline-block; padding: 0 8px; border: 2px solid; border-radius: 6px; font-weight: 600; }
+.gain, .lose { color: #fff; }
+.gain { background: #0b7a5c; border-color: #0b7a5c; }
+.lose { background: #c0322a; border-color: #c0322a; }
+.maybe-gain { border-color: light-dark(#0b7a5c, #35b792); }
+.maybe-lose { border-color: light-dark(#c0322a, #f0776f); }
+.change-key { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .lookup { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 16px; }
 .lookup button { flex: none; }
 .lookup p { flex: 1 1 240px; }
