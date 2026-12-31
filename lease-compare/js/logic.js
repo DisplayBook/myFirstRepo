@@ -225,6 +225,24 @@ export function readDetails(data) {
   return out.newPrice || out.market || out.comfort || Object.keys({ ...out.specs, ...out.features }).length ? out : null;
 }
 
+/** Which car a look-up is for. '' when there isn't enough to look up. */
+export const detailsKey = (car) => (car.make && car.model && !car.example ? [car.make, car.model, car.trim || '', car.year || ''].join('|').toLowerCase() : '');
+
+/** Add looked-up size, features and comfort to a car, never replacing what's there. */
+export const addDetails = (car, found) => ({
+  ...car, specs: { ...found.specs, ...car.specs }, features: { ...found.features, ...car.features }, comfort: car.comfort || found.comfort || '',
+});
+
+/** Look-ups a car could still use: ones not yet done for this make, model, version and year that have blanks to fill. */
+export function missingDetails(car) {
+  const key = detailsKey(car);
+  const done = car.looked?.key === key ? car.looked.done : [];
+  const blank = (all, have) => Object.keys(all).some((k) => have?.[k] == null);
+  return !key ? [] : [
+    blank(SPECS, car.specs) && 'car-details', blank(FEATURES, car.features) && 'car-features',
+  ].filter((job) => job && !done.includes(job));
+}
+
 /** What you'd gain, lose and notice in size, moving from one car to another. Only counts what's known for both. */
 export function compareFeatures(from, to) {
   const gains = [], losses = [], sizes = [];

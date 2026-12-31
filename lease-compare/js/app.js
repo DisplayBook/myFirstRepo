@@ -2,7 +2,7 @@
 import {
   PARTS, FUELS, CAR_NUMBERS, USED_NUMBERS, QUOTE_NUMBERS, SPECS, FEATURES, HAS, DEFAULT_SETTINGS, EXAMPLES, EXAMPLE_CURRENT, MAKES, MAX_COMPARE,
   parseCar, offersOf, rankCars, costOffers, chosenOffer, comparedCars, dealFor, gaps, convertUnits,
-  isUsed, worthNow, priceCheck, compareFeatures, readDetails,
+  isUsed, worthNow, priceCheck, compareFeatures, readDetails, detailsKey, addDetails, missingDetails,
   upgradeCars, carLabel, reviewKey, reviewLinks, readReviews,
 } from './logic.js';
 import { reviewServer } from './config.js';
@@ -15,11 +15,14 @@ const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).sli
 
 let state = { cars: EXAMPLES, current: EXAMPLE_CURRENT, settings: { ...DEFAULT_SETTINGS }, rank: 'value', compare: [], reviews: {} };
 const looking = new Map(); // review key -> 'busy' or an error message
+const lookups = new Map(); // car id (or 'current') -> 'busy', or why its size and features couldn't be found
 const openReviews = new Set(); // ids of cars whose reviews are unfolded
 const openCars = new Set(); // ids of cars unfolded in the Cars view
 let view = 'compare';
 let editing = null; // id of the car in the form ('current' for the car you have now), or null when adding
 let formKind = 'lease'; // what the form is for: 'lease', 'used' or 'current'
+let formLooked = null; // look-ups done in the form, as in car.looked
+let formStart = null; // the car as it was when the form opened
 let formCount = 0; // goes up each time the form opens, so a slow look-up can't fill in a different car
 let undo = null;
 let toastTimer;
@@ -310,14 +313,18 @@ function renderFeatures() {
   const now = state.current;
   const cars = rank(compared()).map((o) => state.cars.find((c) => c.id === o.car.id)).sort((a, b) => knows(b) - knows(a));
   $('now').innerHTML = now
-    ? `<p><b>${esc(now.name || 'Your car')}</b>${now.trim ? ` ${esc(now.trim)}` : ''}${now.comfort ? `<br>${esc(now.comfort)}` : ''}</p><div class="acts"><button type="button" id="edit-current" data-act="current">Edit</button><button type="button" data-act="remove-current">Remove</button></div>`
+    ? `<p><b>${esc(now.name || 'Your car')}</b>${now.trim ? ` ${esc(now.trim)}` : ''}${now.comfort ? `<br>${esc(now.comfort)}` : ''}</p>${lookups.has('current') ? `<p class="small" role="status">${lookups.get('current') === 'busy' ? 'Looking up its size and features. This can take a minute or two.' : esc(lookups.get('current'))}</p>` : ''}<div class="acts"><button type="button" id="edit-current" data-act="current">Edit</button><button type="button" data-act="remove-current">Remove</button></div>`
     : '<p>Set the car you have now, and you’ll see what each of these cars adds, what you’d lose, and how the size compares.</p><button type="button" class="main" id="edit-current" data-act="current">Set our car now</button>';
 
   $('moves').innerHTML = cars.map((c) => {
     const name = esc(label(c));
     const edit = `<button type="button" class="link" data-act="edit" data-id="${esc(c.id)}" aria-label="Edit ${name}">`;
     const lines = [];
-    if (!knows(c)) lines.push(`<p>Its size and features aren’t filled in yet. ${edit}Add them</button></p>`);
+    const status = lookups.get(c.id);
+    const get = canLookUp && status !== 'busy' && missingDetails(c).length ? `<button type="button" class="link" data-act="look" data-id="${esc(c.id)}" aria-label="Look up size and features for ${name}">Look them up</button> or ` : '';
+    if (status === 'busy') lines.push('<p class="muted" role="status">Looking up its size and features. This can take a minute or two.</p>');
+    else if (status) lines.push(`<p>${esc(status)}</p>`);
+    if (!knows(c)) { if (status !== 'busy') lines.push(`<p>Its size and features aren’t filled in yet. ${get}${edit}${get ? 'type them in' : 'Add them'}</button></p>`); }
     else if (now && knows(now)) {
       const { gains, losses, sizes } = compareFeatures(now, c);
       const names = (a) => a.map((x) => `<li>${esc(x.label)}${x.some ? ' <span class="muted">(some versions only)</span>' : ''}</li>`).join('');
@@ -328,6 +335,7 @@ function renderFeatures() {
       if (say.length) lines.push(`<h4>Size</h4><p>${esc(list(say))}</p>`);
     }
     if (c.comfort) lines.push(`<h4>Comfort</h4><p>${esc(c.comfort)}</p>`);
+    if (get && knows(c)) lines.push(`<p>Some are still blank. ${get}${edit}type them in</button></p>`);
     return `<article><div class="title"><h3>${name}</h3>${kindTag(c)}</div>${lines.join('')}</article>`;
   }).join('');
 
@@ -391,6 +399,51 @@ async function getReviews(car) {
     else looking.set(key, res.status === 429 ? 'Today’s limit for new reviews has been reached.' : 'Reviews couldn’t be loaded.');
   } catch { looking.set(key, 'Reviews couldn’t be loaded.'); }
   render();
+}
+
+/** Ask the server for one kind of details. Returns { found } or { why } it couldn't. */
+async function askServer(path, what, { make, model, trim, year }) {
+  try {
+    const res = await fetch(`${reviewServer}/v1/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make, model, trim: trim || '', year: year || '' }), signal: AbortSignal.timeout(240000),
+    });
+    if (res.ok) { const found = readDetails(await res.json()); return found ? { found } : { why: `${what}: nothing was found for this car.`, empty: true }; }
+    if (res.status === 429) return { why: `${what}: today’s limit for new look-ups has been reached.` };
+  } catch { /* offline, or the server isn't set up: say so below */ }
+  return { why: `${what} couldn’t be looked up just now. You can type the figures in instead.` };
+}
+
+const JOBS = { 'car-prices': 'Prices', 'car-details': 'Size', 'car-features': 'Features' };
+const carById = (id) => (id === 'current' ? state.current : state.cars.find((c) => c.id === id));
+const looked = (before, key, job) => ({ key, done: [...(before?.key === key ? before.done : []), job] });
+
+// One car at a time, as the server counts each kind of look-up and can't count several in the same second.
+let queue = Promise.resolve();
+
+/** Fill in a saved car's blank size and features. */
+function getDetails(id) {
+  const car = carById(id);
+  if (!car || !canLookUp || lookups.get(id) === 'busy' || !missingDetails(car).length) return;
+  const key = detailsKey(car);
+  lookups.set(id, 'busy');
+  render();
+  queue = queue.then(async () => {
+    const problems = [];
+    await Promise.all(missingDetails(car).map(async (job) => {
+      const { found, why, empty } = await askServer(job, JOBS[job], car);
+      const now = carById(id); // it may have been edited or removed while we waited
+      if (!now || detailsKey(now) !== key) return;
+      if (why) problems.push(why);
+      if (!found && !empty) return;
+      const next = { ...(found ? addDetails(now, found) : now), looked: looked(now.looked, key, job) };
+      if (id === 'current') state.current = next; else state.cars = state.cars.map((c) => (c === now ? next : c));
+      save();
+    }));
+    if (problems.length) lookups.set(id, problems.join(' ')); else lookups.delete(id);
+    render();
+    const now = carById(id);
+    if (now && detailsKey(now) !== key) { lookups.delete(id); getDetails(id); } // changed to a different car meanwhile
+  });
 }
 
 $('main').addEventListener('toggle', (e) => {
@@ -572,6 +625,8 @@ function showErrors({ errors, quoteErrors }) {
 function openForm(car, draft, kind = (draft || car)?.kind || 'lease') {
   formKind = kind;
   formCount++;
+  formStart = car || null;
+  formLooked = car?.looked || null;
   editing = car ? (kind === 'current' ? 'current' : car.id) : null;
   buildForm();
   const from = draft || { ...car, ...car?.specs, ...car?.features };
@@ -590,7 +645,8 @@ async function lookUp() {
   const { make, model, trim, year } = readForm();
   if (!make.trim() || !model.trim() || (formKind === 'used' && !year)) { says.textContent = `Enter the make${formKind === 'used' ? ', model and year' : ' and model'} first.`; return; }
   const mine = formCount;
-  const jobs = [...(formKind === 'current' ? [] : [['car-prices', 'Prices']]), ['car-details', 'Size'], ['car-features', 'Features']];
+  const jobs = Object.entries(JOBS).filter(([path]) => path !== 'car-prices' || formKind !== 'current');
+  const key = detailsKey(parseCar(readForm()).car);
   const results = [], problems = [];
   let waiting = jobs.length, filled = 0;
   button.disabled = true;
@@ -609,16 +665,10 @@ async function lookUp() {
   };
   report();
   await Promise.all(jobs.map(async ([path, what]) => {
-    let found = null, why = `${what} couldn’t be looked up just now. You can type the figures in instead.`;
-    try {
-      const res = await fetch(`${reviewServer}/v1/${path}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make, model, trim, year: year || '' }), signal: AbortSignal.timeout(240000),
-      });
-      if (res.ok) { found = readDetails(await res.json()); if (!found) why = `${what}: nothing was found for this car.`; }
-      else if (res.status === 429) why = `${what}: today’s limit for new look-ups has been reached.`;
-    } catch { /* offline, or the server isn't set up: say so below */ }
+    const { found, why, empty } = await askServer(path, what, { make, model, trim, year });
     if (mine !== formCount || !$('car-dialog').open) return;
     waiting--;
+    if (found || empty) formLooked = looked(formLooked, key, path);
     if (found) {
       results.push(found);
       for (const [k, v] of Object.entries({ newPrice: found.newPrice, market: found.market, value: found.newPrice, comfort: found.comfort, ...found.specs, ...found.features })) {
@@ -661,12 +711,21 @@ $('car-form').addEventListener('submit', (e) => {
   const parsed = parseCar(readForm());
   const first = showErrors(parsed);
   if (first) { first.focus(); return; }
-  const { car } = parsed;
+  let { car } = parsed;
+  const stored = editing && carById(editing);
+  if (formLooked) car.looked = formLooked;
+  // Keep anything a look-up added to the saved car while this form was open.
+  if (stored && formStart && stored !== formStart && detailsKey(stored) === detailsKey(car)) {
+    const added = (k) => Object.fromEntries(Object.entries(stored[k] || {}).filter(([f]) => formStart[k]?.[f] == null));
+    car = addDetails(car, { specs: added('specs'), features: added('features'), comfort: formStart.comfort ? '' : stored.comfort });
+    if (stored.looked) car.looked = { key: stored.looked.key, done: [...new Set([...stored.looked.done, ...(formLooked?.key === stored.looked.key ? formLooked.done : [])])] };
+  }
   if (formKind === 'current') {
     state.current = car;
     $('car-dialog').close();
     save();
     render();
+    getDetails('current');
     return;
   }
   const at = state.cars.findIndex((c) => c.id === editing);
@@ -681,6 +740,7 @@ $('car-form').addEventListener('submit', (e) => {
   save();
   render();
   getReviews(car);
+  getDetails(car.id);
 });
 $('car-cancel').addEventListener('click', () => $('car-dialog').close());
 
@@ -765,6 +825,7 @@ $('main').addEventListener('click', (e) => {
   if (b.dataset.act === 'quote') { openForm(car); anotherQuote(); return; }
   if (b.dataset.act === 'edit') { openForm(car); return; }
   if (b.dataset.act === 'reviews') { getReviews(car); return; }
+  if (act === 'look') { getDetails(car.id); return; }
   const before = state.cars;
   if (b.dataset.act === 'copy') {
     const { example, ...rest } = car;
