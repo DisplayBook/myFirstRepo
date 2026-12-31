@@ -223,7 +223,7 @@ test('features against the car you have now', () => {
 test('looked-up details are checked', () => {
   assert.equal(readDetails(null), null);
   assert.equal(readDetails({ newPrice: 0, usedLow: 5, specs: { length: 0 }, features: { x: 'yes' } }), null);
-  const d = readDetails({ newPrice: 30000, usedLow: 17000, usedHigh: 19500, specs: { length: 4515, boot: 99999 }, features: { camera: 'some', phone: '<b>' }, sources: ['https://www.parkers.co.uk/x', 'https://evil.example/parkers.co.uk', 'javascript:1'] });
+  const d = readDetails({ newPrice: 30000, usedLow: 17000, usedHigh: 19500, specs: { length: 4515, boot: 99999 }, features: { camera: 'some', phone: '<b>' }, sources: ['https://www.parkers.co.uk/x', 'http://a.example/', 'javascript:1'] });
   assert.deepEqual([d.newPrice, d.market, d.specs, d.features, d.sources], [30000, 18300, { length: 4515 }, { camera: 'some' }, ['https://www.parkers.co.uk/x']]);
   assert.equal(readDetails({ newPrice: 1000, usedLow: 9000, usedHigh: 200 }).market, null);
 });

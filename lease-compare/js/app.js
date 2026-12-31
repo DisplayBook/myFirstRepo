@@ -461,7 +461,7 @@ function buildForm() {
       ${lease ? field('f', 'value', { label: m('Car value'), hint: 'The list price, with options' }) : field('f', 'year')}
       ${used ? `${field('f', 'miles', { label: `Mileage now (${units()})` })}${field('f', 'price', { label: m('Price you’d pay') })}` : ''}
     </div>
-    ${canLookUp ? `<div class="lookup"><button type="button" id="look-up">Look up ${used ? 'prices, ' : ''}size and features</button><p id="look-up-says" class="small" role="status">Fills in the blanks from What Car?, Auto Express and Parkers.</p></div>` : ''}</fieldset>
+    ${canLookUp ? `<div class="lookup"><button type="button" id="look-up">Look up ${used ? 'prices, ' : ''}size and features</button><p id="look-up-says" class="small" role="status">Searches the web and fills in the blanks. Adding the version finds more.</p></div>` : ''}</fieldset>
     ${used ? `<fieldset><legend>Depreciation</legend><p class="hint">Optional, but it makes the future value more accurate.</p><div class="grid">
       ${field('f', 'newPrice', { label: m('Price when new') })}
       ${field('f', 'market', { label: m('Typical price now'), hint: 'What similar cars of this age and mileage sell for' })}
@@ -590,28 +590,47 @@ async function lookUp() {
   const { make, model, trim, year } = readForm();
   if (!make.trim() || !model.trim() || (formKind === 'used' && !year)) { says.textContent = `Enter the make${formKind === 'used' ? ', model and year' : ' and model'} first.`; return; }
   const mine = formCount;
+  const jobs = [...(formKind === 'current' ? [] : [['car-prices', 'Prices']]), ['car-details', 'Size'], ['car-features', 'Features']];
+  const results = [], problems = [];
+  let waiting = jobs.length, filled = 0;
   button.disabled = true;
-  says.textContent = 'Looking. This can take up to a minute, and you can carry on typing.';
-  let found = null, why = 'Nothing could be looked up just now. You can type the figures in instead.';
-  try {
-    const res = await fetch(`${reviewServer}/v1/car-details`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make, model, trim, year: year || '' }), signal: AbortSignal.timeout(120000),
-    });
-    if (res.ok) { found = readDetails(await res.json()); if (!found) why = 'Nothing was found for this car. You can type the figures in instead.'; }
-    else if (res.status === 429) why = 'Today’s limit for new look-ups has been reached.';
-  } catch { /* offline, or the server isn't set up: say so below */ }
-  if (mine !== formCount || !$('car-dialog').open) return;
-  button.disabled = false;
-  if (!found) { says.textContent = why; return; }
-  let filled = 0;
-  for (const [k, v] of Object.entries({ newPrice: found.newPrice, market: found.market, value: found.newPrice, comfort: found.comfort, ...found.specs, ...found.features })) {
-    const el = $(`f-${k}`);
-    if (el && v && !el.value) { el.value = v; filled++; }
-  }
-  if (Object.keys({ ...found.specs, ...found.features }).length) $('about').open = true;
-  const links = found.sources.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(reviewLinks({ make, model }).find((l) => new URL(u).hostname.endsWith({ 'What Car?': 'whatcar.com', 'Auto Express': 'autoexpress.co.uk', Parkers: 'parkers.co.uk' }[l.site]))?.site || 'source')}</a>`);
-  says.innerHTML = `${filled ? `Filled in ${plural(filled, 'blank')}.` : 'Nothing new to fill in.'}${found.low && formKind === 'used' ? ` Typical price ${money(found.low)} to ${money(found.high)}.` : ''} Found by AI, so check the figures${links.length ? `: ${links.join(', ')}` : ''}.`;
-  preview();
+  const report = () => {
+    const low = results.find((f) => f.low);
+    const left = [...Object.keys(SPECS), ...Object.keys(FEATURES)].filter((k) => !$(`f-${k}`).value).length;
+    const links = new Map(results.flatMap((f) => f.sources).map((u) => [new URL(u).hostname.replace(/^www\./, ''), u]));
+    says.innerHTML = [
+      filled ? `Filled in ${plural(filled, 'blank')}.` : results.length && !waiting ? 'Nothing new to fill in.' : '',
+      waiting ? 'Still looking. This can take a minute or two, and you can carry on typing.' : '',
+      low && formKind === 'used' ? `Typical price ${money(low.low)} to ${money(low.high)}.` : '',
+      ...problems,
+      !waiting && results.some((f) => Object.keys(f.features).length) && left ? `${left} size and feature ${left === 1 ? 'box is' : 'boxes are'} still blank because the pages didn’t say.` : '',
+      results.length ? `Found by AI, so check the figures${links.size ? `: ${[...links].map(([host, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host)}</a>`).join(', ')}` : ''}.` : '',
+    ].filter(Boolean).join(' ');
+  };
+  report();
+  await Promise.all(jobs.map(async ([path, what]) => {
+    let found = null, why = `${what} couldn’t be looked up just now. You can type the figures in instead.`;
+    try {
+      const res = await fetch(`${reviewServer}/v1/${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make, model, trim, year: year || '' }), signal: AbortSignal.timeout(240000),
+      });
+      if (res.ok) { found = readDetails(await res.json()); if (!found) why = `${what}: nothing was found for this car.`; }
+      else if (res.status === 429) why = `${what}: today’s limit for new look-ups has been reached.`;
+    } catch { /* offline, or the server isn't set up: say so below */ }
+    if (mine !== formCount || !$('car-dialog').open) return;
+    waiting--;
+    if (found) {
+      results.push(found);
+      for (const [k, v] of Object.entries({ newPrice: found.newPrice, market: found.market, value: found.newPrice, comfort: found.comfort, ...found.specs, ...found.features })) {
+        const el = $(`f-${k}`);
+        if (el && v && !el.value) { el.value = v; filled++; }
+      }
+      if (Object.keys({ ...found.specs, ...found.features }).length) $('about').open = true;
+      preview();
+    } else problems.push(why);
+    report();
+  }));
+  if (mine === formCount) button.disabled = false;
 }
 
 function anotherQuote() {

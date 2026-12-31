@@ -220,7 +220,7 @@ export function readDetails(data) {
   for (const [k, f] of Object.entries(SPECS)) { const v = within(data.specs?.[k], f); if (v) out.specs[k] = v; }
   for (const k of Object.keys(FEATURES)) if (HAS[data.features?.[k]]) out.features[k] = data.features[k];
   out.sources = (Array.isArray(data.sources) ? data.sources : []).filter((u) => {
-    try { const x = new URL(u); return x.protocol === 'https:' && REVIEW_SITES.some((s) => x.hostname === s.host || x.hostname.endsWith(`.${s.host}`)); } catch { return false; }
+    try { return new URL(u).protocol === 'https:'; } catch { return false; }
   });
   return out.newPrice || out.market || out.comfort || Object.keys({ ...out.specs, ...out.features }).length ? out : null;
 }
