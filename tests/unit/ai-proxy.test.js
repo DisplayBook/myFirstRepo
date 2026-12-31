@@ -225,20 +225,23 @@ test('car reviews: refuses other addresses, odd input and look-ups over the dail
   assert.equal(f.calls.length, 0);
   assert.equal((await handle(reviewReq({ make: 'Kia', model: 'EV4' }), e)).status, 200);
   assert.equal((await handle(reviewReq({ make: 'Kia', model: 'EV6' }), e)).status, 429);
+  assert.notEqual((await handle(reviewReq({ make: 'Kia', model: 'EV6' }, ORIGIN, 'car-prices'), e)).status, 429, 'each kind has its own limit');
   assert.equal((await makeHandler({ fetch: fakeFetch({ upstream: () => new Response('no', { status: 529 }) }) })(reviewReq({ make: 'Kia', model: 'EV4' }), env({ USAGE: new FakeKV() }))).status, 502);
 });
 
-test('car details: figures and equipment are tidied, and the year and version are part of the question', async () => {
+const OPENED = 'https://www.kia.example/sportage/specs';
+const opened = { type: 'web_fetch_tool_result', content: { type: 'web_fetch_result', url: OPENED, content: {} } };
+
+test('car details: figures are tidied, and the year and version are part of the question', async () => {
   const input = {
-    new_price: 30000, used_low: 17000, used_high: 19500, specs: { length: 4515, boot: 0, seats: 5 }, comfort: ' Quiet. ',
-    standard: ['heatedSeats', 'camera', 'nonsense'], some_versions: ['camera'], not_available: ['glassRoof'], sources: [PARKERS, 'https://www.whatcar.com/made-up'],
+    specs: { length: 4515, boot: 0, seats: 5 }, comfort: ' Quiet. ', sources: [PARKERS, OPENED, 'https://www.whatcar.com/made-up'],
   };
-  const f = fakeFetch({ upstream: () => Response.json({ stop_reason: 'tool_use', content: [searched, { type: 'tool_use', name: 'report_car_details', input }] }) });
+  const f = fakeFetch({ upstream: () => Response.json({ stop_reason: 'tool_use', content: [searched, opened, { type: 'tool_use', name: 'report_car_details', input }] }) });
   const handle = makeHandler({ fetch: f });
   const e = env({ USAGE: new FakeKV() });
   const ask = (body) => handle(reviewReq({ make: 'Kia', model: 'Sportage', ...body }, ORIGIN, 'car-details'), e);
   const { checked, ...data } = await (await ask({ year: 2023, trim: 'GT-Line' })).json();
-  assert.deepEqual(data, { newPrice: 30000, usedLow: 17000, usedHigh: 19500, specs: { length: 4515, seats: 5 }, features: { glassRoof: 'no', heatedSeats: 'yes', camera: 'some' }, comfort: 'Quiet.', sources: [PARKERS] });
+  assert.deepEqual(data, { specs: { length: 4515, seats: 5 }, comfort: 'Quiet.', sources: [PARKERS, OPENED] });
   assert.match(JSON.parse(f.calls[0].init.body).messages[0].content, /Version: GT-Line\nFirst registered: 2023/);
   await ask({ year: '2023', trim: 'gt-line' });
   assert.equal(f.calls.length, 1, 'kept');
@@ -247,11 +250,30 @@ test('car details: figures and equipment are tidied, and the year and version ar
   for (const bad of [{ year: 1890 }, { year: '20x3' }, { year: 2999 }, { trim: '<b>' }]) assert.equal((await ask(bad)).status, 400);
 });
 
-test('car details: the names match the ones Lease Compare uses', async () => {
+test('car features: equipment is sorted into yes, some and no', async () => {
+  const input = { standard: ['heatedSeats', 'camera', 'nonsense', 'toString'], some_versions: ['camera'], not_available: ['glassRoof'], sources: [OPENED] };
+  const f = fakeFetch({ upstream: () => Response.json({ stop_reason: 'tool_use', content: [opened, { type: 'tool_use', name: 'report_car_features', input }] }) });
+  const { checked, ...data } = await (await makeHandler({ fetch: f })(reviewReq({ make: 'Kia', model: 'Sportage' }, ORIGIN, 'car-features'), env({ USAGE: new FakeKV() }))).json();
+  assert.deepEqual(data, { features: { glassRoof: 'no', heatedSeats: 'yes', camera: 'some' }, sources: [OPENED] });
+});
+
+test('car look-ups: the names match the ones Lease Compare uses', async () => {
   const { SPECS, FEATURES } = await import('../../lease-compare/js/logic.js');
   const f = fakeFetch({ upstream: () => Response.json({ stop_reason: 'refusal', content: [] }) });
-  await makeHandler({ fetch: f })(reviewReq({ make: 'Kia', model: 'Sportage' }, ORIGIN, 'car-details'), env({ USAGE: new FakeKV() }));
-  const { properties } = JSON.parse(f.calls[0].init.body).tools[1].input_schema;
-  assert.deepEqual(Object.keys(properties.specs.properties), Object.keys(SPECS));
-  assert.deepEqual(properties.standard.items.enum, Object.keys(FEATURES));
+  for (const path of ['car-details', 'car-features']) await makeHandler({ fetch: f })(reviewReq({ make: 'Kia', model: 'Sportage' }, ORIGIN, path), env({ USAGE: new FakeKV() }));
+  const [size, equipment] = f.calls.map((c) => JSON.parse(c.init.body).tools.at(-1).input_schema.properties);
+  assert.deepEqual(Object.keys(size.specs.properties), Object.keys(SPECS));
+  assert.deepEqual(equipment.standard.items.enum, Object.keys(FEATURES));
+});
+
+test('car prices: searches everywhere and opens pages, or only searches if opening pages is refused', async () => {
+  const input = { new_price: 30000, used_low: 17000, used_high: -1, sources: [OPENED, 'http://x.example/'] };
+  const replies = [new Response('{}', { status: 400 }), Response.json({ stop_reason: 'tool_use', content: [searched, opened, { type: 'tool_use', name: 'report_car_prices', input }] })];
+  const f = fakeFetch({ upstream: () => replies.shift() });
+  const res = await makeHandler({ fetch: f })(reviewReq({ make: 'Kia', model: 'Sportage', year: 2023 }, ORIGIN, 'car-prices'), env({ USAGE: new FakeKV() }));
+  const { checked, ...data } = await res.json();
+  assert.deepEqual(data, { newPrice: 30000, usedLow: 17000, usedHigh: 0, sources: [OPENED] });
+  const tools = f.calls.map((c) => JSON.parse(c.init.body).tools);
+  assert.deepEqual(tools.map((t) => t.map((x) => x.name)), [['web_search', 'web_fetch', 'report_car_prices'], ['web_search', 'report_car_prices']]);
+  assert.equal(tools[0][0].allowed_domains, undefined);
 });

@@ -28,7 +28,13 @@ async function main() {
   await ctx.route('https://trip-ai.ybk9dngrdm.workers.dev/**', (route) => {
     const body = route.request().postDataJSON();
     if (route.request().url().endsWith('/car-details')) {
-      return route.fulfill({ json: { newPrice: 30000, usedLow: 17000, usedHigh: 19500, specs: { length: 4515, boot: 560 }, features: { heatedSeats: 'yes', heatedWheel: 'some', camera: 'no' }, comfort: 'Quiet <i>and</i> soft.', sources: ['https://www.parkers.co.uk/x'], checked: '2026-01-01' }, headers: { 'access-control-allow-origin': '*' } });
+      return route.fulfill({ json: { specs: { length: 4515, boot: 560 }, comfort: 'Quiet <i>and</i> soft.', sources: ['https://www.parkers.co.uk/x'], checked: '2026-01-01' }, headers: { 'access-control-allow-origin': '*' } });
+    }
+    if (route.request().url().endsWith('/car-features')) {
+      return route.fulfill({ json: { features: { heatedSeats: 'yes', heatedWheel: 'some', camera: 'no' }, sources: ['https://www.parkers.co.uk/x'], checked: '2026-01-01' }, headers: { 'access-control-allow-origin': '*' } });
+    }
+    if (route.request().url().endsWith('/car-prices')) {
+      return route.fulfill({ json: { newPrice: 30000, usedLow: 17000, usedHigh: 19500, sources: ['https://prices.example/a'], checked: '2026-01-01' }, headers: { 'access-control-allow-origin': '*' } });
     }
     asked.push([body.make, body.model, body.year].filter(Boolean).join(' '));
     if (body.model === 'Broken') return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '{}' });
@@ -178,7 +184,8 @@ async function main() {
       await fill({ boot: '600' });
     });
     await page.click('#look-up');
-    await page.waitForSelector('text=Typical price £17,000 to £19,500');
+    await page.waitForFunction(() => /still blank/.test(document.querySelector('#look-up-says').textContent));
+    assert.match(await text('#look-up-says'), /Filled in 7 blanks\. Typical price £17,000 to £19,500\. 19 size and feature boxes are still blank.*(prices\.example.*parkers\.co\.uk|parkers\.co\.uk.*prices\.example)/);
     assert.deepEqual([await page.inputValue('#f-newPrice'), await page.inputValue('#f-market'), await page.inputValue('#f-boot'), await page.inputValue('#f-length'), await page.inputValue('#f-heatedWheel')], ['30000', '18300', '600', '4515', 'some']);
     await shot('6-used-form', false);
     await page.click('#car-save');
