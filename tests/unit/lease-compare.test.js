@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 // A car with one quote, both from the same flat list of fields; `full` keeps the quotes, `car` is the flat offer.
@@ -226,4 +226,17 @@ test('looked-up details are checked', () => {
   const d = readDetails({ newPrice: 30000, usedLow: 17000, usedHigh: 19500, specs: { length: 4515, boot: 99999 }, features: { camera: 'some', phone: '<b>' }, sources: ['https://www.parkers.co.uk/x', 'http://a.example/', 'javascript:1'] });
   assert.deepEqual([d.newPrice, d.market, d.specs, d.features, d.sources], [30000, 18300, { length: 4515 }, { camera: 'some' }, ['https://www.parkers.co.uk/x']]);
   assert.equal(readDetails({ newPrice: 1000, usedLow: 9000, usedHigh: 200 }).market, null);
+});
+
+test('looking up only what is missing, and never replacing what is there', () => {
+  const c = used({ boot: 600, camera: 'no' });
+  assert.deepEqual(missingDetails(c), ['car-details', 'car-features']);
+  const next = addDetails(c, { specs: { boot: 500, length: 4515 }, features: { camera: 'yes', keyless: 'some' }, comfort: 'Soft' });
+  assert.deepEqual([next.specs, next.features, next.comfort], [{ boot: 600, length: 4515 }, { camera: 'no', keyless: 'some' }, 'Soft']);
+  const looked = { key: detailsKey(c), done: ['car-details'] };
+  assert.deepEqual(missingDetails({ ...c, looked }), ['car-features']);
+  assert.deepEqual(missingDetails({ ...c, looked, trim: 'GT-Line' }), ['car-details', 'car-features'], 'another version is looked up afresh');
+  const all = (o) => Object.fromEntries(Object.keys(o).map((k) => [k, 1]));
+  assert.deepEqual(missingDetails({ ...c, specs: all(SPECS), features: all(FEATURES) }), []);
+  for (const none of [{ ...c, make: '' }, { ...c, example: true }]) assert.deepEqual(missingDetails(none), []);
 });

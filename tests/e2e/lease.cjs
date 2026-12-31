@@ -25,8 +25,12 @@ async function main() {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   // Stand in for the review server: reviews for one car, an error for the other.
   const asked = [];
+  const details = [];
   await ctx.route('https://trip-ai.ybk9dngrdm.workers.dev/**', (route) => {
     const body = route.request().postDataJSON();
+    const kind = route.request().url().split('/').pop();
+    if (kind !== 'car-review') details.push(`${kind} ${body.model}`);
+    if (kind !== 'car-review' && body.model === 'Broken') return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '{}' });
     if (route.request().url().endsWith('/car-details')) {
       return route.fulfill({ json: { specs: { length: 4515, boot: 560 }, comfort: 'Quiet <i>and</i> soft.', sources: ['https://www.parkers.co.uk/x'], checked: '2026-01-01' }, headers: { 'access-control-allow-origin': '*' } });
     }
@@ -119,6 +123,11 @@ async function main() {
     assert.match(await text('.review-list'), /Made-up <i>test<\/i> verdict/);
     assert.equal(await page.getAttribute('.review-list a', 'href'), 'https://www.whatcar.com/kia/big');
     assert.deepEqual(asked, ['Kia Big'], 'saved reviews are not fetched again');
+    assert.deepEqual(details.toSorted(), ['car-details Big', 'car-features Big'], 'size and features are looked up once, on saving');
+    await go('features');
+    const big = await page.locator('#moves article', { hasText: 'Kia Big' }).innerText();
+    assert.match(big, /Comfort\s+Quiet/);
+    assert.match(await text('#ftable'), /Length\s+4,515 mm[\s\S]*Heated front seats\s+Yes/);
     await openAll();
     assert.match(await text('.car:last-child .reviews'), /Add the make and model/);
     await noOverflow();
@@ -128,6 +137,15 @@ async function main() {
     await addCar({ make: 'Kia', model: 'Broken', lender: 'Beta', value: '20000', term: '24', monthly: '300' });
     await page.waitForSelector('text=Reviews couldn’t be loaded');
     assert.equal(await page.locator('.reviews a[href*="site%3Aparkers.co.uk"]').count(), 1);
+    await go('features');
+    const broken = page.locator('#moves article', { hasText: 'Broken' });
+    assert.match(await broken.innerText(), /Features couldn’t be looked up just now[\s\S]*Look them up or\s+type them in/);
+    const before = details.length;
+    await broken.locator('[data-act=look]').click();
+    await page.waitForFunction(() => /couldn’t be looked up/.test(document.querySelector('#moves').textContent));
+    assert.equal(details.length, before + 2, 'and can be tried again');
+    await noOverflow();
+    await go('cars');
     await page.click('[aria-label="Remove Kia Broken"]');
     await page.click('[aria-label="Duplicate Kia Big"]');
     await openAll();
@@ -193,6 +211,7 @@ async function main() {
     assert.match(await suv.innerText(), /Good price\. At £17,000, it’s £1,300 below the typical price of £18,300\. It has lost 39\.0% of its new price/);
     assert.equal(await suv.locator('.ladder li').count(), 5);
     assert.ok(asked.includes(`Kia Sportage ${YEAR}`), 'reviews are for the right year');
+    assert.equal(details.filter((d) => d.endsWith('Sportage')).length, 3, 'what the form looked up is not looked up again on saving');
   });
   await check('a used car: choosing how long to keep it changes the comparison', async () => {
     assert.ok(await suv.locator('input[value=y3]').isChecked());
@@ -209,19 +228,19 @@ async function main() {
   await check('our car now: what each car adds, loses and measures', async () => {
     await go('features');
     await page.click('#edit-current');
-    await fill({ make: 'Ford', model: 'Focus', year: '2018', length: '4378', boot: '375', heatedSeats: 'no', camera: 'yes' });
+    await fill({ make: 'Ford', model: '', year: '2018', length: '4378', boot: '375', heatedSeats: 'no', camera: 'yes' });
     await page.click('#car-save');
-    assert.match(await text('#now'), /2018 Ford Focus/);
+    assert.match(await text('#now'), /2018 Ford/);
     const one = await page.locator('#moves article', { hasText: 'Sportage' }).innerText();
     assert.match(one, /You’d gain\s+Heated front seats\s+You’d lose\s+Reversing camera\s+Size\s+13\.7 cm longer and 225 litres more boot space\s+Comfort\s+Quiet <i>and<\/i> soft/);
     assert.match(await text('#ftable'), /Length\s+4,378 mm\s+4,515 mm\s+\+137/);
     await page.reload();
     await go('features');
-    assert.match(await text('#now'), /2018 Ford Focus/);
+    assert.match(await text('#now'), /2018 Ford/);
     await page.click('[data-act=remove-current]');
     assert.match(await text('#now'), /Set our car now/);
     await page.click('#toast-undo');
-    assert.match(await text('#now'), /2018 Ford Focus/);
+    assert.match(await text('#now'), /2018 Ford/);
     await noOverflow();
     await shot('7-features');
   });
