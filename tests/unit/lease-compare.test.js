@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, featureChange, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 // A car with one quote, both from the same flat list of fields; `full` keeps the quotes, `car` is the flat offer.
@@ -217,6 +217,8 @@ test('features against the car you have now', () => {
     losses: [{ label: 'Leather or similar seats', some: true }, { label: 'Reversing camera', some: false }],
     sizes: [{ key: 'length', diff: 150 }, { key: 'boot', diff: -20 }],
   });
+  assert.deepEqual(['yes', 'some', 'no', undefined].map((b) => [featureChange('no', b), featureChange('yes', b), featureChange('some', b), featureChange(undefined, b)]),
+    [['gain', '', '', ''], ['maybe-gain', 'maybe-lose', '', ''], ['', 'lose', '', ''], ['', '', '', '']]);
   assert.deepEqual(compareFeatures({}, next), { gains: [], losses: [], sizes: [] });
 });
 

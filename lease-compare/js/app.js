@@ -2,7 +2,7 @@
 import {
   PARTS, FUELS, CAR_NUMBERS, USED_NUMBERS, QUOTE_NUMBERS, SPECS, FEATURES, HAS, DEFAULT_SETTINGS, EXAMPLES, EXAMPLE_CURRENT, MAKES, MAX_COMPARE,
   parseCar, offersOf, rankCars, costOffers, chosenOffer, comparedCars, dealFor, gaps, convertUnits,
-  isUsed, worthNow, priceCheck, compareFeatures, readDetails, detailsKey, addDetails, missingDetails,
+  isUsed, worthNow, priceCheck, compareFeatures, featureChange, readDetails, detailsKey, addDetails, missingDetails,
   upgradeCars, carLabel, reviewKey, reviewLinks, readReviews,
 } from './logic.js';
 import { reviewServer } from './config.js';
@@ -309,6 +309,8 @@ function renderGaps() {
 const knows = (c) => Object.keys({ ...c?.specs, ...c?.features }).length > 0;
 const lower = (t) => (/^(Apple|Euro)/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1));
 
+const CHANGES = { gain: 'you’d gain this', lose: 'you’d lose this', 'maybe-gain': 'you might gain this', 'maybe-lose': 'you might lose this' };
+
 function renderFeatures() {
   const now = state.current;
   const cars = rank(compared()).map((o) => state.cars.find((c) => c.id === o.car.id)).sort((a, b) => knows(b) - knows(a));
@@ -328,8 +330,8 @@ function renderFeatures() {
     else if (now && knows(now)) {
       const { gains, losses, sizes } = compareFeatures(now, c);
       const names = (a) => a.map((x) => `<li>${esc(x.label)}${x.some ? ' <span class="muted">(some versions only)</span>' : ''}</li>`).join('');
-      if (gains.length) lines.push(`<h4>You’d gain</h4><ul>${names(gains)}</ul>`);
-      if (losses.length) lines.push(`<h4>You’d lose</h4><ul>${names(losses)}</ul>`);
+      if (gains.length) lines.push(`<h4><span class="change gain">+ You’d gain</span></h4><ul>${names(gains)}</ul>`);
+      if (losses.length) lines.push(`<h4><span class="change lose">− You’d lose</span></h4><ul>${names(losses)}</ul>`);
       if (!gains.length && !losses.length) lines.push('<p>No differences in the features you’ve filled in for both.</p>');
       const say = sizes.map(({ key, diff }) => { const f = SPECS[key]; return key === 'boot' ? `${num(Math.abs(diff))} litres ${diff > 0 ? f.more : f.less}` : `${num(Math.abs(diff) / 10)} cm ${diff > 0 ? f.more : f.less}`; });
       if (say.length) lines.push(`<h4>Size</h4><p>${esc(list(say))}</p>`);
@@ -343,9 +345,13 @@ function renderFeatures() {
   const rows = [
     ...Object.entries(SPECS).map(([k, f]) => [f.label, cols.map((c) => c.specs?.[k]), (v, i) => `${num(v)}${f.unit ? ` ${f.unit}` : ''}${
       now && i && now.specs?.[k] != null && v !== now.specs[k] && k !== 'ncap' ? `<br><span class="small muted">${v > now.specs[k] ? '+' : '−'}${num(Math.round(Math.abs(v - now.specs[k]) * 10) / 10)}</span>` : ''}`]),
-    ...Object.entries(FEATURES).map(([k, text]) => [text, cols.map((c) => c.features?.[k]), (v, i) => (now && i && now.features?.[k] === 'no' && v !== 'no' ? `<span class="new">${HAS[v]}</span>` : HAS[v])]),
+    ...Object.entries(FEATURES).map(([k, text]) => [text, cols.map((c) => c.features?.[k]), (v, i) => {
+      const change = now && i ? featureChange(now.features?.[k], v) : '';
+      return change ? `<span class="change ${change}"><span aria-hidden="true">${change.endsWith('gain') ? '+' : '−'}</span> ${HAS[v]}<span class="sr">, ${CHANGES[change]}</span></span>` : HAS[v];
+    }]),
   ].filter(([, vals]) => vals.some((v) => v != null));
   $('features-table').hidden = !rows.length;
+  $('change-key').hidden = !(now && knows(now) && cars.some(knows));
   $('ftable').innerHTML = rows.length ? `<thead><tr><th scope="col">Size and features</th>${cols.map((c) => `<th scope="col">${c === now ? 'Our car now' : esc(label(c))}</th>`).join('')}</tr></thead><tbody>${
     rows.map(([name, vals, fmt]) => `<tr><th scope="row">${name}</th>${vals.map((v, i) => `<td>${v == null ? '<span class="muted">Not known</span>' : fmt(v, i)}</td>`).join('')}</tr>`).join('')}</tbody>` : '';
 }

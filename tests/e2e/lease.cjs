@@ -79,7 +79,7 @@ async function main() {
     assert.match(await text('.deal >> nth=0'), /Good deal\. The lease alone costs £12,122, or 37\.9% .*1\.05% a month.*£13,440 in that time, £1,318 more than/);
     await noOverflow();
     await go('features');
-    assert.match(await text('#moves'), /You’d gain\s+Heated front seats[\s\S]*You’d lose\s+Heated windscreen[\s\S]*24 cm longer/);
+    assert.match(await text('#moves'), /\+ You’d gain\s+Heated front seats[\s\S]*− You’d lose\s+Heated windscreen[\s\S]*24 cm longer/);
     await noOverflow();
     await go('compare');
   });
@@ -232,7 +232,9 @@ async function main() {
     await page.click('#car-save');
     assert.match(await text('#now'), /2018 Ford/);
     const one = await page.locator('#moves article', { hasText: 'Sportage' }).innerText();
-    assert.match(one, /You’d gain\s+Heated front seats\s+You’d lose\s+Reversing camera\s+Size\s+13\.7 cm longer and 225 litres more boot space\s+Comfort\s+Quiet <i>and<\/i> soft/);
+    assert.match(one, /\+ You’d gain\s+Heated front seats\s+− You’d lose\s+Reversing camera\s+Size\s+13\.7 cm longer and 225 litres more boot space\s+Comfort\s+Quiet <i>and<\/i> soft/);
+    assert.match(await page.locator('#ftable tr', { hasText: 'Reversing camera' }).locator('.lose').first().innerText(), /− No/);
+    assert.match(await page.locator('#ftable tr', { hasText: 'Heated front seats' }).locator('.gain').first().innerText(), /\+ Yes/);
     assert.match(await text('#ftable'), /Length\s+4,378 mm\s+4,515 mm\s+\+137/);
     await page.reload();
     await go('features');
