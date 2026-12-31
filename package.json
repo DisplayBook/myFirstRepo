@@ -18,7 +18,9 @@
     "test:e2e:landlord-sync": "firebase emulators:exec --only firestore,auth --project demo-trips \"node tests/e2e/landlord-sync.cjs\"",
     "icons:landlord": "node scripts/make-landlord-icons.cjs",
     "test:e2e:lease": "node tests/e2e/lease.cjs",
-    "icons:lease": "node scripts/make-lease-icons.cjs"
+    "icons:lease": "node scripts/make-lease-icons.cjs",
+    "test:e2e:launcher": "node tests/e2e/launcher.cjs",
+    "icons:launcher": "node scripts/make-launcher-icons.cjs"
   },
   "license": "MIT",
   "devDependencies": {

@@ -402,3 +402,20 @@ It opens with made-up examples; **Start with my own cars** clears them. No accou
 URL once GitHub Pages is on: `https://<user>.github.io/<repo>/lease-compare/`
 
 Tests: `npm test` (includes `tests/unit/lease-compare.test.js`) and `npm run test:e2e:lease`. Icons: `npm run icons:lease`. After changing files, bump `VERSION` in `lease-compare/sw.js`.
+
+---
+
+# My Apps (in `launcher/`)
+
+A dashboard for a computer that opens every app in this repo from one place.
+
+- **Tiles** open an app inside the dashboard; the bar on the left switches between them. Apps you've opened stay loaded, so you return to where you were. **New tab** opens the current app on its own.
+- **Same data:** the apps are the same pages at the same address, so they show what's already saved in that browser. The dashboard doesn't read it.
+- **Locks still work:** switching apps tells the one you left that it's hidden, as if you'd changed browser tab, so Trip Planner and Family Finance lock after the time you chose.
+- **Links:** add any other website. They open in a new tab and are saved in that browser only.
+
+**Add an app:** add an entry to [`launcher/js/apps.js`](launcher/js/apps.js) and its icon to `SHELL` in `launcher/sw.js`. `npm test` fails if an app folder is missing from the dashboard.
+
+URL once GitHub Pages is on: `https://<user>.github.io/<repo>/launcher/`
+
+Tests: `npm test` (includes `tests/unit/launcher.test.js`) and `npm run test:e2e:launcher`. Icons: `npm run icons:launcher`. After changing files, bump `VERSION` in `launcher/sw.js`.
