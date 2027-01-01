@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, featureChange, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, featureChange, typeOf, changeType, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 // A car with one quote, both from the same flat list of fields; `full` keeps the quotes, `car` is the flat offer.
@@ -241,4 +241,29 @@ test('looking up only what is missing, and never replacing what is there', () =>
   const all = (o) => Object.fromEntries(Object.keys(o).map((k) => [k, 1]));
   assert.deepEqual(missingDetails({ ...c, specs: all(SPECS), features: all(FEATURES) }), []);
   for (const none of [{ ...c, make: '' }, { ...c, example: true }]) assert.deepEqual(missingDetails(none), []);
+});
+
+const usedLease = (o = {}) => ({ ...parseCar({ kind: 'lease-used', make: 'Kia', model: 'Sportage', year: YEAR - 3, value: 20000, quotes: [{ id: 'q', term: 24, monthly: 250, ...o }], ...o }).car, id: 'l' });
+
+test('a lease on a used car: its own fields and its own test of a good deal', () => {
+  assert.deepEqual(Object.keys(parseCar({ kind: 'lease-used', quotes: [{ term: 24, monthly: 1 }] }).errors), ['year', 'value']);
+  const c = usedLease({ miles: 30000, newPrice: 32000 });
+  assert.deepEqual([typeOf(c), c.name, c.miles, c.newPrice], ['lease-used', `${YEAR - 3} Kia Sportage`, 30000, 32000]);
+  assert.deepEqual([typeOf({}), typeOf(full()), typeOf(used())], ['lease', 'lease', 'used']);
+  const age = ageOf(c), loss = 20000 * (1 - valueLeft(age + 2) / valueLeft(age));
+  const label = (share) => { const o = offersOf(usedLease({ monthly: (loss * share) / 24 }))[0]; return dealFor(o, costCar(o, S)).label; };
+  assert.deepEqual([0.8, 1, 1.2, 1.5].map(label), ['Great deal', 'Good deal', 'Fair deal', 'Poor deal']);
+  assert.ok(reviewKey(c).endsWith(`|${YEAR - 3}`));
+  assert.deepEqual(upgradeCars([c]), [c]);
+  assert.equal(convertUnits([c], S, 'km').cars[0].miles, 48280);
+});
+
+test('changing the type keeps what was typed', () => {
+  const lease = { kind: 'lease', make: 'Kia', value: '30000', insurance: '500' };
+  const ul = changeType(lease, 'lease-used');
+  assert.deepEqual([ul.kind, ul.newPrice, ul.value, ul.insurance], ['lease-used', '30000', '', '500']);
+  const bought = changeType({ ...ul, value: '19000' }, 'used');
+  assert.deepEqual([bought.kind, bought.newPrice, bought.market], ['used', '30000', '19000']);
+  assert.equal(changeType(bought, 'lease').value, '30000');
+  assert.equal(changeType({ kind: 'used', price: '17000' }, 'lease-used').value, '17000');
 });

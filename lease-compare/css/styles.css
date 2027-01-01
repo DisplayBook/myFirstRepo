@@ -41,11 +41,12 @@ nav [aria-current] { border-bottom-color: var(--accent); font-weight: 700; }
 html { scroll-padding: 76px 0; }
 .band > .wrap > h1, .head h1 { font-size: clamp(28px, 4.5vw, 40px); }
 
-.duel { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
+.duel { margin: 8px 0; }
+.ways { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; margin: 10px 0 14px; }
 .duel article { background: var(--bg); border-radius: 10px; padding: clamp(14px, 2.5vw, 26px); }
-.duel h2 { font-size: 18px; }
-.duel h2 + p { min-height: 1.5em; overflow-wrap: anywhere; }
-.duel .fig { font-size: clamp(38px, 8vw, 72px); margin: 10px 0 12px; }
+.duel > h2 { font-size: 20px; }
+.duel h3 + p { margin-top: 8px; min-height: 1.5em; overflow-wrap: anywhere; }
+.duel .fig { font-size: clamp(36px, 5.5vw, 64px); margin: 10px 0 12px; }
 .duel small { display: block; font: 500 15px/1.4 Inter, system-ui, sans-serif; }
 .duel .wins { background: var(--accent); color: #10223a; }
 .duel .none { display: grid; align-content: start; gap: 12px; }
@@ -53,11 +54,26 @@ html { scroll-padding: 76px 0; }
 dl { margin: 0; font-size: 15px; }
 dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 dd { margin: 0; font-weight: 600; }
-.duel .gap { grid-column: 1 / -1; font-size: 18px; }
+.duel .gap { font-size: 18px; }
 
-.kind { font-size: 14px; font-weight: 500; padding: 0 8px; border: 1.5px solid var(--edge); border-radius: 6px; }
+.type { display: inline-block; font: 600 14px/1.5 Inter, system-ui, sans-serif; padding: 1px 9px; border-radius: 6px; color: #fff; white-space: nowrap; }
+.type.lease { background: #1f5fb8; }
+.type.lease-used { background: #6a3fb0; }
+.type.used { background: #8a4f00; }
+.group { margin-top: 28px; }
+#garage .group .type, #cars .group .type, .duel .type { font-size: 16px; padding: 3px 12px; }
+#garage .group > h2 + p { margin: 6px 0 4px; }
+#garage .group .car:first-of-type { border-top: 1px solid var(--line); }
+#garage .group > .link { margin-top: 10px; min-height: 44px; }
+main #cars section + section { margin-top: 32px; }
+main #garage section + section { margin-top: 40px; }
+.kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; }
+.kinds legend { margin-bottom: 8px; }
+.kinds label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1.5px solid var(--edge); border-radius: 8px; cursor: pointer; font-size: 14px; line-height: 1.4; }
+.kinds b { font-size: 16px; }
+.kinds input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--ink); }
+.kinds label:has(:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--field); }
 .car { border-bottom: 1px solid var(--line); }
-#garage { margin-top: 18px; border-top: 1px solid var(--line); }
 .car > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 18px 0; cursor: pointer; list-style: none; }
 .car > summary::-webkit-details-marker { display: none; }
 .car .name { font: 600 21px/1.25 Outfit, Inter, system-ui, sans-serif; overflow-wrap: anywhere; }
@@ -116,6 +132,7 @@ i.dot { flex: none; width: 12px; height: 12px; border-radius: 3px; }
 .cars > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 20px; padding: 20px 0; border-bottom: 1px solid var(--line); }
 .title { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .tag { font-size: 14px; font-weight: 600; padding: 1px 9px; border-radius: 6px; background: var(--ink); color: var(--bg); }
+.tag { background: none; color: inherit; border: 2px solid var(--accent); }
 .tag.win { background: var(--accent); color: #10223a; }
 .nums { text-align: right; }
 .fig { font-size: 26px; line-height: 1.1; }
@@ -159,7 +176,10 @@ tr.words td { white-space: normal; }
 .note ul { margin: 4px 0 0; padding-left: 20px; }
 .empty { display: grid; gap: 6px; }
 
-.scroll { overflow-x: auto; margin-top: 14px; }
+/* Scrolls inside itself, so the car names stay in view at the top and the row names at the side. */
+.scroll { overflow: auto; margin-top: 14px; max-height: calc(100dvh - 130px); }
+thead th { position: sticky; top: 0; z-index: 2; background: var(--bg); box-shadow: inset 0 -2px var(--ink); line-height: 1.5; }
+thead tr > :first-child { z-index: 3; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { padding: 9px 0 9px 20px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { font-weight: 500; }
@@ -203,8 +223,14 @@ fieldset .grid { margin-top: 10px; }
   nav button { flex: 1; padding: 0 4px; font-size: 15px; border-bottom: 0; border-top-color: transparent; }
   nav [aria-current] { border-top-color: var(--accent); }
   #toast { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
-  .duel article { padding: 14px 12px; }
-  .duel dl div { display: block; }
+  .ways { grid-auto-flow: row; gap: 8px; }
+  .duel article:not(.none) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 14px; }
+  .duel h3 + p { margin-top: 6px; }
+  .duel .fig { margin: 0; text-align: right; }
+  .duel dl { grid-column: 1 / -1; display: grid; grid-template-columns: auto auto 1fr; gap: 0 18px; margin-top: 8px; border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
+  .duel dl div { display: block; border: 0; }
+  .duel dl div:last-child { text-align: right; }
+  .scroll { max-height: calc(100dvh - 150px); }
   dialog { width: 100%; border-radius: 0; margin: 0; height: 100dvh; }
   #car-form { max-height: none; height: 100%; }
   #car-fields { flex: 1; }

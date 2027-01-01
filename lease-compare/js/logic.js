@@ -4,7 +4,9 @@
 // quotes, each with its own leasing company, length, payments and mileage terms. The sums work on an "offer":
 // one car with one of its quotes, as a flat object (see offersOf).
 //
-// A used car (kind 'used') has a price instead of quotes. Its offers are "sell it after 2, 3 or 4 years".
+// `kind` says how you'd get the car: a lease on a new car ('lease', or missing on cars saved before there were
+// kinds), a lease on a used one ('lease-used'), or buying a used one ('used'). A car you'd buy has a price instead
+// of quotes, and its offers are "sell it after 2, 3 or 4 years".
 
 export const LITRES_PER_GALLON = 4.54609;
 export const KM_PER_MILE = 1.609344;
@@ -41,6 +43,9 @@ export const USED_NUMBERS = {
   repairs: { label: 'Repairs and MOT', min: 0 },
   buyFees: { label: 'Buying fees and warranty', min: 0 },
   interest: { label: 'Loan interest', min: 0 },
+};
+export const USED_LEASE_NUMBERS = {
+  year: USED_NUMBERS.year, miles: USED_NUMBERS.miles, ...CAR_NUMBERS, value: { ...CAR_NUMBERS.value, label: 'Value now' }, newPrice: USED_NUMBERS.newPrice,
 };
 export const CURRENT_NUMBERS = { year: { ...USED_NUMBERS.year, req: false } };
 
@@ -111,9 +116,30 @@ export function carLabel(car, cars) {
   return same.length > 1 ? `${car.name} (${same.findIndex((c) => c.id === car.id) + 1})` : car.name;
 }
 
+/* ---------- how you'd get the car ---------- */
+
+export const TYPES = {
+  lease: { label: 'Lease new', doing: 'Leasing new', car: 'Leasing the new', about: 'Pay monthly for a brand new car, then hand it back.' },
+  'lease-used': { label: 'Lease used', doing: 'Leasing used', car: 'Leasing the used', about: 'Pay monthly for a used car, then hand it back.' },
+  used: { label: 'Buy used', doing: 'Buying used', car: 'Buying the used', about: 'Pay the price, own the car, and sell it later.' },
+};
+export const typeOf = (car) => (TYPES[car.kind] ? car.kind : 'lease');
+
+/** Carry what's been typed over to another type, so a car entered as the wrong one can be put right. */
+export function changeType(raw, kind) {
+  const from = typeOf(raw);
+  const out = { ...raw, kind };
+  if (from === kind) return out;
+  const now = from === 'used' ? raw.market || raw.price : from === 'lease-used' ? raw.value : '';
+  const fresh = from === 'lease' ? raw.value : raw.newPrice;
+  if (kind === 'lease') out.value = fresh || '';
+  else Object.assign(out, { newPrice: fresh || '' }, kind === 'used' ? { market: now || '' } : { value: now || '' });
+  return out;
+}
+
 /* ---------- used cars and depreciation ---------- */
 
-export const isUsed = (car) => car.kind === 'used';
+export const isBought = (car) => car.kind === 'used';
 export const KEEP_YEARS = [2, 3, 4];
 
 /** Age in years. Only the year is known, so assume the middle of it. */
@@ -154,7 +180,7 @@ export function priceCheck(car) {
 }
 
 /** A car's quotes as offers the sums can use. `id` is the car's, `quoteId` the quote's. */
-export const offersOf = (car) => (isUsed(car) ? KEEP_YEARS.map((y) => ({ ...car, term: y * 12, quoteId: `y${y}`, value: worthNow(car) })) : car.quotes.map(({ id, ...quote }) => {
+export const offersOf = (car) => (isBought(car) ? KEEP_YEARS.map((y) => ({ ...car, term: y * 12, quoteId: `y${y}`, value: worthNow(car) })) : car.quotes.map(({ id, ...quote }) => {
   const { quotes, pick, ...rest } = car;
   return { ...rest, ...quote, quoteId: id };
 }));
@@ -165,7 +191,7 @@ export const costOffers = (car, settings) => rankCars(offersOf(car), settings, '
 /** The offer a car is compared on: the one picked, or else the cheapest quote, or 3 years for a used car. */
 export function chosenOffer(car, settings) {
   const all = costOffers(car, settings);
-  return all.find((o) => o.car.quoteId === (car.pick || (isUsed(car) ? 'y3' : ''))) || all[0];
+  return all.find((o) => o.car.quoteId === (car.pick || (isBought(car) ? 'y3' : ''))) || all[0];
 }
 
 export const MAX_COMPARE = 3;
@@ -184,11 +210,11 @@ export const REVIEW_SITES = [
 const REVIEW_DAYS = 60;
 
 /** One entry per make and model, so two quotes for the same car share it. '' when either is missing. */
-export const reviewKey = (car) => (car.make && car.model && !car.example ? `${car.make}|${car.model}${isUsed(car) ? `|${car.year}` : ''}`.toLowerCase() : '');
+export const reviewKey = (car) => (car.make && car.model && !car.example ? `${car.make}|${car.model}${typeOf(car) !== 'lease' ? `|${car.year}` : ''}`.toLowerCase() : '');
 
 /** Web searches limited to each site, for when reviews can't be pulled in. */
 export const reviewLinks = (car) => REVIEW_SITES.map(({ site, host }) => ({
-  site, url: `https://www.google.com/search?q=${encodeURIComponent(`${car.make} ${car.model} ${isUsed(car) ? `${car.year} used ` : ''}review site:${host}`)}`,
+  site, url: `https://www.google.com/search?q=${encodeURIComponent(`${car.make} ${car.model} ${typeOf(car) !== 'lease' ? `${car.year} used ` : ''}review site:${host}`)}`,
 }));
 
 /** Check an answer from the server (or storage) before showing it. Null if it isn't usable or is out of date. */
@@ -321,7 +347,8 @@ export function parseOwned(raw) {
  */
 export function parseCar(raw) {
   if (raw.kind === 'used' || raw.kind === 'current') return parseOwned(raw);
-  const own = parseNumbers(raw, CAR_NUMBERS);
+  const usedLease = raw.kind === 'lease-used';
+  const own = parseNumbers(raw, usedLease ? USED_LEASE_NUMBERS : CAR_NUMBERS);
   const about = parseAbout(raw);
   Object.assign(own.errors, about.errors);
   const { make, model, trim } = nameOf(raw);
@@ -333,7 +360,7 @@ export function parseCar(raw) {
     return { id: q.id, lender: tidy(q.lender), firstIncluded: q.firstIncluded === true || q.firstIncluded === 'yes', ...values };
   });
   return {
-    car: { make, model, trim, name: [make, model].filter(Boolean).join(' '), fuel: FUELS[raw.fuel] ? raw.fuel : 'petrol', ...own.values, ...about.about, quotes },
+    car: { kind: usedLease ? 'lease-used' : 'lease', make, model, trim, name: [usedLease && own.values.year, make, model].filter(Boolean).join(' '), fuel: FUELS[raw.fuel] ? raw.fuel : 'petrol', ...own.values, ...about.about, quotes },
     errors: own.errors, quoteErrors,
     ok: quotes.length > 0 && [own.errors, ...quoteErrors].every((e) => !Object.keys(e).length),
   };
@@ -355,7 +382,7 @@ export function costCar(car, s) {
   const payments = car.firstIncluded ? Math.max(0, car.term - 1) : car.term;
   const over = car.allowance == null ? 0 : Math.max(0, n(s.distance) - car.allowance) * years;
   const perDistance = fuelPerDistance(car, s);
-  const sale = isUsed(car) ? saleValue(car, years, s) : null;
+  const sale = isBought(car) ? saleValue(car, years, s) : null;
   const parts = sale == null ? {
     rent: n(car.monthly) * payments,
     upfront: n(car.deposit) - n(car.refund) + n(car.fees) + n(car.endFees),
@@ -401,10 +428,19 @@ export function typicalLoss(value, months) {
   return months > 60 ? null : value * (1 - valueLeft(months / 12));
 }
 
-/** Judge the lease against the car's value. */
+// There is no common rule for leases on used cars, which lose value more slowly. These are our own bands: the lease
+// as a multiple of what the car is likely to lose. They match the ones above for a typical 3-year lease on a new car.
+const USED_DEALS = [0.85, 1.07, 1.3, Infinity];
+
+/** Judge the lease: against the list price for a new car, or the likely loss in value for a used one. */
 export function dealFor(car, cost) {
   const lease = cost.parts.rent + cost.parts.upfront;
   const monthly = lease / car.term / car.value;
+  if (typeOf(car) === 'lease-used') {
+    const age = ageOf(car);
+    const loss = car.value * (1 - valueLeft(age + car.term / 12) / valueLeft(age));
+    return { ...DEALS[USED_DEALS.findIndex((max) => lease / loss <= max)], lease, monthly, share: lease / car.value, loss };
+  }
   // Judge the figure as shown (two decimals of a percent), so 1.25% on screen is never "over 1.25%".
   const shown = Math.round(monthly * 1e4) / 1e4;
   return { ...DEALS.find((d) => shown <= d.max), lease, monthly, share: lease / car.value, loss: typicalLoss(car.value, car.term) };
@@ -451,7 +487,7 @@ export function convertUnits(cars, settings, unit) {
     settings: { ...settings, unit, distance: dist(settings.distance) },
     cars: cars.map((c) => ({
       ...c,
-      ...(isUsed(c) && { miles: dist(c.miles) }),
+      ...(c.miles != null && { miles: dist(c.miles) }),
       quotes: c.quotes.map((q) => ({ ...q, allowance: dist(q.allowance), excessRate: q.excessRate == null ? null : sig(q.excessRate / k, d) })),
       efficiency: c.efficiency == null ? null : sig((c.fuel === 'electric' ? 100 / KM_PER_MILE : mpg) / c.efficiency, d),
     })),
@@ -475,8 +511,8 @@ export const EXAMPLES = [
     quotes: [quote('ex2a', 'Sample Car Finance', 48, 209, 1254, 8000, 0.07, 250), quote('ex2b', 'Example Leasing', 36, 229, 1374, 8000, 0.08)],
   },
   {
-    ...example, id: 'ex3', model: 'Diesel estate', name: 'Diesel estate', fuel: 'diesel', value: 41000, insurance: 840, service: 380, efficiency: 55,
-    quotes: [quote('ex3a', 'Example Leasing', 36, 445, 4005, 6000, 0.12)],
+    ...example, id: 'ex3', kind: 'lease-used', year: new Date().getFullYear() - 2, miles: 18000, model: 'Diesel estate', name: `${new Date().getFullYear() - 2} Diesel estate`, fuel: 'diesel', value: 26500, newPrice: 41000, insurance: 840, service: 380, efficiency: 55,
+    quotes: [quote('ex3a', 'Example Leasing', 36, 315, 945, 6000, 0.12), quote('ex3b', 'Sample Car Finance', 24, 339, 1017, 8000, 0.12)],
   },
   {
     example: true, kind: 'used', id: 'ex4', make: '', model: 'Family SUV', trim: '', name: `${new Date().getFullYear() - 3} Family SUV`, pick: '', quotes: [],
