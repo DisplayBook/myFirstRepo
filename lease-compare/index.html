@@ -25,6 +25,7 @@
         <button type="button" data-go="compare" aria-current="page">Compare</button>
         <button type="button" data-go="cars">Cars</button>
         <button type="button" data-go="features">Features</button>
+        <button type="button" data-go="ask" id="go-ask">Ask</button>
         <button type="button" data-go="settings">Settings</button>
       </nav>
     </div>
@@ -100,6 +101,24 @@
       </section>
     </div></div>
 
+    <div data-view="ask" class="band" hidden><div class="wrap ask">
+      <div class="head">
+        <h1 id="ask-h" tabindex="-1">Ask about your cars</h1>
+        <button type="button" id="chat-new" hidden>New chat</button>
+      </div>
+      <p class="muted">It knows the cars, quotes and features you’ve saved, and can search the web. AI can get things wrong, so check anything that would decide it for you.</p>
+      <div id="chat" class="chat"></div>
+      <div id="ideas" class="ideas"></div>
+      <form id="ask-form" novalidate>
+        <p id="ask-says" class="small" role="status"></p>
+        <div class="askbar">
+          <textarea id="question" rows="1" maxlength="1000" aria-label="Your question" placeholder="Ask a question"></textarea>
+          <button type="submit" class="main" id="ask-send">Ask</button>
+          <button type="button" id="ask-stop" hidden>Stop</button>
+        </div>
+      </form>
+    </div></div>
+
     <div data-view="settings" class="band" hidden><div class="wrap">
       <section>
         <h1>Settings</h1>
@@ -125,7 +144,7 @@
           <p><b>Future value</b> starts from the typical price now, or the price you’d pay if that’s blank, and follows the average car: about 19% of the new price lost after one year, 42% after three and 60% after five (<a href="https://www.webuyanycar.com/car-valuation/car-value-after-3-years/" target="_blank" rel="noopener">webuyanycar</a>), and 80% after ten (<a href="https://motorway.co.uk/guides/car-depreciation-guide" target="_blank" rel="noopener">Motorway</a>). We estimate the years between. It doesn’t allow for high or low mileage, and your model may do better or worse.</p>
           <p><b>Is it a good deal?</b> For a lease: payments, deposit and fees, averaged per month, as a share of the list price. Up to 1% is great, 1.25% good, 1.5% fair. For a lease on a used car: the same payments against what a car of that age is likely to lose in value. For a used car you’d buy: 5% or more below the typical price is a good price, and more than 5% above is high. These are rules of thumb.</p>
         </div>
-        <p class="small muted">Your cars and figures are saved only in this browser. To find reviews and look up details, the app sends just a car’s make, model, version and year. An estimate to help you compare, not financial advice: check the figures before you sign or buy.</p>
+        <p class="small muted">Your cars and figures are saved only in this browser. To find reviews and look up details, the app sends just a car’s make, model, version and year. When you ask a question, it also sends your question, the conversation, your cars and their figures to our server and on to Anthropic’s AI. An estimate to help you compare, not financial advice: check the figures before you sign or buy.</p>
       </section>
     </div></div>
   </main>

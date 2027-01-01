@@ -3,6 +3,7 @@ import {
   PARTS, FUELS, CAR_NUMBERS, USED_NUMBERS, QUOTE_NUMBERS, SPECS, FEATURES, HAS, DEFAULT_SETTINGS, EXAMPLES, EXAMPLE_CURRENT, MAKES, MAX_COMPARE,
   parseCar, offersOf, rankCars, costOffers, chosenOffer, comparedCars, dealFor, gaps, convertUnits,
   isBought, TYPES, typeOf, changeType, USED_LEASE_NUMBERS, worthNow, priceCheck, compareFeatures, featureChange, readDetails, detailsKey, addDetails, missingDetails,
+  describeCars, recentChat, readChat, addToAnswer, readEvents, QUESTION_MAX,
   upgradeCars, carLabel, reviewKey, reviewLinks, readReviews,
 } from './logic.js';
 import { reviewServer } from './config.js';
@@ -13,7 +14,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
-let state = { cars: EXAMPLES, current: EXAMPLE_CURRENT, settings: { ...DEFAULT_SETTINGS }, rank: 'value', compare: [], reviews: {} };
+let state = { cars: EXAMPLES, current: EXAMPLE_CURRENT, settings: { ...DEFAULT_SETTINGS }, rank: 'value', compare: [], reviews: {}, chat: [] };
 const looking = new Map(); // review key -> 'busy' or an error message
 const lookups = new Map(); // car id (or 'current') -> 'busy', or why its size and features couldn't be found
 const openReviews = new Set(); // ids of cars whose reviews are unfolded
@@ -39,6 +40,7 @@ function load(saved) {
     rank: saved.rank === 'cost' ? 'cost' : 'value',
     compare: Array.isArray(saved.compare) ? saved.compare : [],
     reviews: saved.reviews && typeof saved.reviews === 'object' ? saved.reviews : {},
+    chat: readChat(saved.chat),
   };
 }
 
@@ -123,6 +125,7 @@ function render() {
       mine.map(garageCar).join('')}<button type="button" class="link" data-act="add" data-kind="${kind}">${mine.length ? 'Add another' : 'Add one'}<span class="sr"> to ${t.label}</span></button></section>`;
   }).join('');
   renderFeatures();
+  renderIdeas();
   // Lists are redrawn, so put the keyboard back where it was.
   if (focused && document.activeElement?.id !== focused) $(focused)?.focus({ preventScroll: true });
 }
@@ -220,6 +223,7 @@ function garageCar({ car, cost }) {
       <div class="acts">
         ${isBought(car) ? '' : `<button type="button" data-act="quote" data-id="${id}" aria-label="Add a quote for ${name}">Add a quote</button>`}
         <button type="button" data-act="edit" data-id="${id}" aria-label="Edit ${name}">Edit</button>
+        ${canLookUp ? `<button type="button" data-act="ask" data-id="${id}" aria-label="Ask about ${name}">Ask about it</button>` : ''}
         <button type="button" data-act="copy" data-id="${id}" aria-label="Duplicate ${name}">Duplicate</button>
         <button type="button" data-act="remove" data-id="${id}" aria-label="Remove ${name}">Remove</button>
       </div></div></details>`;
@@ -791,6 +795,7 @@ $('toast-undo').addEventListener('click', () => {
   hideToast();
   save();
   render();
+  renderChat();
 });
 
 $('clear-examples').addEventListener('click', () => {
@@ -855,6 +860,7 @@ $('main').addEventListener('click', (e) => {
   if (b.dataset.act === 'quote') { openForm(car); anotherQuote(); return; }
   if (b.dataset.act === 'edit') { openForm(car); return; }
   if (b.dataset.act === 'reviews') { getReviews(car); return; }
+  if (act === 'ask') { show('ask'); setQuestion(`About the ${label(car)}: `); return; }
   if (act === 'look') { getDetails(car.id); return; }
   const before = state.cars;
   if (b.dataset.act === 'copy') {
@@ -890,6 +896,142 @@ $('copy').addEventListener('click', async () => {
   } catch { toast('Your browser blocked copying'); }
 });
 
+/* ---------- asking about the cars ---------- */
+
+let answering = null; // { question, answer, stop } while an answer is being written
+
+/** The little formatting the assistant uses: paragraphs, lists and bold. */
+function rich(text) {
+  const out = [];
+  let items = [], tag = '';
+  const end = () => { if (items.length) out.push(`<${tag}>${items.map((x) => `<li>${x}</li>`).join('')}</${tag}>`); items = []; };
+  for (const raw of text.split('\n')) {
+    const line = esc(raw.trim()).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+    const item = /^(?:([-*•])|\d+[.)])\s+(.*)/.exec(line);
+    if (item) {
+      const kind = item[1] ? 'ul' : 'ol';
+      if (kind !== tag) end();
+      tag = kind;
+      items.push(item[2]);
+    } else if (line) { end(); out.push(`<p>${line.replace(/^#+\s*(.*)/, '<b>$1</b>')}</p>`); }
+  }
+  end();
+  return out.join('');
+}
+
+const host = (url) => new URL(url).hostname.replace(/^www\./, '');
+const turn = ({ role, text, sources = [], cut }) => (role === 'user'
+  ? `<div class="q"><span class="sr">You asked: </span>${esc(text)}</div>`
+  : `<div class="a">${rich(text)}${cut ? '<p class="small muted">This answer was cut short.</p>' : ''}${sources.length
+    ? `<p class="small muted">Sources: ${sources.slice(0, 6).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener" title="${esc(s.title)}">${esc(host(s.url))}</a>`).join(', ')}</p>` : ''}</div>`);
+
+function renderChat() {
+  $('chat').innerHTML = state.chat.map(turn).join('')
+    + (answering ? turn({ role: 'user', text: answering.question }) + (answering.answer.text ? turn({ role: 'assistant', ...answering.answer }) : '') : '');
+  $('chat-new').hidden = !state.chat.length || Boolean(answering);
+  $('ask-send').hidden = Boolean(answering);
+  $('ask-stop').hidden = !answering;
+  renderIdeas();
+}
+
+/** Questions to start with, to suit what's been saved. */
+function renderIdeas() {
+  const { cars, current } = state;
+  const bought = cars.find(isBought), leased = cars.find((c) => !isBought(c));
+  const ideas = state.chat.length || answering ? [] : [
+    cars.length > 1 && 'Which of these would you choose, and why?',
+    bought && leased && 'Is leasing or buying used better for us?',
+    current && cars.length && 'What would we miss most from our car now?',
+    cars.length && 'What if we drove 3,000 more miles a year?'.replace('miles', units()),
+    bought && `What commonly goes wrong with the ${label(bought)}?`,
+    leased && 'What should I check before signing a lease?',
+  ].filter(Boolean);
+  $('ideas').innerHTML = ideas.map((q) => `<button type="button">${esc(q)}</button>`).join('');
+}
+
+function fitQuestion() {
+  const box = $('question');
+  box.style.height = 'auto';
+  box.style.height = `${Math.min(box.scrollHeight + 3, 160)}px`;
+}
+function setQuestion(text) {
+  const box = $('question');
+  box.value = text;
+  fitQuestion();
+  box.focus({ preventScroll: true });
+  box.setSelectionRange(text.length, text.length);
+}
+const toLatest = () => { if (view === 'ask') scrollTo(0, document.documentElement.scrollHeight); };
+
+async function ask(question) {
+  question = question.trim().slice(0, QUESTION_MAX);
+  if (!question || answering) return;
+  const control = new AbortController();
+  const timer = setTimeout(() => control.abort(), 240000);
+  const mine = { question, answer: { text: '', sources: [], searching: false, stop: '' }, stopped: false };
+  mine.stop = () => { mine.stopped = true; control.abort(); };
+  answering = mine;
+  $('question').value = '';
+  fitQuestion();
+  $('ask-says').textContent = 'Thinking…';
+  renderChat();
+  toLatest();
+  let problem = '';
+  try {
+    const res = await fetch(`${reviewServer}/v1/car-chat`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: control.signal,
+      body: JSON.stringify({ cars: describeCars(state), messages: recentChat([...state.chat, { role: 'user', text: question }]) }),
+    });
+    if (!res.ok) problem = res.status === 429 ? 'Today’s limit for questions has been reached. Try again tomorrow.'
+      : res.status === 404 ? 'The server needs its latest code before it can answer questions.'
+        : 'The assistant isn’t available just now. Try again in a little while.';
+    else {
+      for await (const event of readEvents(res.body)) {
+        const before = mine.answer;
+        mine.answer = addToAnswer(before, event);
+        if (mine.answer === before) continue;
+        const says = mine.answer.searching ? 'Searching the web…' : mine.answer.text ? 'Writing…' : 'Thinking…';
+        if ($('ask-says').textContent !== says) $('ask-says').textContent = says;
+        if (mine.answer.text !== before.text) {
+          const following = innerHeight + scrollY > document.documentElement.scrollHeight - 80;
+          renderChat();
+          if (following) toLatest();
+        }
+      }
+      if (!mine.answer.text.trim()) problem = mine.answer.stop === 'refusal' ? 'The assistant can’t help with that question.' : 'No answer came back. Try again.';
+    }
+  } catch {
+    if (!mine.stopped) problem = 'Couldn’t finish the answer. Check your connection and try again.';
+  }
+  clearTimeout(timer);
+  answering = null;
+  const { text, sources, stop } = mine.answer;
+  if (text.trim()) {
+    const cut = mine.stopped || stop !== 'end_turn';
+    state.chat = [...state.chat, { role: 'user', text: question }, { role: 'assistant', text: text.trim(), sources, ...(cut && { cut }) }].slice(-40);
+    save();
+  } else if (!$('question').value) { $('question').value = question; fitQuestion(); } // so it can be sent again
+  $('ask-says').textContent = problem || (text.trim() && !mine.stopped ? 'Answer ready.' : '');
+  renderChat();
+}
+
+$('ask-form').addEventListener('submit', (e) => { e.preventDefault(); ask($('question').value); });
+$('question').addEventListener('input', fitQuestion);
+$('question').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask($('question').value); }
+});
+$('ask-stop').addEventListener('click', () => { answering?.stop(); $('question').focus({ preventScroll: true }); });
+$('ideas').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) ask(b.textContent); });
+$('chat-new').addEventListener('click', () => {
+  toast('Chat cleared', { chat: state.chat });
+  state.chat = [];
+  $('ask-says').textContent = '';
+  save();
+  renderChat();
+  $('question').focus({ preventScroll: true });
+});
+$('go-ask').hidden = !canLookUp;
+
 /* ---------- start ---------- */
 
 function start(data) {
@@ -897,6 +1039,7 @@ function start(data) {
   if (data?.state) load(data.state);
   fillSettings();
   render();
+  renderChat();
   show(data?.view || 'compare');
   if (data?.draft) openForm(data.editing === 'current' ? state.current : state.cars.find((c) => c.id === data.editing), data.draft);
 }
@@ -910,11 +1053,12 @@ if ('serviceWorker' in navigator && !window.claude) {
   // When a new version has been fetched, switch to it straight away, unless a car is being typed in.
   const hadVersion = Boolean(navigator.serviceWorker.controller);
   let reloading = false;
+  const reload = () => { if (answering) setTimeout(reload, 1000); else location.reload(); }; // let an answer finish
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadVersion || reloading) return;
     reloading = true;
-    if ($('car-dialog').open) $('car-dialog').addEventListener('close', () => setTimeout(() => location.reload()), { once: true });
-    else location.reload();
+    if ($('car-dialog').open) $('car-dialog').addEventListener('close', () => setTimeout(reload), { once: true });
+    else reload();
   });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

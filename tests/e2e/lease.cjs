@@ -26,9 +26,19 @@ async function main() {
   // Stand in for the review server: reviews for one car, an error for the other.
   const asked = [];
   const details = [];
+  const chats = [];
   await ctx.route('https://trip-ai.ybk9dngrdm.workers.dev/**', (route) => {
     const body = route.request().postDataJSON();
     const kind = route.request().url().split('/').pop();
+    if (kind === 'car-chat') {
+      chats.push(body);
+      const say = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
+      if (/fail/.test(body.messages.at(-1).text)) return route.fulfill({ status: 502, headers: { 'access-control-allow-origin': '*' }, body: '{}' });
+      return route.fulfill({ headers: { 'access-control-allow-origin': '*', 'content-type': 'text/event-stream' }, body: say(
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Choose the **Petrol** <i>city</i> car.\n\n- Cheapest\n- Small' } },
+        { type: 'content_block_delta', delta: { type: 'citations_delta', citation: { url: 'https://www.parkers.co.uk/x', title: 'Parkers' } } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' } }) });
+    }
     if (kind !== 'car-review') details.push(`${kind} ${body.model}`);
     if (kind !== 'car-review' && body.model === 'Broken') return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '{}' });
     if (route.request().url().endsWith('/car-details')) {
@@ -89,6 +99,36 @@ async function main() {
     await page.check('#rank-cost', { force: true });
     assert.match(await text('#headline'), /Leasing the new Petrol city car costs the least/);
     await page.check('#rank-value', { force: true });
+  });
+  await check('asking about the cars', async () => {
+    await go('ask');
+    await noOverflow();
+    await shot('9-ask', false);
+    await page.click('#ideas button >> nth=0');
+    await page.waitForSelector('.a .small a');
+    assert.match(chats[0].cars, /Petrol city car \(Lease new\)[\s\S]*Family SUV \(Buy used\)/);
+    assert.equal(chats[0].messages.length, 1);
+    assert.match(await text('#chat'), /Which of these would you choose[\s\S]*Choose the Petrol <i>city<\/i> car\.\s+Cheapest\s+Small\s+Sources: parkers\.co\.uk/);
+    await page.fill('#question', 'Please fail');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /isn’t available/.test(document.querySelector('#ask-says').textContent));
+    assert.equal(await page.inputValue('#question'), 'Please fail', 'the question is kept');
+    await page.reload();
+    await go('ask');
+    await page.fill('#question', 'And then?');
+    await page.click('#ask-send');
+    await page.waitForFunction(() => document.querySelectorAll('.a').length === 2);
+    assert.deepEqual(chats.at(-1).messages.map((m) => m.role), ['user', 'assistant', 'user'], 'the saved chat carries on');
+    await noOverflow();
+    await shot('9-chat', false);
+    await page.click('#chat-new');
+    assert.equal(await page.locator('.a').count(), 0);
+    await page.click('#toast-undo');
+    assert.equal(await page.locator('.a').count(), 2);
+    await openAll();
+    await page.click('[data-act=ask] >> nth=0');
+    assert.match(await page.inputValue('#question'), /^About the .+: $/);
+    await go('compare');
   });
   await check('starting afresh clears examples, and the form checks required fields', async () => {
     await page.click('#clear-examples');
@@ -319,7 +359,7 @@ async function main() {
     await go('features');
     assert.match(await text('#moves'), /aren’t filled in yet/);
   });
-  await check('no errors in the console', async () => assert.deepEqual(errors.filter((e) => !/status of 404/.test(e)), []));
+  await check('no errors in the console', async () => assert.deepEqual(errors.filter((e) => !/status of (404|502)/.test(e)), []));
 
   if (SHOTS) {
     for (const [name, colorScheme, width] of [['3-desktop', 'light', 1100], ['4-dark', 'dark', 720]]) {
