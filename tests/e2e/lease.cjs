@@ -83,12 +83,14 @@ async function main() {
     assert.deepEqual(await page.locator('#cars h3 .type').allInnerTexts(), ['Lease new', 'Lease used', 'Buy used']);
     assert.deepEqual(await page.locator('#table thead .type').allInnerTexts(), ['Lease new', 'Lease new', 'Lease used', 'Buy used']);
     assert.match(await text('#duel'), /Lease new\s+Petrol city car, cheapest of 2\s+£399[\s\S]*Lease used\s+\d+ Diesel estate[\s\S]*Buy used\s+\d+ Family SUV[\s\S]*Leasing new is £\d+ a month cheaper than buying used and £\d+ a month cheaper than leasing used/);
-    assert.match(await text('#table'), /Is it a good deal\?\s+Good deal\s+Fair deal\s+Fair deal\s+Fair price/);
+    assert.match(await text('#table'), /Is it a good deal\?\s+Good deal\s+1\.05% of list price a month\s+Fair deal\s+\S+% of list price a month\s+Fair deal\s+\d+% of its likely loss in value\s+Fair price\s+£700 below the typical price/);
     await noOverflow();
     await shot('1-examples');
     await openAll();
     // Cheapest of its four quotes: 957 + 35 × 319 = 12,122, over 36 months of a £32,000 car
     assert.match(await text('.deal >> nth=0'), /Good deal\. The lease alone costs £12,122, or 37\.9% .*1\.05% a month.*£13,440 in that time, £1,318 more than/);
+    // 12,122 over 36 months is £337; great is up to 1% of £32,000, plus rounding
+    assert.match(await text('.why >> nth=0'), /Why a good deal\?\s+Payments, deposit and fees average £337 a month, which is 1\.05% of the £32,000 list price[\s\S]*Great deal\s+Up to £321 a month\s+Good deal\s+Up to £401 a month\s+This one: £337[\s\S]*great deal if it averaged £16 a month less/);
     await noOverflow();
     await go('features');
     assert.match(await text('#moves'), /\+ You’d gain\s+Heated front seats[\s\S]*− You’d lose\s+Heated windscreen[\s\S]*24 cm longer/);

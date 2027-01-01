@@ -1,7 +1,7 @@
 // Lease Compare: screen and storage. The sums are in logic.js.
 import {
   PARTS, FUELS, CAR_NUMBERS, USED_NUMBERS, QUOTE_NUMBERS, SPECS, FEATURES, HAS, DEFAULT_SETTINGS, EXAMPLES, EXAMPLE_CURRENT, MAKES, MAX_COMPARE,
-  parseCar, offersOf, rankCars, costOffers, chosenOffer, comparedCars, dealFor, gaps, convertUnits,
+  parseCar, offersOf, rankCars, costOffers, chosenOffer, comparedCars, dealFor, explainDeal, gaps, convertUnits,
   isBought, TYPES, typeOf, changeType, USED_LEASE_NUMBERS, worthNow, priceCheck, compareFeatures, featureChange, readDetails, detailsKey, addDetails, missingDetails,
   describeCars, recentChat, readChat, addToAnswer, readEvents, QUESTION_MAX,
   upgradeCars, carLabel, reviewKey, reviewLinks, readReviews,
@@ -73,6 +73,32 @@ const terms = (o) => (isBought(o)
   ? `${money(o.price)}${o.miles != null ? `, ${num(o.miles)} ${units()}` : ''}, sold after ${o.term / 12} years`
   : `${plural(o.term, 'month')}, ${money(o.monthly, o.monthly % 1 ? 2 : 0)} a month, ${o.deposit ? `${money(o.deposit)} deposit` : 'no deposit'}`);
 const partLabel = (p, used) => ({ rent: used === 'both' ? 'Payments or loss in value' : used ? 'Loss in value' : p.label, upfront: used ? 'Deposit, fees and interest' : p.label, keep: used ? 'Insurance, tax, upkeep' : p.label }[p.id] || p.label);
+/** The verdict's reason in a few words. */
+function reason(o, cost) {
+  if (isBought(o)) {
+    const { gap } = priceCheck(o);
+    return gap == null ? '' : Math.round(gap) ? `${money(Math.abs(gap))} ${gap < 0 ? 'below' : 'above'} the typical price` : 'the typical price';
+  }
+  const d = dealFor(o, cost);
+  return typeOf(o) === 'lease' ? `${pct2(d.monthly)} of list price a month` : `${Math.round((d.lease / d.loss) * 100)}% of its likely loss in value`;
+}
+
+/** Why it got its verdict: where it falls on the scale, and what would make it better. */
+function whyHtml(car, cost) {
+  const why = explainDeal(car, cost);
+  if (!why) return '';
+  const at = why.bands.findIndex((b) => b.id === why.id);
+  const a = isBought(car) ? '' : ' a month';
+  const better = why.bands[at - 1];
+  const basis = isBought(car) ? `Judged against the typical price of ${money(car.market)}: 5% or more below is good, and more than 5% above is high.`
+    : typeOf(car) === 'lease' ? `Payments, deposit and fees average ${money(why.amount)} a month, which is ${pct2(why.amount / car.value)} of the ${money(car.value)} list price. Up to 1% is great, 1.25% good and 1.5% fair.`
+      : `Payments, deposit and fees average ${money(why.amount)} a month. A car of this age and value is likely to lose about ${money(dealFor(car, cost).loss / car.term)} a month, so you’d pay ${Math.round((why.amount * car.term / dealFor(car, cost).loss) * 100)}% of that. Up to 85% is great, 107% good and 130% fair.`;
+  return `<div class="why deal"><h4>Why ${/^[aeiou]/i.test(why.bands[at].label) ? 'an' : 'a'} ${why.bands[at].label.toLowerCase()}?</h4><p>${basis}</p>
+    <ol class="scale">${why.bands.map((b, i) => `<li class="${b.id}${i === at ? ' on' : ''}"${i === at ? ' aria-current="true"' : ''}><b>${b.label}</b><span>${
+    b.max === Infinity ? `Over ${money(Math.floor(why.bands[i - 1].max))}` : `Up to ${money(Math.floor(b.max))}`}${a}</span>${i === at ? `<span class="here">This one: ${money(why.amount)}</span>` : ''}</li>`).join('')}</ol>
+    ${better ? `<p>It would be a ${better.label.toLowerCase()} if it ${isBought(car) ? 'cost' : 'averaged'} ${money(Math.max(1, Math.ceil(why.amount - Math.floor(better.max))))}${a} less.</p>` : ''}</div>`;
+}
+
 const verdictOn = (o, cost) => (isBought(o) ? priceCheck(o).label : dealFor(o, cost).label);
 
 function verdict() {
@@ -241,8 +267,9 @@ function leaseHtml(whole, car, cost) {
     gap > 0 ? `${money(gap)} more than the lease costs` : gap < 0 ? `${money(-gap)} less than the lease costs` : 'the same as the lease costs'}.`;
   const deal = `<p class="deal"><b>${d.label}.</b> The lease alone costs ${money(d.lease)}, or ${pct(d.share)} of the car’s value over ${plural(car.term, 'month')}.${usedLease ? '' : ` That’s ${pct2(d.monthly)} a month.`}${against}</p>${
     usedLease && car.newPrice ? `<p class="deal">It cost ${money(car.newPrice)} new, so it has lost ${pct(1 - car.value / car.newPrice)} already.</p>` : ''}`;
-  if (whole.quotes.length < 2) return `<p>${car.lender ? `From ${esc(car.lender)}, ` : ''}${terms(car)}</p>${deal}`;
-  return `${deal}<fieldset class="quotes"><legend>Choose which quote to compare, cheapest first</legend>${costOffers(whole, state.settings).map(({ car: o, cost: c }, i) =>
+  const why = whyHtml(car, cost);
+  if (whole.quotes.length < 2) return `<p>${car.lender ? `From ${esc(car.lender)}, ` : ''}${terms(car)}</p>${deal}${why}`;
+  return `${deal}${why}<fieldset class="quotes"><legend>Choose which quote to compare, cheapest first</legend>${costOffers(whole, state.settings).map(({ car: o, cost: c }, i) =>
     option(car, o.quoteId, o.quoteId === car.quoteId, esc(o.lender || 'Company not given'), terms(o), c, `${dealFor(o, c).label}${i ? '' : ', cheapest'}`)).join('')}</fieldset>`;
 }
 
@@ -265,7 +292,7 @@ function usedHtml(whole, car) {
     lines.push(check.lost > 0 ? `It has lost ${pct(check.lost)} of its new price: ${money(car.newPrice - now)} someone else has paid.` : 'It’s worth as much as when it was new.');
     lines.push(`An average car of this age would be worth about ${about(check.average)}, so this one has held its value ${now > check.average * 1.03 ? 'better' : now < check.average * 0.97 ? 'worse' : 'about the same'}.`);
   }
-  return `<p class="deal">${lines.join(' ')}</p>
+  return `${lines.length ? `<p class="deal">${lines.join(' ')}</p>` : ''}${whyHtml(car)}
     <h4>What it’s worth over time</h4>
     <ol class="ladder">${steps.map(([k, v]) => `<li><span>${k}</span><i style="width:${(v / max) * 100}%"></i><b>${money(v)}</b></li>`).join('')}</ol>
     <p class="small muted">Future figures are what you might get when you sell: average depreciation, less ${num(state.settings.sellGap)}% because buyers pay you less than a dealer charges.</p>
@@ -305,7 +332,7 @@ function renderTable() {
     row(`Cost per ${unitWord()}`, (o) => o.cost.perDistance, (v) => money(v, 2), { best: true }),
     row('Yearly cost as a share of car value', (o) => o.cost.share, pct, { best: true }),
     ranked.some((o) => typeOf(o.car) === 'lease') && row('New lease alone, monthly share of value', (o) => (typeOf(o.car) === 'lease' ? dealFor(o.car, o.cost).monthly : null), pct2, { best: true }),
-    row('Is it a good deal?', (o) => verdictOn(o.car, o.cost), esc, { cls: 'words' }),
+    row('Is it a good deal?', (o) => (verdictOn(o.car, o.cost) ? [verdictOn(o.car, o.cost), reason(o.car, o.cost)] : null), ([says, why]) => `<b>${says}</b><br><span class="small">${esc(why)}</span>`, { cls: 'words' }),
   ].filter(Boolean).join('')}</tbody>`;
 }
 
@@ -621,8 +648,8 @@ function preview() {
   const all = offersOf(car).length;
   const { car: o, cost: c } = chosenOffer(car, state.settings);
   out.innerHTML = isBought(o)
-    ? `<b>${money(c.perMonth)} a month</b> if you sell after ${o.term / 12} years for about ${about(c.sale)}. ${priceCheck(o).label || ''}`
-    : `${all > 1 ? `Cheapest: ${esc(o.lender || 'quote')}, ${plural(o.term, 'month')}. ` : ''}<b>${money(c.perMonth)} a month</b>, ${money(c.perYear)} a year, ${money(c.total)} in total. ${dealFor(o, c).label}`;
+    ? `<b>${money(c.perMonth)} a month</b> if you sell after ${o.term / 12} years for about ${about(c.sale)}. ${priceCheck(o).label ? `<b>${priceCheck(o).label}</b>: ${reason(o)}.` : ''}`
+    : `${all > 1 ? `Cheapest: ${esc(o.lender || 'quote')}, ${plural(o.term, 'month')}. ` : ''}<b>${money(c.perMonth)} a month</b>, ${money(c.perYear)} a year, ${money(c.total)} in total. <b>${dealFor(o, c).label}</b>: ${reason(o, c)}.`;
 }
 
 /** Show or clear the message under each field. Returns the first field with a problem. */
@@ -889,7 +916,7 @@ for (const [type, on] of [['mouseover', true], ['focusin', true], ['mouseout', f
 $('copy').addEventListener('click', async () => {
   const [head, reason] = verdict();
   const lines = rank(compared()).map(({ car, cost }, i) =>
-    `${i + 1}. ${TYPES[typeOf(car)].label}: ${label(car)}${via(car)} (${terms(car)}): ${money(cost.perMonth)} a month all in, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} in total. ${verdictOn(car, cost) || ''}`);
+    `${i + 1}. ${TYPES[typeOf(car)].label}: ${label(car)}${via(car)} (${terms(car)}): ${money(cost.perMonth)} a month all in, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} in total.${verdictOn(car, cost) ? ` ${verdictOn(car, cost)}: ${reason(car, cost)}.` : ''}`);
   try {
     await navigator.clipboard.writeText([head, reason, '', ...lines].join('\n'));
     toast('Summary copied');

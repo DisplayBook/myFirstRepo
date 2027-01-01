@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, describeCars, recentChat, readChat, addToAnswer, readEvents, EXAMPLE_CURRENT, featureChange, typeOf, changeType, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, explainDeal, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, describeCars, recentChat, readChat, addToAnswer, readEvents, EXAMPLE_CURRENT, featureChange, typeOf, changeType, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 // A car with one quote, both from the same flat list of fields; `full` keeps the quotes, `car` is the flat offer.
@@ -304,4 +304,20 @@ test('the conversation sent starts and ends with a question', () => {
   assert.deepEqual([sent.length, sent[0].role, sent.at(-1).text.length], [11, 'user', 1000]);
   assert.equal(readChat([...chat, { role: 'user', text: 'unanswered' }]).length, 30);
   assert.deepEqual(readChat('junk'), []);
+});
+
+test('the explanation of a verdict agrees with the verdict', () => {
+  const band = (w) => w.bands.find((b) => w.amount <= b.max).id;
+  for (let monthly = 100; monthly < 700; monthly += 1) {
+    for (const c of [full({ monthly }), usedLease({ monthly })]) {
+      const o = offersOf(c)[0], w = explainDeal(o, costCar(o, S));
+      assert.equal(w.id, dealFor(o, costCar(o, S)).id);
+      assert.equal(band(w), w.id, `${c.kind} ${monthly}`);
+    }
+  }
+  for (let price = 14000; price < 22000; price += 37) {
+    const o = { ...offersOf(used())[0], price, market: 18000 }, w = explainDeal(o);
+    assert.equal(band(w), priceCheck(o).id, `price ${price}`);
+  }
+  assert.equal(explainDeal({ ...offersOf(used())[0], market: null }), null);
 });

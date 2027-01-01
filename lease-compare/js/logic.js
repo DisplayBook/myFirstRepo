@@ -446,6 +446,24 @@ export function dealFor(car, cost) {
   return { ...DEALS.find((d) => shown <= d.max), lease, monthly, share: lease / car.value, loss: typicalLoss(car.value, car.term) };
 }
 
+/**
+ * Why an offer got its verdict: `amount` is what was judged (a lease's average per month, or a used car's price) and
+ * each band has the most it could be to count, in the same money. Null when there's nothing to judge a price against.
+ */
+export function explainDeal(car, cost) {
+  const bands = (list, limit) => list.map(({ id, label }, i) => ({ id, label, max: i < list.length - 1 ? limit(i) : Infinity }));
+  if (isBought(car)) {
+    const { id, gap } = priceCheck(car);
+    // The small extra matches the rounding in priceCheck and dealFor.
+    return gap == null ? null : { id, amount: car.price, bands: bands(PRICES, (i) => car.market * (1 + PRICES[i].max + 0.0005)) };
+  }
+  const d = dealFor(car, cost);
+  return {
+    id: d.id, amount: d.lease / car.term,
+    bands: bands(DEALS, (i) => (typeOf(car) === 'lease-used' ? (USED_DEALS[i] * d.loss) / car.term : car.value * (DEALS[i].max + 0.00005))),
+  };
+}
+
 export const RANKS = { value: 'share', cost: 'perMonth' };
 
 /** Offers with their costs, best first. Ties keep the order they were added. */
@@ -565,7 +583,7 @@ export function describeCars({ cars, current, settings: s, compare, reviews }) {
     ].filter(Boolean).join('\n');
   });
   return [
-    `Money is in ${s.currency} and distances in ${unit}; fuel economy is in ${s.unit === 'km' ? 'litres (or kWh) per 100 km' : 'UK mpg (miles per kWh for electric cars)'}; yearly costs (insurance, tax, servicing, repairs) are per year. They drive ${s.distance} ${unit} a year. Fuel prices used: petrol ${s.petrol} and diesel ${s.diesel} a litre, electricity ${s.electric} a kWh. Cars are assumed to sell for ${s.sellGap}% less than a dealer would charge.`,
+    `Money is in ${s.currency} and distances in ${unit}; fuel economy is in ${s.unit === 'km' ? 'litres (or kWh) per 100 km' : 'UK mpg (miles per kWh for electric cars)'}; yearly costs (insurance, tax, servicing, repairs) are per year. They drive ${s.distance} ${unit} a year. Fuel prices used: petrol ${s.petrol} and diesel ${s.diesel} a litre, electricity ${s.electric} a kWh. Cars are assumed to sell for ${s.sellGap}% less than a dealer would charge. The app's verdicts are rules of thumb. New lease: payments, deposit and fees averaged per month, as a share of list price: great up to 1%, good up to 1.25%, fair up to 1.5%, poor above. Used lease: the same payments as a share of the value the car is likely to lose in that time: great up to 85%, good up to 107%, fair up to 130%, poor above. Buying used: good price at 5% or more below the typical price, fair within 5%, high above that.`,
     current ? [`## The car they have now: ${current.name || 'unnamed'}${current.trim ? `, version ${current.trim}` : ''}${current.example ? ' [made-up example]' : ''}`, ...equipment(current)].filter(Boolean).join('\n') : 'They have not entered the car they have now.',
     ...(blocks.length ? blocks : ['No cars saved yet.']),
   ].join('\n\n').slice(0, 40000);
