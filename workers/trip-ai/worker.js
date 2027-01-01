@@ -37,6 +37,8 @@
 //
 // Setup (Cloudflare dashboard): see "Shared AI key", "Reminders" and Landlord Hub's "Email reminders" in the README.
 //   Secret:    ANTHROPIC_API_KEY
+//   Secrets:   ANTHROPIC_API_KEY_LEASE and ANTHROPIC_API_KEY_FINANCE (optional), separate keys for Lease Compare and
+//              Family Finance, so the Claude Console shows what each app costs. Without them, all use the key above.
 //   KV:        USAGE (needed for reminders and car reviews; also the AI daily limit)
 //   Trigger:   cron "*/5 * * * *" (for reminders)
 //   Secret:    GOOGLE_MAPS_API_KEY (optional), for place search with Google Maps (/v1/places)
@@ -61,6 +63,11 @@ const ALLOWED_MODELS = ['claude-opus-5-5'];
 const MAX_TOKENS = 16000;
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const ANTHROPIC = 'https://api.anthropic.com';
+const leaseKey = (env) => env.ANTHROPIC_API_KEY_LEASE || env.ANTHROPIC_API_KEY;
+const financeKey = (env) => env.ANTHROPIC_API_KEY_FINANCE || env.ANTHROPIC_API_KEY;
+// Each step of a web search reads everything found so far again. Anthropic caches it between steps, at a fraction of the
+// price, but only if something in the request is marked for caching.
+const cached = (text) => ({ type: 'text', text, cache_control: { type: 'ephemeral' } });
 const FIRESTORE = 'https://firestore.googleapis.com/v1';
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const TRIP_ID = /^[0-9A-Za-z]{20,40}$/;
@@ -780,13 +787,13 @@ async function handleCar(path, body, { env, cfg, cors, fetchImpl }) {
     const res = await fetchImpl(`${ANTHROPIC}/v1/messages`, {
       method: 'POST',
       headers: {
-        'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY,
+        'content-type': 'application/json', 'x-api-key': leaseKey(env),
         'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01',
       },
       body: JSON.stringify({
         model: ALLOWED_MODELS[0], max_tokens: MAX_TOKENS, fallbacks: 'default',
         output_config: { effort: job.effort },
-        system: job.system,
+        system: [cached(job.system)],
         tools: [
           { type: 'web_search_20250305', name: 'web_search', max_uses: job.searches, ...(job.sites && { allowed_domains: job.sites }), user_location: { type: 'approximate', country: 'GB' } },
           ...(pages ? [{ type: 'web_fetch_20250910', name: 'web_fetch', max_uses: pages, max_content_tokens: 12000 }] : []),
@@ -846,19 +853,19 @@ async function handleChat(body, { env, cfg, cors, fetchImpl }) {
 
   const messages = list.map((m) => ({ role: m.role, content: m.text }));
   messages[0].content = [
-    { type: 'text', text: `Today is ${day}.\n\n<saved_cars>\n${body.cars}\n</saved_cars>` },
+    cached(`Today is ${day}.\n\n<saved_cars>\n${body.cars}\n</saved_cars>`),
     { type: 'text', text: list[0].text },
   ];
   const ask = (pages) => fetchImpl(`${ANTHROPIC}/v1/messages`, {
     method: 'POST',
     headers: {
-      'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY,
+      'content-type': 'application/json', 'x-api-key': leaseKey(env),
       'anthropic-version': '2023-06-01', 'anthropic-beta': 'server-side-fallback-2026-07-01',
     },
     body: JSON.stringify({
       model: ALLOWED_MODELS[0], max_tokens: 8000, stream: true, fallbacks: 'default',
       output_config: { effort: 'medium' },
-      system: CHAT_SYSTEM,
+      system: [cached(CHAT_SYSTEM)],
       tools: [
         { type: 'web_search_20250305', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'GB' } },
         ...(pages ? [{ type: 'web_fetch_20250910', name: 'web_fetch', max_uses: 2, max_content_tokens: 12000 }] : []),
@@ -911,7 +918,8 @@ function makeHandler(opts = {}) {
     const isCar = isChat || Object.hasOwn(CAR_LOOKUPS, url.pathname);
     if (isMail && !env.USAGE) return errorResponse(500, 'api_error', 'email reminders need the USAGE KV binding on the server', cors);
     if (request.method !== 'POST' || !(isPush || isPlaces || isFlight || isMail || isCar || url.pathname === '/v1/messages')) return errorResponse(404, 'not_found_error', 'not found', cors);
-    if (!isPush && !isPlaces && !isFlight && !isMail && !env.ANTHROPIC_API_KEY) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
+    const aiKey = isCar ? leaseKey(env) : request.headers.get('x-household-id') ? financeKey(env) : env.ANTHROPIC_API_KEY;
+    if (!isPush && !isPlaces && !isFlight && !isMail && !aiKey) return errorResponse(500, 'api_error', 'the server has no Anthropic key yet (add the ANTHROPIC_API_KEY secret)', cors);
 
     // Lease Compare has no sign-in: see the note at the top for what limits this instead.
     if (isCar) {
@@ -1023,7 +1031,7 @@ function makeHandler(opts = {}) {
     // 5. Pass it on with the real key.
     const headers = new Headers({
       'content-type': 'application/json',
-      'x-api-key': env.ANTHROPIC_API_KEY,
+      'x-api-key': aiKey,
       'anthropic-version': request.headers.get('anthropic-version') || '2023-06-01',
     });
     const beta = request.headers.get('anthropic-beta');

@@ -9,6 +9,7 @@ test('proxy: the deployable file only exports fetch and scheduled', () => {
 const PROJECT = 'my-travel-planner-57cef';
 const ORIGIN = 'https://displaybook.github.io';
 const TRIP = 'Trip0123456789abcdefABCD';
+const HH = 'House0123456789abcdefABCD';
 const now = () => Math.floor(Date.now() / 1000);
 const b64url = (bytes) => Buffer.from(bytes).toString('base64url');
 
@@ -153,7 +154,6 @@ test('proxy: CORS preflight and missing key', async () => {
 });
 
 test('proxy: the finance adviser checks household membership instead of a trip', async () => {
-  const HH = 'House0123456789abcdefABCD';
   const hreq = async (hid, extra = {}) => new Request('https://trip-ai.example.workers.dev/v1/messages?beta=true', {
     method: 'POST',
     headers: { origin: ORIGIN, authorization: `Bearer ${await token()}`, 'x-household-id': hid, 'content-type': 'application/json', ...extra },
@@ -202,6 +202,7 @@ test('car reviews: only real results from the allowed sites, and the answer is k
   const data = await (await handle(reviewReq({ make: 'Kia', model: 'EV4' }), e)).json();
   assert.deepEqual(data.reviews.map((r) => [r.site, r.rating, r.good.length]), [['Parkers', '4.5/5', 3]]);
   const sent = JSON.parse(f.calls[0].init.body);
+  assert.deepEqual(sent.system[0].cache_control, { type: 'ephemeral' }, 'pages already read are not charged in full again');
   assert.deepEqual(sent.tools[0].allowed_domains, ['whatcar.com', 'autoexpress.co.uk', 'parkers.co.uk']);
   assert.deepEqual(await (await handle(reviewReq({ make: 'KIA', model: ' ev4 ' }), e)).json(), data);
   assert.equal(f.calls.length, 1, 'the second look-up comes from the saved copy');
@@ -266,6 +267,28 @@ test('car look-ups: the names match the ones Lease Compare uses', async () => {
   assert.deepEqual(equipment.standard.items.enum, Object.keys(FEATURES));
 });
 
+test('separate keys: each app uses its own if it has one, or the shared one', async () => {
+  const used = async (req, keys) => {
+    const f = fakeFetch({ members: { [`trips/${TRIP}`]: true, [`households/${HH}`]: true }, upstream: () => Response.json(reported([])) });
+    await makeHandler({ fetch: f, verifyToken: async () => 'phone-1' })(req, env({ USAGE: new FakeKV(), ...keys }));
+    return new Headers(f.calls.find((c) => c.url.startsWith('https://api.anthropic.com/')).init.headers).get('x-api-key');
+  };
+  const message = (header) => new Request('https://trip-ai.example.workers.dev/v1/messages', {
+    method: 'POST', headers: { origin: ORIGIN, authorization: 'Bearer t', 'content-type': 'application/json', ...header },
+    body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 1000, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  const own = { ANTHROPIC_API_KEY_LEASE: 'lease', ANTHROPIC_API_KEY_FINANCE: 'finance' };
+  const shared = env().ANTHROPIC_API_KEY;
+  const all = () => [
+    reviewReq({ make: 'Kia', model: 'EV4' }),
+    reviewReq({ cars: '', messages: [{ role: 'user', text: 'a' }] }, ORIGIN, 'car-chat'),
+    message({ 'x-household-id': HH }),
+    message({ 'x-trip-id': TRIP }),
+  ];
+  assert.deepEqual(await Promise.all(all().map((r) => used(r, own))), ['lease', 'lease', 'finance', shared]);
+  assert.deepEqual(await Promise.all(all().map((r) => used(r, {}))), [shared, shared, shared, shared]);
+});
+
 test('car chat: the saved cars go with the question, and the answer is passed on as it is written', async () => {
   const f = fakeFetch();
   const handle = makeHandler({ fetch: f });
@@ -280,6 +303,7 @@ test('car chat: the saved cars go with the question, and the answer is passed on
   assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
   assert.match(await res.text(), /message_stop/);
   const sent = JSON.parse(f.calls[0].init.body);
+  assert.deepEqual(sent.system[0].cache_control, { type: 'ephemeral' });
   assert.ok(sent.stream && sent.system !== 'ignored' && sent.model !== 'ignored');
   assert.match(sent.messages[0].content[0].text, /<saved_cars>\nKia EV4/);
   assert.deepEqual([sent.messages[0].content[1].text, ...sent.messages.slice(1).map((m) => m.content)], ['a', 'b', 'Which?']);
