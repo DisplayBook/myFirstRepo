@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dealFor, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, featureChange, typeOf, changeType, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
+import { dealFor, explainDeal, typicalLoss, upgradeCars, carLabel, offersOf, chosenOffer, valueLeft, ageOf, saleValue, priceCheck, readDetails, compareFeatures, describeCars, recentChat, readChat, addToAnswer, readEvents, EXAMPLE_CURRENT, featureChange, typeOf, changeType, addDetails, missingDetails, detailsKey, SPECS, FEATURES, comparedCars, reviewKey, reviewLinks, readReviews, parseCar, costCar, rankCars, gaps, convertUnits, fuelPerDistance, DEFAULT_SETTINGS, EXAMPLES } from '../../lease-compare/js/logic.js';
 
 const S = { ...DEFAULT_SETTINGS, distance: 10000, petrol: 1.4, electric: 0.25 };
 // A car with one quote, both from the same flat list of fields; `full` keeps the quotes, `car` is the flat offer.
@@ -266,4 +266,58 @@ test('changing the type keeps what was typed', () => {
   assert.deepEqual([bought.kind, bought.newPrice, bought.market], ['used', '30000', '19000']);
   assert.equal(changeType(bought, 'lease').value, '30000');
   assert.equal(changeType({ kind: 'used', price: '17000' }, 'lease-used').value, '17000');
+});
+
+test('the assistant is told the same costs as the app shows', () => {
+  const settings = { ...S };
+  const text = describeCars({ cars: EXAMPLES, current: EXAMPLE_CURRENT, settings, compare: [], reviews: {} });
+  for (const c of EXAMPLES) for (const { cost } of offersOf(c).map((o) => ({ cost: costCar(o, settings) }))) assert.ok(text.includes(`GBP ${Math.round(cost.perMonth)} a month`));
+  for (const s of ['(Lease new)', '(Lease used)', '(Buy used)', 'The car they have now', 'Heated front seats: Yes', 'not entered']) assert.ok(text.includes(s), s);
+  assert.equal(text.match(/\[used in the comparison\]/g).length, EXAMPLES.length);
+  assert.ok(!/undefined|NaN|null|\[object/.test(text), text);
+  assert.match(describeCars({ cars: [], current: null, settings, compare: [], reviews: {} }), /No cars saved yet/);
+});
+
+test('a streamed answer is put together, with its sources', async () => {
+  const events = [
+    { type: 'content_block_start', content_block: { type: 'server_tool_use' } },
+    { type: 'content_block_start', content_block: { type: 'text' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'The café ' } },
+    { type: 'content_block_delta', delta: { type: 'citations_delta', citation: { url: 'https://a.example/x', title: 'A' } } },
+    { type: 'content_block_delta', delta: { type: 'citations_delta', citation: { url: 'https://a.example/x', title: 'A' } } },
+    { type: 'content_block_delta', delta: { type: 'citations_delta', citation: { url: 'javascript:alert(1)' } } },
+    { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'no' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'car' } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+  ];
+  const bytes = new TextEncoder().encode(events.map((e) => `event: x\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+  const body = new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.slice(i, i + 7)); c.close(); } });
+  let a = { text: '', sources: [], searching: false, stop: '' };
+  for await (const e of readEvents(body)) a = addToAnswer(a, e);
+  assert.deepEqual(a, { text: 'The café car', sources: [{ url: 'https://a.example/x', title: 'A' }], searching: false, stop: 'end_turn' });
+  assert.throws(() => addToAnswer(a, { type: 'error' }));
+});
+
+test('the conversation sent starts and ends with a question', () => {
+  const chat = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `${i}` }));
+  const sent = recentChat([...chat, { role: 'user', text: 'x'.repeat(2000) }]);
+  assert.deepEqual([sent.length, sent[0].role, sent.at(-1).text.length], [11, 'user', 1000]);
+  assert.equal(readChat([...chat, { role: 'user', text: 'unanswered' }]).length, 30);
+  assert.deepEqual(readChat('junk'), []);
+});
+
+test('the explanation of a verdict agrees with the verdict', () => {
+  const band = (w) => w.bands.find((b) => w.amount <= b.max).id;
+  for (let monthly = 100; monthly < 700; monthly += 1) {
+    for (const c of [full({ monthly }), usedLease({ monthly })]) {
+      const o = offersOf(c)[0], w = explainDeal(o, costCar(o, S));
+      assert.equal(w.id, dealFor(o, costCar(o, S)).id);
+      assert.equal(band(w), w.id, `${c.kind} ${monthly}`);
+    }
+  }
+  for (let price = 14000; price < 22000; price += 37) {
+    const o = { ...offersOf(used())[0], price, market: 18000 }, w = explainDeal(o);
+    assert.equal(band(w), priceCheck(o).id, `price ${price}`);
+  }
+  assert.equal(explainDeal({ ...offersOf(used())[0], market: null }), null);
 });

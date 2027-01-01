@@ -266,6 +266,31 @@ test('car look-ups: the names match the ones Lease Compare uses', async () => {
   assert.deepEqual(equipment.standard.items.enum, Object.keys(FEATURES));
 });
 
+test('car chat: the saved cars go with the question, and the answer is passed on as it is written', async () => {
+  const f = fakeFetch();
+  const handle = makeHandler({ fetch: f });
+  const e = env({ USAGE: new FakeKV(), CHAT_DAILY_LIMIT: '2' });
+  const q = (o = {}, origin) => handle(reviewReq({ cars: 'Kia EV4', messages: [{ role: 'user', text: 'Which?' }], ...o }, origin, 'car-chat'), e);
+  const u = { role: 'user', text: 'a' }, a = { role: 'assistant', text: 'b' };
+  for (const bad of [{ cars: 1 }, { cars: 'x'.repeat(40001) }, { messages: [] }, { messages: [u, a] }, { messages: [a] }, { messages: [u, u, u] }, { messages: [{ role: 'user', text: 'x'.repeat(1001) }] }, { messages: Array.from({ length: 13 }, (_, i) => (i % 2 ? a : u)) }]) assert.equal((await q(bad)).status, 400);
+  assert.equal((await q({}, 'https://evil.example')).status, 403);
+  assert.equal(f.calls.length, 0);
+  const res = await q({ messages: [u, a, { role: 'user', text: 'Which?' }], system: 'ignored', model: 'ignored' });
+  assert.equal(res.headers.get('content-type'), 'text/event-stream');
+  assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.match(await res.text(), /message_stop/);
+  const sent = JSON.parse(f.calls[0].init.body);
+  assert.ok(sent.stream && sent.system !== 'ignored' && sent.model !== 'ignored');
+  assert.match(sent.messages[0].content[0].text, /<saved_cars>\nKia EV4/);
+  assert.deepEqual([sent.messages[0].content[1].text, ...sent.messages.slice(1).map((m) => m.content)], ['a', 'b', 'Which?']);
+  assert.equal((await q()).status, 200);
+  assert.equal((await q()).status, 429);
+  const replies = [new Response('{}', { status: 400 }), new Response('data: {}\n\n')];
+  const g = fakeFetch({ upstream: () => replies.shift() });
+  assert.equal((await makeHandler({ fetch: g })(reviewReq({ cars: '', messages: [u] }, ORIGIN, 'car-chat'), env({ USAGE: new FakeKV() }))).status, 200);
+  assert.deepEqual(g.calls.map((c) => JSON.parse(c.init.body).tools.length), [2, 1], 'tries again without opening pages');
+});
+
 test('car prices: searches everywhere and opens pages, or only searches if opening pages is refused', async () => {
   const input = { new_price: 30000, used_low: 17000, used_high: -1, sources: [OPENED, 'http://x.example/'] };
   const replies = [new Response('{}', { status: 400 }), Response.json({ stop_reason: 'tool_use', content: [searched, opened, { type: 'tool_use', name: 'report_car_prices', input }] })];

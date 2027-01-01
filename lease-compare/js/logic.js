@@ -446,6 +446,24 @@ export function dealFor(car, cost) {
   return { ...DEALS.find((d) => shown <= d.max), lease, monthly, share: lease / car.value, loss: typicalLoss(car.value, car.term) };
 }
 
+/**
+ * Why an offer got its verdict: `amount` is what was judged (a lease's average per month, or a used car's price) and
+ * each band has the most it could be to count, in the same money. Null when there's nothing to judge a price against.
+ */
+export function explainDeal(car, cost) {
+  const bands = (list, limit) => list.map(({ id, label }, i) => ({ id, label, max: i < list.length - 1 ? limit(i) : Infinity }));
+  if (isBought(car)) {
+    const { id, gap } = priceCheck(car);
+    // The small extra matches the rounding in priceCheck and dealFor.
+    return gap == null ? null : { id, amount: car.price, bands: bands(PRICES, (i) => car.market * (1 + PRICES[i].max + 0.0005)) };
+  }
+  const d = dealFor(car, cost);
+  return {
+    id: d.id, amount: d.lease / car.term,
+    bands: bands(DEALS, (i) => (typeOf(car) === 'lease-used' ? (USED_DEALS[i] * d.loss) / car.term : car.value * (DEALS[i].max + 0.00005))),
+  };
+}
+
 export const RANKS = { value: 'share', cost: 'perMonth' };
 
 /** Offers with their costs, best first. Ties keep the order they were added. */
@@ -529,3 +547,96 @@ export const EXAMPLE_CURRENT = {
   features: { heatedSeats: 'no', heatedWheel: 'no', dualClimate: 'yes', keyless: 'no', powerBoot: 'no', phone: 'yes', parkingSensors: 'yes', camera: 'no', adaptiveCruise: 'no', glassRoof: 'no', heatedScreen: 'yes' },
   comfort: 'Comfortable, but a little firm on rough roads.',
 };
+
+/* ---------- asking about the cars ---------- */
+
+export const QUESTION_MAX = 1000;
+const CHAT_KEEP = 11; // messages sent with a question, counting the question. Odd, so it starts with a question.
+
+/** Everything the assistant needs to know about the saved cars, as text. */
+export function describeCars({ cars, current, settings: s, compare, reviews }) {
+  const cur = (v) => `${s.currency} ${Math.round(v)}`;
+  const unit = s.unit === 'km' ? 'km' : 'miles';
+  const equipment = (c) => [
+    `Size and performance: ${Object.entries(SPECS).filter(([k]) => c.specs?.[k] != null).map(([k, f]) => `${f.label} ${c.specs[k]}${f.unit ? ` ${f.unit}` : ''}`).join('; ') || 'not entered'}`,
+    `Features: ${Object.entries(FEATURES).filter(([k]) => c.features?.[k]).map(([k, name]) => `${name}: ${HAS[c.features[k]]}`).join('; ') || 'not entered'}`,
+    c.comfort && `Comfort: ${c.comfort}`,
+  ];
+  const figures = (c, fields, skip = []) => Object.entries(fields).filter(([k]) => !skip.includes(k))
+    .map(([k, f]) => `${f.label}: ${c[k] ?? 'not entered'}`).join('; ');
+  const used = comparedCars(cars, compare);
+  const blocks = cars.map((c) => {
+    const kind = typeOf(c), chosen = chosenOffer(c, s).car.quoteId;
+    const fields = kind === 'used' ? USED_NUMBERS : kind === 'lease-used' ? USED_LEASE_NUMBERS : CAR_NUMBERS;
+    const found = readReviews(reviews?.[reviewKey(c)])?.reviews || [];
+    return [
+      `## ${carLabel(c, cars)}${c.trim ? `, version ${c.trim}` : ''} (${TYPES[kind].label})${c.example ? ' [made-up example]' : ''}${used.includes(c) ? '' : ' [not in the current comparison]'}`,
+      `Fuel: ${FUELS[c.fuel] || c.fuel}. ${figures(c, fields)}`,
+      ...costOffers(c, s).map(({ car: o, cost }) => {
+        const p = cost.parts;
+        const terms = kind === 'used' ? `Keep ${o.term / 12} years, then sell for about ${cur(cost.sale)}`
+          : `Quote from ${o.lender || 'unnamed company'}: ${o.term} months; ${figures(o, QUOTE_NUMBERS, ['term'])}${o.firstIncluded ? '; the deposit replaces the first month' : ''}`;
+        return `- ${terms}. All in: ${cur(cost.perMonth)} a month, ${cur(cost.perYear)} a year, ${cur(cost.total)} in total (${kind === 'used' ? 'loss in value' : 'payments'} ${cur(p.rent)}, upfront and fees ${cur(p.upfront)}, excess mileage ${cur(p.excess)}, insurance, tax and upkeep ${cur(p.keep)}, fuel ${cur(p.fuel)}). Yearly cost is ${(cost.share * 100).toFixed(1)}% of what the car is worth. App's verdict: ${kind === 'used' ? priceCheck(o).label : dealFor(o, cost).label}${o.quoteId === chosen ? ' [used in the comparison]' : ''}`;
+      }),
+      ...equipment(c),
+      ...found.map((r) => `Review, ${r.site}${r.rating ? ` ${r.rating}` : ''}: ${r.summary}${r.good.length ? ` Good: ${r.good.join(', ')}.` : ''}${r.bad.length ? ` Bad: ${r.bad.join(', ')}.` : ''}`),
+    ].filter(Boolean).join('\n');
+  });
+  return [
+    `Money is in ${s.currency} and distances in ${unit}; fuel economy is in ${s.unit === 'km' ? 'litres (or kWh) per 100 km' : 'UK mpg (miles per kWh for electric cars)'}; yearly costs (insurance, tax, servicing, repairs) are per year. They drive ${s.distance} ${unit} a year. Fuel prices used: petrol ${s.petrol} and diesel ${s.diesel} a litre, electricity ${s.electric} a kWh. Cars are assumed to sell for ${s.sellGap}% less than a dealer would charge. The app's verdicts are rules of thumb. New lease: payments, deposit and fees averaged per month, as a share of list price: great up to 1%, good up to 1.25%, fair up to 1.5%, poor above. Used lease: the same payments as a share of the value the car is likely to lose in that time: great up to 85%, good up to 107%, fair up to 130%, poor above. Buying used: good price at 5% or more below the typical price, fair within 5%, high above that.`,
+    current ? [`## The car they have now: ${current.name || 'unnamed'}${current.trim ? `, version ${current.trim}` : ''}${current.example ? ' [made-up example]' : ''}`, ...equipment(current)].filter(Boolean).join('\n') : 'They have not entered the car they have now.',
+    ...(blocks.length ? blocks : ['No cars saved yet.']),
+  ].join('\n\n').slice(0, 40000);
+}
+
+/** The recent conversation to send: starts and ends with a question, and only finished exchanges in between. */
+export const recentChat = (chat) => chat.slice(-CHAT_KEEP).map(({ role, text }) => ({ role, text: text.slice(0, role === 'user' ? QUESTION_MAX : 8000) }));
+
+/** Saved chat, keeping only whole question-and-answer pairs. */
+export function readChat(saved) {
+  const out = [];
+  const list = Array.isArray(saved) ? saved : [];
+  for (let i = 0; i + 1 < list.length; i += 2) {
+    const [q, a] = [list[i], list[i + 1]];
+    if (q?.role !== 'user' || a?.role !== 'assistant' || !q.text || !a.text) break;
+    out.push({ role: 'user', text: String(q.text) }, { role: 'assistant', text: String(a.text), sources: webLinks(a.sources), ...(a.cut && { cut: true }) });
+  }
+  return out;
+}
+
+const webLinks = (list) => (Array.isArray(list) ? list : []).filter((x) => {
+  try { return new URL(x.url).protocol === 'https:'; } catch { return false; }
+}).map(({ url, title }) => ({ url, title: String(title || '') }));
+
+/** Add one piece of the streamed answer. `answer` is { text, sources, searching, stop }. */
+export function addToAnswer(answer, event) {
+  const d = event?.delta;
+  if (event?.type === 'error') throw new Error('the answer was interrupted');
+  if (event?.type === 'content_block_start') return { ...answer, searching: event.content_block?.type === 'server_tool_use' || (answer.searching && event.content_block?.type !== 'text') };
+  if (event?.type === 'message_delta' && d?.stop_reason) return { ...answer, stop: d.stop_reason };
+  if (event?.type !== 'content_block_delta') return answer;
+  if (d?.type === 'text_delta') return { ...answer, text: answer.text + d.text };
+  if (d?.type === 'citations_delta') {
+    const [link] = webLinks([d.citation]);
+    if (link && !answer.sources.some((x) => x.url === link.url)) return { ...answer, sources: [...answer.sources, link] };
+  }
+  return answer;
+}
+
+/** Read server-sent events from a response body. */
+export async function* readEvents(body) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    const lines = (rest + (value || '')).split('\n');
+    rest = done ? '' : lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      let event = null;
+      try { event = JSON.parse(line.slice(5)); } catch { /* not ours to read */ }
+      if (event) yield event;
+    }
+    if (done) return;
+  }
+}
