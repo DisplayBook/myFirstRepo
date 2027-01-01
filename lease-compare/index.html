@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Lease Compare</title>
-  <meta name="description" content="Compare leasing a new car with buying a used one: total cost, depreciation, features and reviews.">
+  <meta name="description" content="Compare leasing a new or used car with buying a used one: total cost, depreciation, features and reviews.">
   <meta name="theme-color" content="#4fb3e8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#124a70" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -34,12 +34,11 @@
     <div data-view="compare">
       <section class="band top">
         <div class="wrap">
-          <h1 id="headline" tabindex="-1">Lease a new car, or buy a used one?</h1>
+          <h1 id="headline" tabindex="-1">Lease new, lease used, or buy used?</h1>
           <p id="reason"></p>
           <div id="duel" class="duel" hidden></div>
           <div class="row">
-            <button type="button" class="main" id="add" data-act="add-lease">Add a lease</button>
-            <button type="button" class="main" id="add-used" data-act="add-used">Add a used car</button>
+            <button type="button" class="main" id="add" data-act="add">Add a car</button>
             <button type="button" id="clear-examples" hidden>Start with my own cars</button>
             <button type="button" id="copy" hidden>Copy summary</button>
           </div>
@@ -62,14 +61,14 @@
             <button type="button" class="link" id="compare-all" hidden>Compare all cars</button>
           </div>
           <ul id="legend" class="legend"></ul>
-          <ol id="cars" class="cars"></ol>
+          <div id="cars"></div>
           <div id="gaps" class="note" hidden></div>
           <h2 id="others-h" class="others" hidden>Not in this comparison</h2>
           <ol id="others" class="cars"></ol>
         </section>
         <section id="empty" class="empty" hidden>
           <h2>No cars yet</h2>
-          <p>Add a new car with its lease quotes, or a used car with its price. With one of each, you’ll see whether leasing or buying costs less.</p>
+          <p>Add a car you could lease, new or used, or one you could buy. With more than one type, you’ll see which way costs less.</p>
         </section>
         <section id="details" hidden aria-labelledby="details-h">
           <h2 id="details-h" tabindex="-1">Side by side</h2>
@@ -81,7 +80,7 @@
     <div data-view="cars" class="band" hidden><div class="wrap">
       <div class="head">
         <h1 id="cars-h" tabindex="-1">Cars</h1>
-        <div class="row"><button type="button" class="main" data-act="add-lease">Add a lease</button><button type="button" class="main" data-act="add-used">Add a used car</button></div>
+        <button type="button" class="main" data-act="add">Add a car</button>
       </div>
       <p class="muted">Open a car to see its quotes or depreciation, its reviews, and to edit it.</p>
       <div id="garage"></div>
@@ -124,7 +123,7 @@
           <p><b>Both</b> then add insurance, road tax, servicing, repairs, and fuel or charging, and are averaged per month so different lengths can be compared.</p>
           <p><b>Best value</b> is the lowest yearly cost as a share of what the car is worth. It favours a car worth more for what you pay. <b>Lowest cost</b> is the lowest average cost per month.</p>
           <p><b>Future value</b> starts from the typical price now, or the price you’d pay if that’s blank, and follows the average car: about 19% of the new price lost after one year, 42% after three and 60% after five (<a href="https://www.webuyanycar.com/car-valuation/car-value-after-3-years/" target="_blank" rel="noopener">webuyanycar</a>), and 80% after ten (<a href="https://motorway.co.uk/guides/car-depreciation-guide" target="_blank" rel="noopener">Motorway</a>). We estimate the years between. It doesn’t allow for high or low mileage, and your model may do better or worse.</p>
-          <p><b>Is it a good deal?</b> For a lease: payments, deposit and fees, averaged per month, as a share of the list price. Up to 1% is great, 1.25% good, 1.5% fair. For a used car: 5% or more below the typical price is a good price, and more than 5% above is high. These are rules of thumb.</p>
+          <p><b>Is it a good deal?</b> For a lease: payments, deposit and fees, averaged per month, as a share of the list price. Up to 1% is great, 1.25% good, 1.5% fair. For a lease on a used car: the same payments against what a car of that age is likely to lose in value. For a used car you’d buy: 5% or more below the typical price is a good price, and more than 5% above is high. These are rules of thumb.</p>
         </div>
         <p class="small muted">Your cars and figures are saved only in this browser. To find reviews and look up details, the app sends just a car’s make, model, version and year. An estimate to help you compare, not financial advice: check the figures before you sign or buy.</p>
       </section>

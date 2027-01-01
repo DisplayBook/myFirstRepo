@@ -2,7 +2,7 @@
 import {
   PARTS, FUELS, CAR_NUMBERS, USED_NUMBERS, QUOTE_NUMBERS, SPECS, FEATURES, HAS, DEFAULT_SETTINGS, EXAMPLES, EXAMPLE_CURRENT, MAKES, MAX_COMPARE,
   parseCar, offersOf, rankCars, costOffers, chosenOffer, comparedCars, dealFor, gaps, convertUnits,
-  isUsed, worthNow, priceCheck, compareFeatures, featureChange, readDetails, detailsKey, addDetails, missingDetails,
+  isBought, TYPES, typeOf, changeType, USED_LEASE_NUMBERS, worthNow, priceCheck, compareFeatures, featureChange, readDetails, detailsKey, addDetails, missingDetails,
   upgradeCars, carLabel, reviewKey, reviewLinks, readReviews,
 } from './logic.js';
 import { reviewServer } from './config.js';
@@ -20,7 +20,8 @@ const openReviews = new Set(); // ids of cars whose reviews are unfolded
 const openCars = new Set(); // ids of cars unfolded in the Cars view
 let view = 'compare';
 let editing = null; // id of the car in the form ('current' for the car you have now), or null when adding
-let formKind = 'lease'; // what the form is for: 'lease', 'used' or 'current'
+let formKind = 'lease'; // what the form is for: a key of TYPES, or 'current'
+let heldQuotes = null; // quotes typed before switching the form to a car you'd buy
 let formLooked = null; // look-ups done in the form, as in car.looked
 let formStart = null; // the car as it was when the form opened
 let formCount = 0; // goes up each time the form opens, so a slow look-up can't fill in a different car
@@ -65,37 +66,30 @@ const list = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} a
 const compared = () => comparedCars(state.cars, state.compare);
 const rank = (cars, by = state.rank) => rankCars(cars.map((c) => chosenOffer(c, state.settings).car), state.settings, by);
 const about = (v) => money(Math.round(v / 100) * 100); // for estimates, so they don't look exact
-const via = (offer) => (isUsed(offer) ? `, bought used and sold after ${offer.term / 12} years` : `${offer.lender ? ` from ${offer.lender}` : ''} over ${plural(offer.term, 'month')}`);
-const terms = (o) => (isUsed(o)
-  ? `Used, ${money(o.price)}${o.miles != null ? `, ${num(o.miles)} ${units()}` : ''}, sold after ${o.term / 12} years`
+const via = (offer) => (isBought(offer) ? `, bought used and sold after ${offer.term / 12} years` : `${offer.lender ? ` from ${offer.lender}` : ''} over ${plural(offer.term, 'month')}`);
+const terms = (o) => (isBought(o)
+  ? `${money(o.price)}${o.miles != null ? `, ${num(o.miles)} ${units()}` : ''}, sold after ${o.term / 12} years`
   : `${plural(o.term, 'month')}, ${money(o.monthly, o.monthly % 1 ? 2 : 0)} a month, ${o.deposit ? `${money(o.deposit)} deposit` : 'no deposit'}`);
 const partLabel = (p, used) => ({ rent: used === 'both' ? 'Payments or loss in value' : used ? 'Loss in value' : p.label, upfront: used ? 'Deposit, fees and interest' : p.label, keep: used ? 'Insurance, tax, upkeep' : p.label }[p.id] || p.label);
-const verdictOn = (o, cost) => (isUsed(o) ? priceCheck(o).label : dealFor(o, cost).label);
-
-function judged(o, cost) {
-  if (!isUsed(o)) return `As a lease, it’s a ${dealFor(o, cost).label.toLowerCase()} for a car worth ${money(o.value)}.`;
-  const back = `You’d get about ${about(cost.sale)} back when you sell.`;
-  return priceCheck(o).label ? `It’s a ${priceCheck(o).label.toLowerCase()} for its age. ${back}` : back;
-}
+const verdictOn = (o, cost) => (isBought(o) ? priceCheck(o).label : dealFor(o, cost).label);
 
 function verdict() {
-  if (!state.cars.length) return ['Lease a new car, or buy a used one?', 'Add each car you’re considering and see what it really costs to have, all in.'];
+  if (!state.cars.length) return ['Lease new, lease used, or buy used?', 'Add each car you’re considering and see what it really costs to have, all in.'];
   const [w, second] = rank(compared());
   const name = label(w.car);
   const cost = `${money(w.cost.perMonth)} a month all in${via(w.car)}`;
   const yearly = `${money(w.cost.perYear)} a year`;
-  if (!second) return [`${name} costs ${money(w.cost.perMonth)} a month all in`, `That’s ${yearly}${via(w.car)}. ${judged(w.car, w.cost)} Add another car to compare it with.`];
-  const mixed = new Set(compared().map(isUsed)).size > 1;
-  const how = mixed ? (isUsed(w.car) ? 'Buying the ' : 'Leasing the ') : '';
+  const how = `${TYPES[typeOf(w.car)].car} `;
+  if (!second) return [`${how}${name} costs ${money(w.cost.perMonth)} a month all in`, `That’s ${yearly}${via(w.car)}. Add another car to compare it with.`];
   if (state.rank === 'cost') {
     const gap = Math.round(second.cost.perMonth) - Math.round(w.cost.perMonth);
-    return [`${how}${name} costs the least`, `It works out at ${cost} (${yearly}), ${gap ? `${money(gap)} a month less than the next cheapest, ${label(second.car)}` : `about the same as ${label(second.car)}`}. ${judged(w.car, w.cost)}`];
+    return [`${how}${name} costs the least`, `It works out at ${cost} (${yearly}), ${gap ? `${money(gap)} a month less than the next cheapest, ${label(second.car)}` : `about the same as ${label(second.car)}`}.`];
   }
   const cheap = rank(compared(), 'cost')[0];
   const extra = Math.round(w.cost.perMonth) - Math.round(cheap.cost.perMonth);
   const tail = cheap.car.id === w.car.id || extra <= 0 ? 'It’s also the lowest monthly cost.'
     : `If you just want the lowest bill, ${label(cheap.car)} is ${money(extra)} a month cheaper.`;
-  return [`${how}${name} is the best value for money`, `It works out at ${cost}. That’s ${yearly}, or ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${label(second.car)}. ${judged(w.car, w.cost)} ${tail}`];
+  return [`${how}${name} is the best value for money`, `It works out at ${cost}, or ${yearly}. That’s ${pct(w.cost.share)} of what the car is worth, against ${pct(second.cost.share)} for ${label(second.car)}. ${tail}`];
 }
 
 function show(name, focus) {
@@ -123,30 +117,39 @@ function render() {
     : 'Cheapest first: the lowest average cost per month.';
   renderDuel();
   if (cars.length) { renderPicker(); renderRanking(); renderTable(); renderGaps(); }
-  $('garage').innerHTML = rank(cars).map(garageCar).join('');
+  $('garage').innerHTML = Object.entries(TYPES).map(([kind, t]) => {
+    const mine = rank(cars.filter((c) => typeOf(c) === kind));
+    return `<section class="group" aria-labelledby="g-${kind}"><h2 id="g-${kind}">${badge(kind)}</h2><p class="muted small">${t.about}</p>${
+      mine.map(garageCar).join('')}<button type="button" class="link" data-act="add" data-kind="${kind}">${mine.length ? 'Add another' : 'Add one'}<span class="sr"> to ${t.label}</span></button></section>`;
+  }).join('');
   renderFeatures();
   // Lists are redrawn, so put the keyboard back where it was.
   if (focused && document.activeElement?.id !== focused) $(focused)?.focus({ preventScroll: true });
 }
 
-/** The cheapest lease against the cheapest used car. */
+const badge = (kind) => `<span class="type ${kind}">${TYPES[kind].label}</span>`;
+
+/** The cheapest car of each type, side by side. */
 function renderDuel() {
   const all = rank(compared(), 'cost');
-  const lease = all.find((o) => !isUsed(o.car)), used = all.find((o) => isUsed(o.car));
-  $('duel').hidden = !all.length;
-  if (!all.length) return;
-  const gap = lease && used ? Math.round(lease.cost.perMonth) - Math.round(used.cost.perMonth) : 0;
-  const side = (o, title, wins, facts, add) => (o ? `<article class="${wins ? 'wins' : ''}"><h2>${title}</h2><p>${esc(label(o.car))}</p>
+  const best = Object.keys(TYPES).map((kind) => all.find((o) => typeOf(o.car) === kind)).filter(Boolean);
+  $('duel').hidden = !best.length;
+  if (!best.length) return;
+  const [first, ...rest] = [...best].sort((a, b) => a.cost.perMonth - b.cost.perMonth);
+  const gap = (o) => Math.round(o.cost.perMonth) - Math.round(first.cost.perMonth);
+  const facts = ({ car, cost }) => (isBought(car)
+    ? [['To start', money(car.price + (car.buyFees || 0))], ['For', `${car.term / 12} years`], ['At the end', `Sell for about ${about(cost.sale)}`]]
+    : [['To start', money(cost.parts.upfront)], ['For', plural(car.term, 'month')], ['At the end', 'Hand it back']]);
+  $('duel').innerHTML = `<h2>${rest.length ? 'The cheapest of each type' : 'Your cheapest'}</h2><div class="ways">${best.map((o) => {
+    const count = all.filter((x) => typeOf(x.car) === typeOf(o.car)).length;
+    return `<article class="${rest.length && o === first && rest.every(gap) ? 'wins' : ''}"><div><h3>${badge(typeOf(o.car))}</h3>
+      <p>${esc(label(o.car))}${count > 1 ? `<span class="small">, cheapest of ${count}</span>` : ''}</p></div>
       <p class="fig">${money(o.cost.perMonth)}<small> a month all in</small></p>
-      <dl>${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></article>`
-    : `<article class="none"><h2>${title}</h2><p>${add[0]}</p><button type="button" data-act="${add[1]}">${add[2]}</button></article>`);
-  $('duel').innerHTML = side(lease, lease && used ? 'Cheapest lease' : 'Lease', gap < 0, lease && [
-    ['To start', money(lease.cost.parts.upfront)], ['For', plural(lease.car.term, 'month')], ['At the end', 'Hand it back'],
-  ], ['Add a lease quote to see whether leasing would cost less.', 'add-lease', 'Add a lease'])
-    + side(used, lease && used ? 'Cheapest used car' : 'Buy used', gap > 0, used && [
-      ['To start', money(used.car.price + (used.car.buyFees || 0))], ['For', `${used.car.term / 12} years`], ['At the end', `Sell for about ${about(used.cost.sale)}`],
-    ], ['Add a used car to see whether buying would cost less.', 'add-used', 'Add a used car'])
-    + (lease && used ? `<p class="gap">${gap ? `${gap > 0 ? 'Buying used' : 'Leasing'} is <b>${money(Math.abs(gap))} a month cheaper</b>, or ${money(Math.abs(gap) * 12)} a year.` : 'Leasing and buying used cost <b>about the same</b>.'}</p>` : '');
+      <dl>${facts(o).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></article>`;
+  }).join('')}${rest.length ? `</div><p class="gap">${TYPES[typeOf(first.car)].doing} is ${list(rest.map((o) => (gap(o)
+    ? `<b>${money(gap(o))} a month cheaper</b> than ${TYPES[typeOf(o.car)].doing.toLowerCase()}` : `<b>about the same</b> as ${TYPES[typeOf(o.car)].doing.toLowerCase()}`)))}.</p>`
+    : `<article class="none"><p>Add another type to see which way of getting a car costs less.</p>${Object.keys(TYPES).filter((k) => k !== typeOf(first.car)).map((k) =>
+      `<button type="button" data-act="add" data-kind="${k}">${TYPES[k].label}</button>`).join('')}</article></div>`}`;
 }
 
 const ticked = () => state.cars.filter((c) => state.compare.includes(c.id));
@@ -160,8 +163,6 @@ function renderPicker() {
   $('compare-all').hidden = !on.length;
 }
 
-const kindTag = (car) => `<span class="kind">${isUsed(car) ? 'Used' : 'Lease'}</span>`;
-
 function renderRanking() {
   const inside = compared();
   const ranked = rank(inside);
@@ -172,11 +173,11 @@ function renderRanking() {
   const costId = rank(inside, 'cost')[0].car.id;
   const max = Math.max(...all.map((o) => o.cost.perMonth), 1);
   const used = PARTS.filter((p) => all.some((o) => o.cost.parts[p.id] > 0));
-  const kinds = new Set(all.map((o) => isUsed(o.car)));
+  const kinds = new Set(all.map((o) => isBought(o.car)));
   const full = ticked().length >= MAX_COMPARE;
 
   $('legend').innerHTML = used.map((p) => `<li><i class="dot" style="background:var(--${p.id})"></i>${partLabel(p, kinds.size > 1 ? 'both' : kinds.has(true))}</li>`).join('');
-  const line = ({ car, cost }) => {
+  const line = (flat) => ({ car, cost }) => {
     const id = esc(car.id);
     const name = esc(label(car));
     const on = state.compare.includes(car.id);
@@ -186,20 +187,22 @@ function renderRanking() {
     ].filter(Boolean).join('') : '';
     const bits = used.filter((p) => cost.parts[p.id] > 0).map((p) => {
       const v = cost.parts[p.id];
-      const text = `${partLabel(p, isUsed(car))}: ${money(v / car.term)} a month, ${money(v)} in total`;
+      const text = `${partLabel(p, isBought(car))}: ${money(v / car.term)} a month, ${money(v)} in total`;
       return `<button type="button" data-tip="${esc(text)}" aria-label="${esc(text)}" style="flex:${v} 0 0;background:var(--${p.id})"></button>`;
     }).join('');
     const rest = `${money(cost.total)} in total over ${plural(car.term, 'month')}`;
     const tick = state.cars.length > 2 || on ? `<label class="tick"><input type="checkbox" id="t-${id}" data-tick="${id}" ${on ? 'checked' : ''} ${full && !on ? 'disabled' : ''} aria-label="Compare ${name}">Compare</label>` : '';
     return `<li>
-      <div><div class="title"><h3>${name}</h3>${tags}</div><p class="small muted">${car.lender ? `${esc(car.lender)}, ` : ''}${terms(car)}</p></div>
+      <div><div class="title"><h3>${name}</h3>${flat ? badge(typeOf(car)) : ''}${tags}</div><p class="small muted">${car.lender ? `${esc(car.lender)}, ` : ''}${terms(car)}</p></div>
       <div class="nums"><p class="fig">${money(cost.perMonth)}</p><p class="small muted">${money(cost.perYear)} a year</p></div>
       <div class="track"><div class="bar" style="width:${(cost.perMonth / max) * 100}%">${bits}</div><p class="tip small muted" data-default="${rest}">${rest}</p></div>
-      <div class="acts">${tick}<button type="button" id="d-${id}" data-act="details" data-id="${id}" aria-label="Details of ${name}">${isUsed(car) ? 'Depreciation, reviews and more' : car.quoteCount > 1 ? `All ${car.quoteCount} quotes, reviews and more` : 'Deal, reviews and more'}</button></div></li>`;
+      <div class="acts">${tick}<button type="button" id="d-${id}" data-act="details" data-id="${id}" aria-label="Details of ${name}">${isBought(car) ? 'Depreciation, reviews and more' : car.quoteCount > 1 ? `All ${car.quoteCount} quotes, reviews and more` : 'Deal, reviews and more'}</button></div></li>`;
   };
   const withCount = (o) => ({ ...o, car: { ...o.car, quoteCount: state.cars.find((c) => c.id === o.car.id).quotes.length } });
-  $('cars').innerHTML = ranked.map(withCount).map(line).join('');
-  $('others').innerHTML = others.map(withCount).map(line).join('');
+  // One group per type, the group with the best car first. Bars share one scale, so groups can be compared.
+  $('cars').innerHTML = [...new Set(ranked.map((o) => typeOf(o.car)))].map((kind) => `<section class="group" aria-labelledby="r-${kind}"><h3 id="r-${kind}">${badge(kind)}</h3><ol class="cars">${
+    ranked.filter((o) => typeOf(o.car) === kind).map(withCount).map(line(false)).join('')}</ol></section>`).join('');
+  $('others').innerHTML = others.map(withCount).map(line(true)).join('');
   $('others-h').hidden = !others.length;
 }
 
@@ -211,11 +214,11 @@ function garageCar({ car, cost }) {
   const whole = state.cars.find((c) => c.id === car.id);
   const says = verdictOn(car, cost);
   return `<details class="car" data-car="${id}" ${openCars.has(car.id) ? 'open' : ''}><summary id="s-${id}">
-      <span><span class="title"><b class="name">${name}</b>${kindTag(car)}</span><span class="small muted">${car.trim ? `${esc(car.trim)}. ` : ''}${isUsed(car) ? `${money(car.price)}${car.miles != null ? `, ${num(car.miles)} ${units()}` : ''}` : `${plural(whole.quotes.length, 'quote')}, new price ${money(car.value)}`}${says ? `. ${says}` : ''}</span></span>
+      <span><span class="title"><b class="name">${name}</b></span><span class="small muted">${car.trim ? `${esc(car.trim)}. ` : ''}${isBought(car) ? `${money(car.price)}${car.miles != null ? `, ${num(car.miles)} ${units()}` : ''}` : `${plural(whole.quotes.length, 'quote')}${car.miles != null ? `, ${num(car.miles)} ${units()}` : ''}, worth ${money(car.value)}`}${says ? `. ${says}` : ''}</span></span>
       <span class="nums"><b class="fig">${money(cost.perMonth)}</b><span class="small muted">a month all in</span></span></summary>
-    <div class="body">${isUsed(car) ? usedHtml(whole, car) : leaseHtml(whole, car, cost)}${reviewsHtml(whole)}
+    <div class="body">${isBought(car) ? usedHtml(whole, car) : leaseHtml(whole, car, cost)}${reviewsHtml(whole)}
       <div class="acts">
-        ${isUsed(car) ? '' : `<button type="button" data-act="quote" data-id="${id}" aria-label="Add a quote for ${name}">Add a quote</button>`}
+        ${isBought(car) ? '' : `<button type="button" data-act="quote" data-id="${id}" aria-label="Add a quote for ${name}">Add a quote</button>`}
         <button type="button" data-act="edit" data-id="${id}" aria-label="Edit ${name}">Edit</button>
         <button type="button" data-act="copy" data-id="${id}" aria-label="Duplicate ${name}">Duplicate</button>
         <button type="button" data-act="remove" data-id="${id}" aria-label="Remove ${name}">Remove</button>
@@ -229,9 +232,11 @@ const option = (car, id, on, main, sub, cost, note) => `<label><input type="radi
 function leaseHtml(whole, car, cost) {
   const d = dealFor(car, cost);
   const gap = d.loss == null ? 0 : Math.round(d.loss - d.lease);
-  const against = d.loss == null ? '' : ` A typical new car at this price loses about ${money(d.loss)} in that time, ${
+  const usedLease = typeOf(car) === 'lease-used';
+  const against = d.loss == null ? '' : ` A typical ${usedLease ? `car of this age and value` : 'new car at this price'} loses about ${money(d.loss)} in that time, ${
     gap > 0 ? `${money(gap)} more than the lease costs` : gap < 0 ? `${money(-gap)} less than the lease costs` : 'the same as the lease costs'}.`;
-  const deal = `<p class="deal"><b>${d.label}.</b> The lease alone costs ${money(d.lease)}, or ${pct(d.share)} of the car’s value over ${plural(car.term, 'month')}. That’s ${pct2(d.monthly)} a month.${against}</p>`;
+  const deal = `<p class="deal"><b>${d.label}.</b> The lease alone costs ${money(d.lease)}, or ${pct(d.share)} of the car’s value over ${plural(car.term, 'month')}.${usedLease ? '' : ` That’s ${pct2(d.monthly)} a month.`}${against}</p>${
+    usedLease && car.newPrice ? `<p class="deal">It cost ${money(car.newPrice)} new, so it has lost ${pct(1 - car.value / car.newPrice)} already.</p>` : ''}`;
   if (whole.quotes.length < 2) return `<p>${car.lender ? `From ${esc(car.lender)}, ` : ''}${terms(car)}</p>${deal}`;
   return `${deal}<fieldset class="quotes"><legend>Choose which quote to compare, cheapest first</legend>${costOffers(whole, state.settings).map(({ car: o, cost: c }, i) =>
     option(car, o.quoteId, o.quoteId === car.quoteId, esc(o.lender || 'Company not given'), terms(o), c, `${dealFor(o, c).label}${i ? '' : ', cheapest'}`)).join('')}</fieldset>`;
@@ -264,9 +269,12 @@ function usedHtml(whole, car) {
     option(car, o.quoteId, o.quoteId === car.quoteId, `Sell after ${o.term / 12} years`, `For about ${about(c.sale)}`, c, c.parts.rent >= 0 ? `Loses about ${about(c.parts.rent)}` : `Gains about ${about(-c.parts.rent)}`)).join('')}</fieldset>`;
 }
 
+/** Ranked, but with each type kept together, in the same order as the groups above. */
+const grouped = (all) => [...new Set(all.map((o) => typeOf(o.car)))].flatMap((kind) => all.filter((o) => typeOf(o.car) === kind));
+
 function renderTable() {
-  const ranked = rank(compared());
-  const anyUsed = ranked.some((o) => isUsed(o.car)), anyLease = ranked.some((o) => !isUsed(o.car));
+  const ranked = grouped(rank(compared()));
+  const anyUsed = ranked.some((o) => isBought(o.car)), anyLease = ranked.some((o) => !isBought(o.car));
   const row = (name, get, fmt, { cls = '', best = false, dot = '' } = {}) => {
     const vals = ranked.map(get);
     const known = vals.filter((v) => v != null);
@@ -275,10 +283,10 @@ function renderTable() {
       vals.map((v) => `<td class="${low !== null && v === low ? 'best' : ''}">${v == null ? '–' : fmt(v)}</td>`).join('')}</tr>`;
   };
   const whole = (v) => money(v);
-  const lease = (get) => (o) => (isUsed(o.car) ? null : get(o));
-  const used = (get) => (o) => (isUsed(o.car) ? get(o) : null);
-  $('table').innerHTML = `<thead><tr><th scope="col">The offer</th>${ranked.map((o) => `<th scope="col">${esc(label(o.car))}</th>`).join('')}</tr></thead><tbody>${[
-    row('Lease or buy', (o) => (isUsed(o.car) ? 'Buy used' : `Lease${o.car.lender ? `, ${o.car.lender}` : ''}`), esc, { cls: 'words' }),
+  const lease = (get) => (o) => (isBought(o.car) ? null : get(o));
+  const used = (get) => (o) => (isBought(o.car) ? get(o) : null);
+  $('table').innerHTML = `<thead><tr><th scope="col">The offer</th>${ranked.map((o) => `<th scope="col">${badge(typeOf(o.car))}<br>${esc(label(o.car))}</th>`).join('')}</tr></thead><tbody>${[
+    anyLease && row('Leasing company', lease((o) => o.car.lender || 'Not given'), esc, { cls: 'words' }),
     row('How long you have it', (o) => o.car.term, (v) => plural(v, 'month')),
     anyLease && row('Monthly payment', lease((o) => o.car.monthly), (v) => money(v, v % 1 ? 2 : 0)),
     anyLease && row('Deposit', lease((o) => o.car.deposit || 0), whole),
@@ -292,7 +300,7 @@ function renderTable() {
     row('Average per year', (o) => o.cost.perYear, whole, { best: true }),
     row(`Cost per ${unitWord()}`, (o) => o.cost.perDistance, (v) => money(v, 2), { best: true }),
     row('Yearly cost as a share of car value', (o) => o.cost.share, pct, { best: true }),
-    anyLease && row('Lease alone, monthly share of value', lease((o) => dealFor(o.car, o.cost).monthly), pct2, { best: true }),
+    ranked.some((o) => typeOf(o.car) === 'lease') && row('New lease alone, monthly share of value', (o) => (typeOf(o.car) === 'lease' ? dealFor(o.car, o.cost).monthly : null), pct2, { best: true }),
     row('Is it a good deal?', (o) => verdictOn(o.car, o.cost), esc, { cls: 'words' }),
   ].filter(Boolean).join('')}</tbody>`;
 }
@@ -313,7 +321,7 @@ const CHANGES = { gain: 'you’d gain this', lose: 'you’d lose this', 'maybe-g
 
 function renderFeatures() {
   const now = state.current;
-  const cars = rank(compared()).map((o) => state.cars.find((c) => c.id === o.car.id)).sort((a, b) => knows(b) - knows(a));
+  const cars = grouped(rank(compared())).map((o) => state.cars.find((c) => c.id === o.car.id)).sort((a, b) => knows(b) - knows(a));
   $('now').innerHTML = now
     ? `<p><b>${esc(now.name || 'Your car')}</b>${now.trim ? ` ${esc(now.trim)}` : ''}${now.comfort ? `<br>${esc(now.comfort)}` : ''}</p>${lookups.has('current') ? `<p class="small" role="status">${lookups.get('current') === 'busy' ? 'Looking up its size and features. This can take a minute or two.' : esc(lookups.get('current'))}</p>` : ''}<div class="acts"><button type="button" id="edit-current" data-act="current">Edit</button><button type="button" data-act="remove-current">Remove</button></div>`
     : '<p>Set the car you have now, and you’ll see what each of these cars adds, what you’d lose, and how the size compares.</p><button type="button" class="main" id="edit-current" data-act="current">Set our car now</button>';
@@ -338,7 +346,7 @@ function renderFeatures() {
     }
     if (c.comfort) lines.push(`<h4>Comfort</h4><p>${esc(c.comfort)}</p>`);
     if (get && knows(c)) lines.push(`<p>Some are still blank. ${get}${edit}type them in</button></p>`);
-    return `<article><div class="title"><h3>${name}</h3>${kindTag(c)}</div>${lines.join('')}</article>`;
+    return `<article><div class="title"><h3>${name}</h3>${badge(typeOf(c))}</div>${lines.join('')}</article>`;
   }).join('');
 
   const cols = [...(now ? [now] : []), ...cars.filter(knows)];
@@ -352,7 +360,7 @@ function renderFeatures() {
   ].filter(([, vals]) => vals.some((v) => v != null));
   $('features-table').hidden = !rows.length;
   $('change-key').hidden = !(now && knows(now) && cars.some(knows));
-  $('ftable').innerHTML = rows.length ? `<thead><tr><th scope="col">Size and features</th>${cols.map((c) => `<th scope="col">${c === now ? 'Our car now' : esc(label(c))}</th>`).join('')}</tr></thead><tbody>${
+  $('ftable').innerHTML = rows.length ? `<thead><tr><th scope="col">Size and features</th>${cols.map((c) => `<th scope="col">${c === now ? 'Our car now' : `${badge(typeOf(c))}<br>${esc(label(c))}`}</th>`).join('')}</tr></thead><tbody>${
     rows.map(([name, vals, fmt]) => `<tr><th scope="row">${name}</th>${vals.map((v, i) => `<td>${v == null ? '<span class="muted">Not known</span>' : fmt(v, i)}</td>`).join('')}</tr>`).join('')}</tbody>` : '';
 }
 
@@ -397,7 +405,7 @@ async function getReviews(car) {
   render();
   try {
     const res = await fetch(`${reviewServer}/v1/car-review`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make: car.make, model: car.model, ...(isUsed(car) && { year: car.year }) }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ make: car.make, model: car.model, ...(car.year && { year: car.year }) }),
       signal: AbortSignal.timeout(120000),
     });
     const data = res.ok ? readReviews(await res.json()) : null;
@@ -503,7 +511,7 @@ const symbol = () => money(0).replace(/[\d.,\s]/g, '');
 const m = (t) => `${t} (${symbol()})`;
 
 function field(prefix, key, { label: text, hint = '' } = {}) {
-  const f = CAR_NUMBERS[key] || USED_NUMBERS[key] || QUOTE_NUMBERS[key] || SPECS[key];
+  const f = (formKind === 'lease-used' && USED_LEASE_NUMBERS[key]) || CAR_NUMBERS[key] || USED_NUMBERS[key] || QUOTE_NUMBERS[key] || SPECS[key];
   const id = `${prefix}-${key}`;
   return `<div class="f"><label for="${id}">${text || f.label}</label>
     <input id="${id}" name="${key}" type="number" inputmode="${f.whole ? 'numeric' : 'decimal'}" min="${f.min}" step="any" aria-describedby="${id}-hint ${id}-err">
@@ -511,16 +519,18 @@ function field(prefix, key, { label: text, hint = '' } = {}) {
 }
 
 function buildForm() {
-  const used = formKind === 'used', lease = formKind === 'lease';
-  $('car-fields').innerHTML = `
-    <fieldset><legend>${lease ? 'The new car' : used ? 'The used car' : 'Our car now'}</legend><div class="grid">
+  const used = formKind === 'used', usedLease = formKind === 'lease-used', lease = formKind === 'lease' || usedLease;
+  $('car-fields').innerHTML = `${formKind === 'current' ? '' : `
+    <fieldset class="kinds"><legend>How would you get it?</legend>${Object.entries(TYPES).map(([k, t]) => `<label><input type="radio" name="kind" id="kind-${k}" value="${k}" ${k === formKind ? 'checked' : ''}><span><b>${t.label}</b><br>${t.about}</span></label>`).join('')}</fieldset>`}
+    <fieldset><legend>${formKind === 'current' ? 'Our car now' : 'The car'}</legend><div class="grid">
       <div class="f"><label for="f-make">Make</label><input id="f-make" name="make" type="text" maxlength="40" list="makes" placeholder="For example Kia"></div>
       <div class="f"><label for="f-model">Model</label><input id="f-model" name="model" type="text" maxlength="60" placeholder="For example ${lease ? 'EV4' : 'Sportage'}"><p class="hint">Keep to the model name</p></div>
       <div class="f"><label for="f-trim">Version</label><input id="f-trim" name="trim" type="text" maxlength="60" placeholder="For example GT-Line"><p class="hint">Features differ between versions</p></div>
-      ${lease ? field('f', 'value', { label: m('Car value'), hint: 'The list price, with options' }) : field('f', 'year')}
+      ${formKind === 'lease' ? field('f', 'value', { label: m('Car value'), hint: 'The list price, with options' }) : field('f', 'year')}
+      ${usedLease ? `${field('f', 'miles', { label: `Mileage now (${units()})` })}${field('f', 'value', { label: m('What it’s worth now'), hint: 'What similar cars of this age sell for' })}${field('f', 'newPrice', { label: m('Price when new'), hint: 'Optional, to show what it has lost' })}` : ''}
       ${used ? `${field('f', 'miles', { label: `Mileage now (${units()})` })}${field('f', 'price', { label: m('Price you’d pay') })}` : ''}
     </div>
-    ${canLookUp ? `<div class="lookup"><button type="button" id="look-up">Look up ${used ? 'prices, ' : ''}size and features</button><p id="look-up-says" class="small" role="status">Searches the web and fills in the blanks. Adding the version finds more.</p></div>` : ''}</fieldset>
+    ${canLookUp ? `<div class="lookup"><button type="button" id="look-up">Look up ${formKind === 'current' ? '' : 'prices, '}size and features</button><p id="look-up-says" class="small" role="status">Searches the web and fills in the blanks. Adding the version finds more.</p></div>` : ''}</fieldset>
     ${used ? `<fieldset><legend>Depreciation</legend><p class="hint">Optional, but it makes the future value more accurate.</p><div class="grid">
       ${field('f', 'newPrice', { label: m('Price when new') })}
       ${field('f', 'market', { label: m('Typical price now'), hint: 'What similar cars of this age and mileage sell for' })}
@@ -588,7 +598,7 @@ function numberQuotes() {
 
 const readFields = (els) => Object.fromEntries([...els].map((x) => [x.name, x.value]));
 const quoteFields = (box) => readFields(box.querySelectorAll('input, select'));
-const ownFields = () => [...$('car-fields').querySelectorAll('input, select')].filter((x) => !x.closest('.quote'));
+const ownFields = () => [...$('car-fields').querySelectorAll('input, select')].filter((x) => !x.closest('.quote') && x.type !== 'radio');
 const readForm = () => ({ kind: formKind, ...readFields(ownFields()), quotes: quoteBoxes().map((b) => ({ ...quoteFields(b), id: b.dataset.quote })) });
 
 function fuelLabel() {
@@ -603,10 +613,10 @@ function preview() {
   const out = $('car-preview');
   if (formKind === 'current') { out.textContent = 'Used to compare size and features.'; return; }
   const { car, ok } = parseCar(readForm());
-  if (!ok) { out.textContent = formKind === 'used' ? 'Fill in the year and price to see the cost.' : 'Fill in the car value, and the length and monthly payment for each quote, to see the cost.'; return; }
+  if (!ok) { out.textContent = formKind === 'used' ? 'Fill in the year and price to see the cost.' : formKind === 'lease-used' ? 'Fill in the year and what it’s worth now, and the length and monthly payment for each quote, to see the cost.' : 'Fill in the car value, and the length and monthly payment for each quote, to see the cost.'; return; }
   const all = offersOf(car).length;
   const { car: o, cost: c } = chosenOffer(car, state.settings);
-  out.innerHTML = isUsed(o)
+  out.innerHTML = isBought(o)
     ? `<b>${money(c.perMonth)} a month</b> if you sell after ${o.term / 12} years for about ${about(c.sale)}. ${priceCheck(o).label || ''}`
     : `${all > 1 ? `Cheapest: ${esc(o.lender || 'quote')}, ${plural(o.term, 'month')}. ` : ''}<b>${money(c.perMonth)} a month</b>, ${money(c.perYear)} a year, ${money(c.total)} in total. ${dealFor(o, c).label}`;
 }
@@ -628,28 +638,41 @@ function showErrors({ errors, quoteErrors }) {
   return $('car-fields').querySelector('[aria-invalid=true]');
 }
 
-function openForm(car, draft, kind = (draft || car)?.kind || 'lease') {
-  formKind = kind;
+function fillForm(from) {
   formCount++;
-  formStart = car || null;
-  formLooked = car?.looked || null;
-  editing = car ? (kind === 'current' ? 'current' : car.id) : null;
   buildForm();
-  const from = draft || { ...car, ...car?.specs, ...car?.features };
   for (const el of ownFields()) el.value = from[el.name] ?? (el.name === 'fuel' ? 'petrol' : '');
-  if (kind === 'lease') for (const q of from.quotes?.length ? from.quotes : [{}]) addQuoteFields(q);
-  $('car-title').textContent = kind === 'current' ? 'Our car now' : car ? `Edit ${label(car)}` : kind === 'used' ? 'Add a used car' : 'Add a lease';
+  if (formKind === 'lease' || formKind === 'lease-used') for (const q of from.quotes?.length ? from.quotes : [{}]) addQuoteFields(q);
   fuelLabel();
   preview();
+}
+
+function openForm(car, draft, kind = draft?.kind || car?.kind || 'lease') {
+  formKind = kind;
+  heldQuotes = null;
+  editing = car ? (kind === 'current' ? 'current' : car.id) : null;
+  formStart = car || null;
+  formLooked = car?.looked || null;
+  fillForm(draft || { ...car, ...car?.specs, ...car?.features });
+  $('car-title').textContent = kind === 'current' ? 'Our car now' : car ? `Edit ${label(car)}` : 'Add a car';
   if (!$('car-dialog').open) $('car-dialog').showModal();
   $('car-fields').scrollTop = 0;
+}
+
+/** Switch the open form to another way of getting the car, keeping what's been typed. */
+function switchKind(kind) {
+  const raw = readForm();
+  if (raw.quotes.length) heldQuotes = raw.quotes;
+  formKind = kind;
+  fillForm({ ...changeType(raw, kind), quotes: heldQuotes });
+  $(`kind-${kind}`).focus({ preventScroll: true });
 }
 
 /** Look up prices, size and equipment for the car in the form. Only fills in what's blank. */
 async function lookUp() {
   const says = $('look-up-says'), button = $('look-up');
   const { make, model, trim, year } = readForm();
-  if (!make.trim() || !model.trim() || (formKind === 'used' && !year)) { says.textContent = `Enter the make${formKind === 'used' ? ', model and year' : ' and model'} first.`; return; }
+  if (!make.trim() || !model.trim() || (formKind.endsWith('used') && !year)) { says.textContent = `Enter the make${formKind.endsWith('used') ? ', model and year' : ' and model'} first.`; return; }
   const mine = formCount;
   const jobs = Object.entries(JOBS).filter(([path]) => path !== 'car-prices' || formKind !== 'current');
   const key = detailsKey(parseCar(readForm()).car);
@@ -663,7 +686,7 @@ async function lookUp() {
     says.innerHTML = [
       filled ? `Filled in ${plural(filled, 'blank')}.` : results.length && !waiting ? 'Nothing new to fill in.' : '',
       waiting ? 'Still looking. This can take a minute or two, and you can carry on typing.' : '',
-      low && formKind === 'used' ? `Typical price ${money(low.low)} to ${money(low.high)}.` : '',
+      low && formKind.endsWith('used') ? `Typical price ${money(low.low)} to ${money(low.high)}.` : '',
       ...problems,
       !waiting && results.some((f) => Object.keys(f.features).length) && left ? `${left} size and feature ${left === 1 ? 'box is' : 'boxes are'} still blank because the pages didn’t say.` : '',
       results.length ? `Found by AI, so check the figures${links.size ? `: ${[...links].map(([host, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host)}</a>`).join(', ')}` : ''}.` : '',
@@ -677,7 +700,7 @@ async function lookUp() {
     if (found || empty) formLooked = looked(formLooked, key, path);
     if (found) {
       results.push(found);
-      for (const [k, v] of Object.entries({ newPrice: found.newPrice, market: found.market, value: found.newPrice, comfort: found.comfort, ...found.specs, ...found.features })) {
+      for (const [k, v] of Object.entries({ newPrice: found.newPrice, market: found.market, value: formKind === 'lease-used' ? found.market : found.newPrice, comfort: found.comfort, ...found.specs, ...found.features })) {
         const el = $(`f-${k}`);
         if (el && v && !el.value) { el.value = v; filled++; }
       }
@@ -708,6 +731,7 @@ $('car-form').addEventListener('click', (e) => {
   }
 });
 $('car-form').addEventListener('input', (e) => {
+  if (e.target.name === 'kind') { switchKind(e.target.value); return; }
   if (e.target.name === 'fuel') fuelLabel();
   if (e.target.getAttribute('aria-invalid') === 'true') showErrors(parseCar(readForm()));
   preview();
@@ -787,7 +811,7 @@ $('main').addEventListener('change', (e) => {
   } else if (dataset.pick) {
     // Choosing the cheapest goes back to automatic, so a cheaper quote added later is used.
     const car = state.cars.find((c) => c.id === dataset.pick);
-    const cheapest = isUsed(car) ? '' : costOffers(car, state.settings)[0].car.quoteId;
+    const cheapest = isBought(car) ? '' : costOffers(car, state.settings)[0].car.quoteId;
     state.cars = state.cars.map((c) => (c === car ? { ...c, pick: value === cheapest ? '' : value } : c));
   } else return;
   save();
@@ -807,7 +831,7 @@ $('main').addEventListener('click', (e) => {
   if (seg) { tip(seg, true); return; }
   const b = e.target.closest('[data-act]');
   const act = b?.dataset.act;
-  if (act === 'add-lease' || act === 'add-used') { openForm(null, null, act.slice(4)); return; }
+  if (act === 'add') { openForm(null, null, b.dataset.kind); return; }
   if (act === 'current') { openForm(state.current, null, 'current'); return; }
   if (act === 'remove-current') {
     toast(`Removed ${state.current.name || 'your car'}`, { current: state.current });
@@ -859,7 +883,7 @@ for (const [type, on] of [['mouseover', true], ['focusin', true], ['mouseout', f
 $('copy').addEventListener('click', async () => {
   const [head, reason] = verdict();
   const lines = rank(compared()).map(({ car, cost }, i) =>
-    `${i + 1}. ${label(car)}${via(car)} (${terms(car)}): ${money(cost.perMonth)} a month all in, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} in total. ${verdictOn(car, cost) || ''}`);
+    `${i + 1}. ${TYPES[typeOf(car)].label}: ${label(car)}${via(car)} (${terms(car)}): ${money(cost.perMonth)} a month all in, ${money(cost.perYear)} a year (${pct(cost.share)} of car value), ${money(cost.total)} in total. ${verdictOn(car, cost) || ''}`);
   try {
     await navigator.clipboard.writeText([head, reason, '', ...lines].join('\n'));
     toast('Summary copied');

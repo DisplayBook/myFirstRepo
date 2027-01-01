@@ -1,7 +1,7 @@
 {
   "name": "Lease Compare: lease or buy used",
   "short_name": "Lease Compare",
-  "description": "Compare leasing a new car with buying a used one: total cost, depreciation, features and reviews.",
+  "description": "Compare leasing a new or used car with buying a used one: total cost, depreciation, features and reviews.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
