@@ -25,8 +25,8 @@
         <button type="button" data-go="compare" aria-current="page">Compare</button>
         <button type="button" data-go="cars">Cars</button>
         <button type="button" data-go="features">Features</button>
-        <button type="button" data-go="ask" id="go-ask">Ask</button>
         <button type="button" data-go="settings">Settings</button>
+        <button type="button" id="go-ask" aria-expanded="false" aria-controls="ask">Ask AI</button>
       </nav>
     </div>
   </header>
@@ -101,24 +101,6 @@
       </section>
     </div></div>
 
-    <div data-view="ask" class="band" hidden><div class="wrap ask">
-      <div class="head">
-        <h1 id="ask-h" tabindex="-1">Ask about your cars</h1>
-        <button type="button" id="chat-new" hidden>New chat</button>
-      </div>
-      <p class="muted">It knows the cars, quotes and features you’ve saved, and can search the web. AI can get things wrong, so check anything that would decide it for you.</p>
-      <div id="chat" class="chat"></div>
-      <div id="ideas" class="ideas"></div>
-      <form id="ask-form" novalidate>
-        <p id="ask-says" class="small" role="status"></p>
-        <div class="askbar">
-          <textarea id="question" rows="1" maxlength="1000" aria-label="Your question" placeholder="Ask a question"></textarea>
-          <button type="submit" class="main" id="ask-send">Ask</button>
-          <button type="button" id="ask-stop" hidden>Stop</button>
-        </div>
-      </form>
-    </div></div>
-
     <div data-view="settings" class="band" hidden><div class="wrap">
       <section>
         <h1>Settings</h1>
@@ -148,6 +130,27 @@
       </section>
     </div></div>
   </main>
+
+  <aside id="ask" class="ask" aria-labelledby="ask-h" hidden>
+    <header>
+      <h2 id="ask-h">Ask about your cars</h2>
+      <button type="button" id="chat-new" hidden>New chat</button>
+      <button type="button" id="ask-close">Close</button>
+    </header>
+    <div id="ask-scroll" class="ask-scroll" tabindex="0" role="region" aria-label="Chat">
+      <p class="muted small">It knows the cars, quotes and features you’ve saved, and can search the web. AI can get things wrong, so check anything that would decide it for you.</p>
+      <div id="chat" class="chat"></div>
+      <div id="ideas" class="ideas"></div>
+    </div>
+    <form id="ask-form" novalidate>
+      <p id="ask-says" class="small" role="status"></p>
+      <div class="askbar">
+        <textarea id="question" rows="1" maxlength="1000" aria-label="Your question" placeholder="Ask a question"></textarea>
+        <button type="submit" class="main" id="ask-send">Ask</button>
+        <button type="button" id="ask-stop" hidden>Stop</button>
+      </div>
+    </form>
+  </aside>
 
   <datalist id="makes"></datalist>
 
