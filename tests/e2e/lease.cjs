@@ -103,12 +103,14 @@ async function main() {
     await page.check('#rank-value', { force: true });
   });
   await check('asking about the cars', async () => {
-    await go('ask');
+    await go('features');
+    await page.click('#go-ask');
+    assert.ok(await page.evaluate(() => document.querySelector('#main').inert), 'the page behind is out of reach on a phone');
     await noOverflow();
     await shot('9-ask', false);
     await page.click('#ideas button >> nth=0');
     await page.waitForSelector('.a .small a');
-    assert.match(chats[0].cars, /Petrol city car \(Lease new\)[\s\S]*Family SUV \(Buy used\)/);
+    assert.match(chats[0].cars, /^They are looking at the app's Features screen[\s\S]*Petrol city car \(Lease new\)[\s\S]*Family SUV \(Buy used\)/);
     assert.equal(chats[0].messages.length, 1);
     assert.match(await text('#chat'), /Which of these would you choose[\s\S]*Choose the Petrol <i>city<\/i> car\.\s+Cheapest\s+Small\s+Sources: parkers\.co\.uk/);
     await page.fill('#question', 'Please fail');
@@ -116,7 +118,7 @@ async function main() {
     await page.waitForFunction(() => /isn’t available/.test(document.querySelector('#ask-says').textContent));
     assert.equal(await page.inputValue('#question'), 'Please fail', 'the question is kept');
     await page.reload();
-    await go('ask');
+    await page.click('#go-ask');
     await page.fill('#question', 'And then?');
     await page.click('#ask-send');
     await page.waitForFunction(() => document.querySelectorAll('.a').length === 2);
@@ -127,9 +129,21 @@ async function main() {
     assert.equal(await page.locator('.a').count(), 0);
     await page.click('#toast-undo');
     assert.equal(await page.locator('.a').count(), 2);
+    await page.keyboard.press('Escape');
+    assert.ok(await page.isHidden('#ask'));
     await openAll();
     await page.click('[data-act=ask] >> nth=0');
     assert.match(await page.inputValue('#question'), /^About the .+: $/);
+    await page.click('#ask-close');
+    await page.setViewportSize({ width: 1100, height: 850 });
+    await go('compare');
+    await page.click('#go-ask');
+    await page.click('[data-go=cars]'); // the page beside it still works
+    assert.ok(await page.isVisible('#ask'));
+    for (const name of ['compare', 'cars', 'features', 'settings']) { await go(name); await noOverflow(); }
+    await page.click('#go-ask');
+    assert.ok(await page.isHidden('#ask'));
+    await page.setViewportSize({ width: 390, height: 664 });
     await go('compare');
   });
   await check('starting afresh clears examples, and the form checks required fields', async () => {

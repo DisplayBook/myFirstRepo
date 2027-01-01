@@ -586,7 +586,7 @@ export function describeCars({ cars, current, settings: s, compare, reviews }) {
     `Money is in ${s.currency} and distances in ${unit}; fuel economy is in ${s.unit === 'km' ? 'litres (or kWh) per 100 km' : 'UK mpg (miles per kWh for electric cars)'}; yearly costs (insurance, tax, servicing, repairs) are per year. They drive ${s.distance} ${unit} a year. Fuel prices used: petrol ${s.petrol} and diesel ${s.diesel} a litre, electricity ${s.electric} a kWh. Cars are assumed to sell for ${s.sellGap}% less than a dealer would charge. The app's verdicts are rules of thumb. New lease: payments, deposit and fees averaged per month, as a share of list price: great up to 1%, good up to 1.25%, fair up to 1.5%, poor above. Used lease: the same payments as a share of the value the car is likely to lose in that time: great up to 85%, good up to 107%, fair up to 130%, poor above. Buying used: good price at 5% or more below the typical price, fair within 5%, high above that.`,
     current ? [`## The car they have now: ${current.name || 'unnamed'}${current.trim ? `, version ${current.trim}` : ''}${current.example ? ' [made-up example]' : ''}`, ...equipment(current)].filter(Boolean).join('\n') : 'They have not entered the car they have now.',
     ...(blocks.length ? blocks : ['No cars saved yet.']),
-  ].join('\n\n').slice(0, 40000);
+  ].join('\n\n').slice(0, 39000); // the server takes 40,000 characters, with a line on what's on screen
 }
 
 /** The recent conversation to send: starts and ends with a question, and only finished exchanges in between. */

@@ -887,7 +887,7 @@ $('main').addEventListener('click', (e) => {
   if (b.dataset.act === 'quote') { openForm(car); anotherQuote(); return; }
   if (b.dataset.act === 'edit') { openForm(car); return; }
   if (b.dataset.act === 'reviews') { getReviews(car); return; }
-  if (act === 'ask') { show('ask'); setQuestion(`About the ${label(car)}: `); return; }
+  if (act === 'ask') { openAsk(`About the ${label(car)}: `); return; }
   if (act === 'look') { getDetails(car.id); return; }
   const before = state.cars;
   if (b.dataset.act === 'copy') {
@@ -988,7 +988,41 @@ function setQuestion(text) {
   box.focus({ preventScroll: true });
   box.setSelectionRange(text.length, text.length);
 }
-const toLatest = () => { if (view === 'ask') scrollTo(0, document.documentElement.scrollHeight); };
+const toLatest = () => { $('ask-scroll').scrollTop = $('ask-scroll').scrollHeight; };
+
+/* The panel sits beside the page, or covers it on a phone, when what's behind can't be reached. */
+const phone = matchMedia('(max-width: 600px)');
+function layAsk() {
+  const open = !$('ask').hidden;
+  document.documentElement.classList.toggle('asking', open);
+  $('go-ask').setAttribute('aria-expanded', open);
+  $('main').inert = document.querySelector('.nav').inert = open && phone.matches;
+}
+function openAsk(text) {
+  $('ask').hidden = false;
+  layAsk();
+  fitQuestion();
+  toLatest();
+  if (text) setQuestion(text); else $('question').focus({ preventScroll: true });
+}
+function closeAsk() {
+  $('ask').hidden = true;
+  layAsk();
+  $('go-ask').focus({ preventScroll: true });
+}
+phone.addEventListener('change', layAsk);
+$('go-ask').addEventListener('click', () => { if ($('ask').hidden) openAsk(); else closeAsk(); });
+$('ask-close').addEventListener('click', closeAsk);
+document.addEventListener('keydown', (e) => {
+  const at = document.activeElement;
+  if (e.key === 'Escape' && !e.isComposing && !$('ask').hidden && !$('car-dialog').open && (at === document.body || $('ask').contains(at))) closeAsk();
+});
+
+/** What's on screen, so "this car" can be understood. */
+function onScreen() {
+  const open = view === 'cars' ? state.cars.filter((c) => openCars.has(c.id)).map(label) : [];
+  return `They are looking at the app's ${{ compare: 'Compare', cars: 'Cars', features: 'Features', settings: 'Settings' }[view]} screen${open.length ? `, with these open: ${list(open)}` : ''}.`;
+}
 
 async function ask(question) {
   question = question.trim().slice(0, QUESTION_MAX);
@@ -1007,7 +1041,7 @@ async function ask(question) {
   try {
     const res = await fetch(`${reviewServer}/v1/car-chat`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: control.signal,
-      body: JSON.stringify({ cars: describeCars(state), messages: recentChat([...state.chat, { role: 'user', text: question }]) }),
+      body: JSON.stringify({ cars: `${onScreen()}\n\n${describeCars(state)}`, messages: recentChat([...state.chat, { role: 'user', text: question }]) }),
     });
     if (!res.ok) problem = res.status === 429 ? 'Today’s limit for questions has been reached. Try again tomorrow.'
       : res.status === 404 ? 'The server needs its latest code before it can answer questions.'
@@ -1020,7 +1054,7 @@ async function ask(question) {
         const says = mine.answer.searching ? 'Searching the web…' : mine.answer.text ? 'Writing…' : 'Thinking…';
         if ($('ask-says').textContent !== says) $('ask-says').textContent = says;
         if (mine.answer.text !== before.text) {
-          const following = innerHeight + scrollY > document.documentElement.scrollHeight - 80;
+          const following = $('ask-scroll').scrollTop + $('ask-scroll').clientHeight > $('ask-scroll').scrollHeight - 80;
           renderChat();
           if (following) toLatest();
         }
